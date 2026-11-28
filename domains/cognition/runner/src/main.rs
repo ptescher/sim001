@@ -1,5 +1,6 @@
 //! A game of tag between the three computer pilots, each flying a T1-S VTOL with an ArduPlane
-//! SITL of its own, with no window: `cargo run --release -p cognition_runner -- [--speedup N]`.
+//! SITL of its own, with no window: `cargo run --release -p cognition_runner -- [--speedup N]
+//! [--timeout S]` (the most wall-clock seconds it runs, 600).
 //!
 //! The planes stand on a flat field. The referee and the pilots are `recreation_games`, as in
 //! the sim; this program is the host: it answers each SITL's servo packets with the plane's
@@ -42,7 +43,7 @@ struct World {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let speedup: f32 = arg("--speedup").and_then(|s| s.parse().ok()).unwrap_or(5.0);
     let wall_limit: u64 = arg("--timeout").and_then(|s| s.parse().ok()).unwrap_or(600);

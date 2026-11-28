@@ -52,20 +52,8 @@ use visualization_engine::{EnginePlugin, EngineSet, Pose, Scene, camera};
 pub struct Game(pub Arc<Mutex<Option<Truth>>>);
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!(
-            "{}",
-            include_str!("main.rs")
-                .lines()
-                .take_while(|l| l.starts_with("//!"))
-                .map(|l| l.trim_start_matches("//!").trim_start_matches(' '))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        return;
-    }
     let server = arg("--server").unwrap_or_else(|| format!("127.0.0.1:{}", seat::PORT));
     let first_port = arg("--feed-port").and_then(|p| p.parse().ok()).unwrap_or(feeds::FIRST_PORT);
     let size = arg("--feed-size")

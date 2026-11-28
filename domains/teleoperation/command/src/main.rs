@@ -52,13 +52,9 @@ sim001_command [options]
 
 fn main() {
     suite_budget::begin();
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(HELP);
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if flag("-h") || flag("--help") {
-        println!("{HELP}");
-        return;
-    }
     let team = if arg("--team").is_some_and(|t| t.eq_ignore_ascii_case("red")) { Team::Red } else { Team::Blue };
     let join = if flag("--watch") { Join::Watch(team) } else { Join::Command(team) };
     let expect = flag("--expect");

@@ -5,6 +5,7 @@ edition = "2024"
 description = "Cognition domain: the fast Towers arena. Two captains (recreation_towers commanders, in this process or each in a process of its own) play a seeded game of Towers with drones that fly their orders on their own, headless and in milliseconds"
 
 [dependencies]
+sim001_cli.workspace = true
 recreation_towers = { path = "../../recreation/towers" }
 fastrand.workspace = true
 glam = { workspace = true, features = ["serde"] }

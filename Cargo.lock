@@ -2947,6 +2947,7 @@ dependencies = [
  "recreation_towers",
  "serde",
  "serde_json",
+ "sim001_cli",
  "suite_budget",
 ]
 
@@ -2965,6 +2966,7 @@ dependencies = [
  "expectation_story",
  "glam",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -2981,6 +2983,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -8083,6 +8086,7 @@ dependencies = [
  "recreation_towers",
  "serde",
  "serde_json",
+ "sim001_cli",
  "simulation_sitl",
 ]
 
@@ -8101,6 +8105,7 @@ dependencies = [
  "recreation_games",
  "recreation_towers",
  "recreation_towers_ground",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -8115,6 +8120,7 @@ dependencies = [
  "glam",
  "recreation_towers",
  "recreation_towers_ground",
+ "sim001_cli",
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
@@ -8855,6 +8861,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -8865,10 +8872,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim001_cli"
+version = "0.1.0"
+
+[[package]]
 name = "sim001_tasks"
 version = "0.1.0"
 dependencies = [
  "image",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -9483,6 +9495,7 @@ dependencies = [
  "image",
  "recreation_towers",
  "recreation_towers_ground",
+ "sim001_cli",
  "suite_budget",
  "teleoperation_battlefield",
  "teleoperation_shared",
@@ -9506,6 +9519,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "raw-window-handle",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_sitl",
  "suite_budget",
@@ -9538,6 +9552,7 @@ dependencies = [
  "expectation_harness",
  "expectation_model",
  "expectation_story",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -9552,6 +9567,7 @@ dependencies = [
  "illustration_theme",
  "image",
  "libc",
+ "sim001_cli",
  "suite_budget",
  "teleoperation_core",
 ]
@@ -10349,6 +10365,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "serde_json",
+ "sim001_cli",
  "tiff 0.9.1",
  "ureq",
  "visualization_mappack",
@@ -10374,6 +10391,7 @@ name = "visualization_viewer"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "sim001_cli",
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",

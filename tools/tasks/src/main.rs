@@ -12,7 +12,7 @@ mod limit;
 mod pack;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = cli::args(&cli::doc(include_str!("main.rs"))).into_iter().skip(1).collect();
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("the checkout");
     let code = match args.first().map(String::as_str) {
         Some("docs") => docs::run(&root, args.iter().any(|a| a == "--no-sitl")),

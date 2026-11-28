@@ -40,21 +40,9 @@ struct Parked(Option<Pose>);
 struct Status;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if flag("--help") || flag("-h") {
-        println!(
-            "{}",
-            include_str!("main.rs")
-                .lines()
-                .take_while(|l| l.starts_with("//!"))
-                .map(|l| l.trim_start_matches("//!").strip_prefix(' ').unwrap_or(""))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        return;
-    }
     if let Some(name) = arg("--map") {
         let maps = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../maps");
         if let Err(e) = terrain::load_site(&maps, &name) {

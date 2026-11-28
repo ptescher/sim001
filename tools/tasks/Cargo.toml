@@ -9,4 +9,5 @@ name = "tasks"
 path = "src/main.rs"
 
 [dependencies]
+sim001_cli.workspace = true
 image.workspace = true
