@@ -1,8 +1,10 @@
 //! SIM001 launcher: set up your controllers, render the docs, and start the simulator on its own
 //! or the whole ground station, with or without the ArduPilot flight controller.
 //!
-//!   cargo run --release                          (from this directory)
+//!   cargo run --release                          (at the root: the root's own program, `sim001_launcher`)
 //!   cargo run --release -- --expect --docs DIR   its acceptance tests (expectations/10-launcher)
+//!
+//! This crate is the launcher; the root package's `sim001_launcher` binary runs [`main`].
 
 mod app;
 mod controllers;
@@ -21,14 +23,15 @@ actions!(sim001_launcher, [Quit]);
 
 const HELP: &str = "\
 sim001_launcher [options]
-  --expect [SUITE]   run the launcher's acceptance tests in SUITE (default ../../../expectations) against
+  --expect [SUITE]   run the launcher's acceptance tests in SUITE (default the checkout's expectations/) against
                      this window, with a stand-in for each program it starts, and exit
   --only TEXT        with --expect: run only the tests whose title contains TEXT
   --docs DIR         with --expect: write the results and screenshots of the window to DIR
   --stand-in PROGRAM ARGS...   (for --expect) wait in place of PROGRAM until stopped
   -h, --help         this";
 
-fn main() {
+/// Runs the launcher, with the process's arguments (see the usage above).
+pub fn main() {
     suite_budget::begin();
     // `--stand-in PROGRAM ARGS...`: what the tests start in place of a program (see job.rs). The
     // words after it are that program's, so it comes before the check of the launcher's own.

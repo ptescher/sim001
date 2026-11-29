@@ -123,9 +123,14 @@ pub fn steps(root: &Path) -> Vec<Step> {
     test_build.extend(["--test", "acceptance"]);
     out.push(cargo("build the tests", root, &test_build, 3600));
     out.push(cargo("build the sim", root, &["build", "--release"], 3600));
-    for (name, dir) in [("build the launcher", "launcher"), ("build the Towers commander app", "command")] {
-        out.push(cargo(name, &root.join("domains/teleoperation").join(dir), &["build", "--release"], 3600));
-    }
+    // The launcher is the root's own program; the commander app is its package's.
+    out.push(cargo("build the launcher", root, &["build", "--release", "--bin", "sim001_launcher"], 3600));
+    out.push(cargo(
+        "build the Towers commander app",
+        &root.join("domains/teleoperation/command"),
+        &["build", "--release"],
+        3600,
+    ));
 
     out.push(acceptance("the domains with no window", root, &docs_env, WINDOWLESS, SUITE_SECS));
     // The league plays its games in the fast arena: it is the one suite with a budget of its own.
@@ -158,8 +163,13 @@ pub fn steps(root: &Path) -> Vec<Step> {
     // The sim with a flight controller: it flies from its sticks while ArduPilot steps the physics beside it.
     out.push(sim_step("the sim with a flight controller", &["--aircraft", "t1s-vtol", "--direct"]));
 
-    let app = |name: &'static str, dir: &str, extra: &[&str], secs: u64| {
-        let mut args = s(&["run", "--release", "--"]);
+    // `dir` is where `cargo run` runs; `bin` picks the program there, if it is not the only one.
+    let app = |name: &'static str, dir: &Path, bin: Option<&str>, extra: &[&str], secs: u64| {
+        let mut args = s(&["run", "--release"]);
+        if let Some(b) = bin {
+            args.extend(s(&["--bin", b]));
+        }
+        args.push("--".into());
         args.extend(s(extra));
         args.extend(s(&["--expect", "--docs", &docs_arg]));
         suite_for(
@@ -167,7 +177,7 @@ pub fn steps(root: &Path) -> Vec<Step> {
                 name,
                 program: "cargo".into(),
                 args,
-                dir: root.join("domains/teleoperation").join(dir),
+                dir: dir.to_path_buf(),
                 env: vec![],
                 limit: Duration::ZERO,
                 may_fail: true,
@@ -176,9 +186,9 @@ pub fn steps(root: &Path) -> Vec<Step> {
         )
     };
     // The launcher's window, with a stand-in for each program it starts.
-    out.push(app("the launcher", "launcher", &[], SUITE_SECS));
+    out.push(app("the launcher", root, Some("sim001_launcher"), &[], SUITE_SECS));
     // The commander app of Towers, each test on a fresh game of its own server.
-    out.push(app("the Towers commander app", "command", &[], COMMAND_SECS));
+    out.push(app("the Towers commander app", &root.join("domains/teleoperation/command"), None, &[], COMMAND_SECS));
     out.push(the_manual(root, &docs_arg));
     out
 }

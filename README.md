@@ -49,8 +49,7 @@ Every program answers `--help` with its arguments, and refuses one it does not k
 | Program | Package | What it is |
 | --- | --- | --- |
 | **The sim and its station** | | |
-| `sim001_start` | the root (`cargo run --release`) | starts the launcher: the root's default program |
-| `sim001_launcher` | `teleoperation_launcher` | the launcher: controllers, the docs, the sim or the whole station |
+| `sim001_launcher` | the root (`cargo run --release`) | the launcher: controllers, the docs, the sim or the whole station (its code is `teleoperation_launcher`) |
 | `sim001` | the root, `--bin sim001` | the flight simulator |
 | `sim001_gcs` | `teleoperation_console` | the ground control station (`--station` starts everything) |
 | `sim001_view` | `visualization_viewer` | the sim's 3D view of a real plane, from its MAVLink telemetry |
