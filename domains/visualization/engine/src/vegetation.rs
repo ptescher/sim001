@@ -3,6 +3,7 @@
 //! All meshes are unit-sized and shared between instances (one BLAS each for Solari);
 //! variety comes from several variants, per-instance scale/rotation and material tints.
 
+use crate::cards::{CardMaterial, card};
 use crate::mesh_util::GeoBuilder;
 use crate::model::rt;
 use crate::scatter::{Spawner, TileGrid};
@@ -301,6 +302,9 @@ pub struct VegetationHandles {
     aspen_proxy_mats: Vec<Handle<StandardMaterial>>,
     spray_mats: Vec<Handle<StandardMaterial>>,
     leaf_mats: Vec<Handle<StandardMaterial>>,
+    /// The same as card materials, lit once (`cards`): what is drawn (`make_cards`).
+    spray_cards: Vec<Handle<CardMaterial>>,
+    leaf_cards: Vec<Handle<CardMaterial>>,
     /// The distant forest's tiles and their materials (the shades are in the meshes' vertices).
     pub distant_tiles: Vec<(IVec2, Option<Handle<Mesh>>, Option<Handle<Mesh>>)>,
     pub spruce_distant_mat: Handle<StandardMaterial>,
@@ -612,6 +616,8 @@ pub fn upload_vegetation(
         aspen_proxy_mats,
         spray_mats,
         leaf_mats,
+        spray_cards: Vec::new(),
+        leaf_cards: Vec::new(),
         distant_tiles,
         spruce_distant_mat,
         aspen_distant_mat,
@@ -646,6 +652,16 @@ pub const UNDERGROWTH_TILES: TileGrid = TileGrid { size: 100.0 };
 pub const UNDERGROWTH_STREAM: (f32, f32) = (320.0, 450.0);
 
 impl VegetationHandles {
+    /// The needles' and leaves' card materials, from their standard ones: before any tree is
+    /// spawned.
+    pub fn make_cards(&mut self, standard: &Assets<StandardMaterial>, cards: &mut Assets<CardMaterial>) {
+        let mut convert = |from: &[Handle<StandardMaterial>]| {
+            from.iter().map(|h| cards.add(card(standard.get(h).cloned().unwrap_or_default()))).collect()
+        };
+        self.spray_cards = convert(&self.spray_mats);
+        self.leaf_cards = convert(&self.leaf_mats);
+    }
+
     /// The materials of everything the crowns put into the ray-traced scene.
     pub fn ray_traced_materials(&self) -> Vec<Handle<StandardMaterial>> {
         self.spruce_proxy_mats.iter().chain(&self.aspen_proxy_mats).cloned().collect()
@@ -761,11 +777,11 @@ pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &ter
     let Pose { grown, crown, trunk } = pose(i, t);
     let shade = t.shade as usize;
     let (grown_set, mid_set, bark, cards) = if t.conifer && t.dead {
-        (&v.snag_gen, &v.snag_mid, &v.snag_bark, &v.spray_mats[shade % 4])
+        (&v.snag_gen, &v.snag_mid, &v.snag_bark, &v.spray_cards[shade % 4])
     } else if t.conifer {
-        (&v.spruce_gen, &v.spruce_mid, &v.bark, &v.spray_mats[shade % 4])
+        (&v.spruce_gen, &v.spruce_mid, &v.bark, &v.spray_cards[shade % 4])
     } else {
-        (&v.aspen_gen, &v.aspen_mid, &v.aspen_bark, &v.leaf_mats[shade % 3])
+        (&v.aspen_gen, &v.aspen_mid, &v.aspen_bark, &v.leaf_cards[shade % 3])
     };
     let (wood, foliage) = &grown_set[i % grown_set.len()];
     if rt_wood {
@@ -861,8 +877,8 @@ pub fn spawn_plant(s: &mut impl Spawner, v: &VegetationHandles, i: usize, p: &te
     let tf = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(p.height / reference));
     let range = VisibilityRange::abrupt(0.0, reach);
     let (wood_mat, card_mat) = match p.kind {
-        terrain::PlantKind::Sapling => (v.bark.clone(), v.spray_mats[shade % 4].clone()),
-        terrain::PlantKind::Shrub => (v.aspen_bark.clone(), v.leaf_mats[shade % 3].clone()),
+        terrain::PlantKind::Sapling => (v.bark.clone(), v.spray_cards[shade % 4].clone()),
+        terrain::PlantKind::Shrub => (v.aspen_bark.clone(), v.leaf_cards[shade % 3].clone()),
     };
     s.put((Mesh3d(wood.clone()), MeshMaterial3d(wood_mat), tf, range.clone()));
     s.put((Mesh3d(cards.clone()), MeshMaterial3d(card_mat), tf, range));

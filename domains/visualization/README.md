@@ -55,6 +55,21 @@ view is held for four seconds so the ray tracer settles, and the 3D view is save
 resolution, with no HUD, as `shots/NAME.png`. The sim's `SIM001_VIEW` environment variable pins its
 camera the same way. `towers_view` takes the same options for the Towers valley (rasterized), with no game server running.
 
+## The benchmark
+
+```bash
+cargo run --release -p sim001_tasks -- bench          # each scene's five views: frame time
+cargo run --release -p sim001_tasks -- bench --gpu    # and the GPU's time, pass by pass (Instruments)
+```
+
+`tasks bench` holds each scene (`valley`, `village`, `winter`) at the same five views, 8 s each at
+full scale, and tabulates the mean frame time of each (`--scene`, `--view`, `--scale` and `--settle`
+narrow it). With `--gpu` the viewer runs under Instruments' Metal Application instrument and each
+view's GPU time is split by pass (the main pass, the prepass, the clouds, the shadows, ...); a scene
+takes about nine minutes that way, most of it Instruments saving the trace. The tables go to
+`target/bench/bench.md`. Environment variables reach the viewer, so an A/B is two runs, such as
+`SIM001_CARDS=cut` (the foliage cards' cut in the main pass, as Bevy draws them) against none.
+
 ## Looking like a photo
 
 The reference is a subalpine meadow by a still creek: narrow firs, a meadow running to the

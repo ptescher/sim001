@@ -133,6 +133,7 @@ fn advance_loading(
     mut loading: ResMut<Loading>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cards: ResMut<Assets<crate::cards::CardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut render_scale: ResMut<RenderScale>,
     mut next_state: ResMut<NextState<AppState>>,
@@ -184,7 +185,7 @@ fn advance_loading(
                 &format!("Uploading terrain  {done}/{total}"),
             );
             if terrain.is_empty() {
-                let handles = vegetation::upload_vegetation(
+                let mut handles = vegetation::upload_vegetation(
                     vegetation.take().unwrap(),
                     settings.raytracing,
                     &mut commands,
@@ -192,6 +193,7 @@ fn advance_loading(
                     &mut materials,
                     &mut images,
                 );
+                handles.make_cards(&materials, &mut cards);
                 set_stage(&loading.shared, 0.90, "Planting the forest");
                 loading.phase =
                     Phase::Planting { trees: std::mem::take(trees), plants: std::mem::take(plants), handles, next: 0 };
