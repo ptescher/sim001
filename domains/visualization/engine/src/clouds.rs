@@ -77,6 +77,12 @@ pub struct Clouds {
     pub frame: u32,
     /// The size of the picture the passes draw (pixels), which may be a corner of the textures.
     pub view_size: Vec2,
+    /// Where the clouds had drifted to the frame before, for the resolve to find them there.
+    pub drift_prev: Vec2,
+    /// The camera of the frame before (clip from world), for the resolve to reproject with.
+    pub clip_from_world_prev: Mat4,
+    /// 1 when the frame before drew this view at this size, so its clouds can be reused.
+    pub history: u32,
 }
 
 impl Default for Clouds {
@@ -103,6 +109,9 @@ impl Default for Clouds {
             shadow_floor: 0.3,
             frame: 0,
             view_size: Vec2::ZERO,
+            drift_prev: Vec2::ZERO,
+            clip_from_world_prev: Mat4::IDENTITY,
+            history: 0,
         }
     }
 }
@@ -288,6 +297,10 @@ fn update_clouds(
     mut cameras: Query<(&mut Clouds, &Camera, &GlobalTransform, Option<&crate::upscale::TemporalUpscale>)>,
 ) {
     for (mut c, cam, t, upscale) in &mut cameras {
+        // What the frame before saw, for the resolve to reproject its clouds from.
+        let (size_prev, frame_prev) = (c.view_size, c.frame);
+        c.clip_from_world_prev = c.world_from_clip.inverse();
+        c.drift_prev = c.drift;
         if let Some(full) = cam.physical_viewport_size() {
             c.view_size = upscale.map_or(full, |u| crate::upscale::render_resolution(full, u.scale)).as_vec2();
         }
@@ -296,21 +309,30 @@ fn update_clouds(
         // Pictures of the scenery are of the same sky, however long they took to get to.
         c.drift = if capture.is_some() { Vec2::ZERO } else { drift(&scene.wind, time.elapsed_secs()) };
         c.frame = frame.0;
+        // A resized view has new buffers, and a view that missed frames saw something else.
+        c.history = u32::from(size_prev == c.view_size && frame_prev + 1 == frame.0 && frame_prev > 0);
     }
 }
 
-/// The march runs at this fraction of the view's size each way, and the result is laid over the
-/// picture at full size: soft cloud needs few pixels, and the march is the cost of the pass.
+/// The clouds are kept at this fraction of the view's size each way, and laid over the picture at
+/// full size: soft cloud needs few pixels.
 const DIVISOR: u32 = 2;
+/// Each frame marches one of these by these of those pixels (a different one each frame, in
+/// turn), and the resolve reprojects the others from the frame before: the march, the cost of the
+/// clouds, does a quarter of the work, and each pixel is marched afresh every fourth frame. The
+/// clouds are kilometres away and change slowly, so the reprojected ones are where they were.
+const INTERLEAVE: u32 = 2;
 
 #[derive(Resource)]
 struct CloudsPipeline {
     march_layout: BindGroupLayoutDescriptor,
+    resolve_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
     shader: Handle<Shader>,
     march: CachedRenderPipelineId,
+    resolve: CachedRenderPipelineId,
 }
 
 fn init_pipeline(
@@ -330,6 +352,20 @@ fn init_pipeline(
                 (3, texture_3d(TextureSampleType::Float { filterable: true })),
                 (4, sampler(SamplerBindingType::Filtering)),
                 (5, uniform_buffer::<Clouds>(true)),
+            ),
+        ),
+    );
+    let resolve_layout = BindGroupLayoutDescriptor::new(
+        "clouds_resolve_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (2, sampler(SamplerBindingType::Filtering)),
+                (5, uniform_buffer::<Clouds>(true)),
+                (8, float(true)),
+                (9, float(true)),
+                (10, float(true)),
+                (11, float(true)),
             ),
         ),
     );
@@ -365,8 +401,24 @@ fn init_pipeline(
         }),
         ..default()
     });
+    let resolve = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("clouds_resolve_pipeline".into()),
+        layout: vec![resolve_layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader: shader.clone(),
+            entry_point: Some("resolve".into()),
+            targets: vec![
+                Some(ColorTargetState { format: LIGHT_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
+                Some(ColorTargetState { format: DISTANCE_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
+            ],
+            ..default()
+        }),
+        ..default()
+    });
     commands.insert_resource(CloudsPipeline {
         march_layout,
+        resolve_layout,
         composite_layout,
         sampler: device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
@@ -378,6 +430,7 @@ fn init_pipeline(
         fullscreen: fullscreen.clone(),
         shader,
         march,
+        resolve,
     });
 }
 
@@ -407,11 +460,16 @@ impl SpecializedRenderPipeline for CloudsPipeline {
 #[derive(Component)]
 struct CloudsPipelineId(CachedRenderPipelineId);
 
-/// The march's half-size results for one view.
+/// One view's clouds: this frame's march (a quarter of the pixels of the half size), and the
+/// half-size clouds of this frame and the one before (the two pairs swap each frame).
 #[derive(Component)]
 struct CloudBuffers {
+    fresh_light: CachedTexture,
+    fresh_distance: CachedTexture,
     light: CachedTexture,
     distance: CachedTexture,
+    light_prev: CachedTexture,
+    distance_prev: CachedTexture,
 }
 
 fn prepare_pipelines(
@@ -431,16 +489,14 @@ fn prepare_buffers(
     mut commands: Commands,
     mut textures: ResMut<TextureCache>,
     device: Res<RenderDevice>,
-    views: Query<(Entity, &ExtractedView, Option<&MainPassResolutionOverride>), With<Clouds>>,
+    views: Query<(Entity, &ExtractedView, &Clouds, Option<&MainPassResolutionOverride>)>,
 ) {
-    for (entity, view, resolution) in &views {
+    for (entity, view, clouds, resolution) in &views {
         let view_size = resolution.map_or(view.viewport.zw(), |r| r.0);
-        let size = Extent3d {
-            width: view_size.x.div_ceil(DIVISOR).max(1),
-            height: view_size.y.div_ceil(DIVISOR).max(1),
-            depth_or_array_layers: 1,
-        };
-        let mut texture = |label, format| {
+        let half = UVec2::new(view_size.x.div_ceil(DIVISOR).max(1), view_size.y.div_ceil(DIVISOR).max(1));
+        let fresh = UVec2::new(half.x.div_ceil(INTERLEAVE), half.y.div_ceil(INTERLEAVE));
+        let mut texture = |label, format, size: UVec2| {
+            let size = Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 };
             textures.get(
                 &device,
                 TextureDescriptor {
@@ -455,9 +511,20 @@ fn prepare_buffers(
                 },
             )
         };
+        // The cache gives each label its own texture, the same one each frame: the pairs keep
+        // what was drawn in them, and this frame's is the one the frame before read from.
+        let (a, b) = (
+            (texture("clouds_light_a", LIGHT_FORMAT, half), texture("clouds_distance_a", DISTANCE_FORMAT, half)),
+            (texture("clouds_light_b", LIGHT_FORMAT, half), texture("clouds_distance_b", DISTANCE_FORMAT, half)),
+        );
+        let ((light, distance), (light_prev, distance_prev)) = if clouds.frame % 2 == 0 { (a, b) } else { (b, a) };
         let buffers = CloudBuffers {
-            light: texture("clouds_light", LIGHT_FORMAT),
-            distance: texture("clouds_distance", DISTANCE_FORMAT),
+            fresh_light: texture("clouds_fresh_light", LIGHT_FORMAT, fresh),
+            fresh_distance: texture("clouds_fresh_distance", DISTANCE_FORMAT, fresh),
+            light,
+            distance,
+            light_prev,
+            distance_prev,
         };
         commands.entity(entity).insert(buffers);
     }
@@ -489,13 +556,16 @@ fn clouds(
     let (target, id, depth, index, buffers, resolution) = view.into_inner();
     let Some(noise) = noise.and_then(|n| images.get(&n.0)) else { return };
     let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else { return };
-    let (Some(march), Some(composite)) = (cache.get_render_pipeline(pipeline.march), cache.get_render_pipeline(id.0))
-    else {
+    let (Some(march), Some(resolve), Some(composite)) = (
+        cache.get_render_pipeline(pipeline.march),
+        cache.get_render_pipeline(pipeline.resolve),
+        cache.get_render_pipeline(id.0),
+    ) else {
         return;
     };
     let Some(settings) = uniforms.uniforms().binding() else { return };
 
-    // March at half size.
+    // March a quarter of the half-size pixels.
     let bind_group = ctx.render_device().create_bind_group(
         Some("clouds_march_bind_group"),
         &cache.get_bind_group_layout(&pipeline.march_layout),
@@ -517,13 +587,43 @@ fn clouds(
     {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("clouds_march"),
-            color_attachments: &[attachment(&buffers.light.default_view), attachment(&buffers.distance.default_view)],
+            color_attachments: &[
+                attachment(&buffers.fresh_light.default_view),
+                attachment(&buffers.fresh_distance.default_view),
+            ],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
         pass.set_render_pipeline(march);
+        pass.set_bind_group(0, &bind_group, &[index.index()]);
+        pass.draw(0..3, 0..1);
+    }
+
+    // The half-size clouds: the marched pixels, and the others from the frame before.
+    let bind_group = ctx.render_device().create_bind_group(
+        Some("clouds_resolve_bind_group"),
+        &cache.get_bind_group_layout(&pipeline.resolve_layout),
+        &BindGroupEntries::with_indices((
+            (2, &pipeline.sampler),
+            (5, settings.clone()),
+            (8, &buffers.fresh_light.default_view),
+            (9, &buffers.fresh_distance.default_view),
+            (10, &buffers.light_prev.default_view),
+            (11, &buffers.distance_prev.default_view),
+        )),
+    );
+    {
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("clouds_resolve"),
+            color_attachments: &[attachment(&buffers.light.default_view), attachment(&buffers.distance.default_view)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_render_pipeline(resolve);
         pass.set_bind_group(0, &bind_group, &[index.index()]);
         pass.draw(0..3, 0..1);
     }
