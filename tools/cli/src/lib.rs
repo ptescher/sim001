@@ -143,7 +143,12 @@ fn program(args: &[String]) -> String {
 /// The program's arguments (its name first, as `std::env::args`), checked against `usage`: prints
 /// the usage and ends for `--help`, and refuses (code 2) an argument the usage does not name.
 pub fn args(usage: &str) -> Vec<String> {
-    let args: Vec<String> = std::env::args().collect();
+    command(std::env::args().collect(), usage)
+}
+
+/// The same for the words of a subcommand: `args[0]` is its name for the messages (`towers
+/// games`), and the rest are checked against the subcommand's own usage.
+pub fn command(args: Vec<String>, usage: &str) -> Vec<String> {
     match check(&args[1.min(args.len())..], usage) {
         Ok(Checked::Run) => args,
         Ok(Checked::Help) => {

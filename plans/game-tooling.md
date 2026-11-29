@@ -37,7 +37,7 @@ The record is what every other tool reads, so none of them needs the game's code
 1. **The record, from the arena.** The types, a `Recorder` that turns a game's state into lines
    (it notices the changes itself), and the arena's match writing one when asked. A recorded game
    plays the same as an unrecorded one.
-2. **The batch runner.** `towers_games`: N games on seeds from S, a roster for each side (the
+2. **The batch runner.** `towers games`: N games on seeds from S, a roster for each side (the
    commander alone, with the lookahead, with the deep thinker), in parallel, a record a game and a
    summary table (the outcome, the score, the towers held, the drones down, the advice taken).
 3. **The replay page.** One self-contained page a game, made from its record: the map, the drones
@@ -65,10 +65,10 @@ All seven steps, in the first version:
 | Step | Where | Use |
 | --- | --- | --- |
 | 1. The record | `recreation_towers::record`; the arena's `play_recorded` | a recorded game plays as an unrecorded one |
-| 2. The batch runner | `cargo run --release -p cognition_towers --bin towers_games -- --games 20 --blue deep --red commander --swap --out DIR` | 40 arena games in under a second, a record each (about 650 kB) and `summary.tsv` |
-| 3. The replay page | `--bin towers_replay -- DIR/1.jsonl` | a page that stands alone; `#t=120` opens it at 120 s |
-| 4. Videos | `--bin towers_video -- DIR/1.jsonl [--view blue] [--speed 10]` | an MP4 with overlays; a 250 s game renders in about 30 s |
-| 5. The report | `--bin towers_report -- DIR [--out report.md]` | by side, by game, by advisor |
+| 2. The batch runner | `cargo run --release -p cognition_towers -- games --games 20 --blue deep --red commander --swap --out DIR` | 40 arena games in under a second, a record each (about 650 kB) and `summary.tsv` |
+| 3. The replay page | `towers replay DIR/1.jsonl` | a page that stands alone; `#t=120` opens it at 120 s |
+| 4. Videos | `towers video DIR/1.jsonl [--view blue] [--speed 10]` | an MP4 with overlays; a 250 s game renders in about 30 s |
+| 5. The report | `towers report DIR [--out report.md]` | by side, by game, by advisor |
 | 6. SITL | `towers_server --record DIR` writes `DIR/game.jsonl` too | the same tools read it (no board lines yet: the computer commanders' boards are at their seats) |
 | 7. Sightings | `OwnDrone::spotted`, `Sites::spotted`; the fog spec | each team is told which of its drones the enemy sees |
 

@@ -27,5 +27,5 @@ suite_budget = { path = "../../../tools/suite_budget" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [[bin]]
-name = "sim001_command"
+name = "towers_app"
 path = "src/main.rs"

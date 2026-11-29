@@ -136,11 +136,11 @@ for 20 s. Rules: `expectations/09-towers/rules/13-advisor.expect`.
 | --- | --- | --- |
 | `recreation_towers` | `domains/recreation/towers` | The rules, the referee, vision and fog, the team view, orders, the seat protocol's messages and the scripted brain. Depends on `glam` and `serde`. No I/O |
 | `recreation_towers_server` | `domains/recreation/towers_server` | The game server (`towers_server`): SITL fleet, physics, referee, seats over TCP, orders to plans |
-| `teleoperation_command` | `domains/teleoperation/command` | The commander app (binary `sim001_command`): the field with its fog, the towers, the roster, select and order. GPUI, outside the workspace like the console, with a copy of its theme and drawing |
+| `teleoperation_command` | `domains/teleoperation/command` | The commander app (binary `towers_app`): the field with its fog, the towers, the roster, select and order. GPUI, outside the workspace like the console, with a copy of its theme and drawing |
 
 ## Phases
 
-Done: 1, 2 and 3. The commander app (`domains/teleoperation/command`, `sim001_command --serve`)
+Done: 1, 2 and 3. The commander app (`domains/teleoperation/command`, `towers_app --serve`)
 takes a person's seat; its tests click it on a fresh practice game of a real server each.
 Done: 1 and 2. A whole game between two computer commanders plays on six real ArduPlane SITL
 drones at about 6.5 times real time (a 4.5 minute game in about 45 s), and the server's

@@ -1,6 +1,6 @@
 //! Makes a video of a recorded game of Towers (`plans/game-tooling.md`, step 4):
 //!
-//!   cargo run --release -p cognition_towers --bin towers_video -- RECORD [--out FILE.mp4]
+//!   cargo run --release -p cognition_towers -- video RECORD [--out FILE.mp4]
 //!       [--speed 10] [--fps 30] [--from S] [--to S] [--view all|blue|red]
 //!
 //! The field from above, as the replay page draws it, with overlays: the drones with their names,
@@ -29,21 +29,21 @@ const GREY: &str = "#8b95a1";
 const TAKE: &str = "#e0b341";
 const COL: [&str; 2] = ["#4f9cf9", "#f0625f"];
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("towers_video: {e}");
+pub fn main(words: Vec<String>) {
+    if let Err(e) = run(words) {
+        eprintln!("towers video: {e}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<String> = cli::args(&cli::doc(include_str!("towers_video.rs"))).into_iter().skip(1).collect();
+fn run(words: Vec<String>) -> Result<(), String> {
+    let args: Vec<String> = cli::command(words, &cli::doc(include_str!("video.rs"))).into_iter().skip(1).collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let num = |name: &str, d: f32| -> Result<f32, String> {
         arg(name).map_or(Ok(d), |v| v.parse().map_err(|_| format!("{name} {v}: a number")))
     };
     let input =
-        args.first().filter(|a| !a.starts_with("--")).ok_or("usage: towers_video RECORD [--out FILE.mp4] ...")?;
+        args.first().filter(|a| !a.starts_with("--")).ok_or("usage: towers video RECORD [--out FILE.mp4] ...")?;
     let out = arg("--out").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(input).with_extension("mp4"));
     let (speed, fps) = (num("--speed", 10.0)?, num("--fps", 30.0)?);
     let view = match arg("--view").as_deref() {

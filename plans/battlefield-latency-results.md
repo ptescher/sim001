@@ -4,7 +4,7 @@ The plan is `plans/battlefield-latency.md`. Issue: #95.
 
 ## Step 0: the numbers before any change
 
-Measured on an Apple M4, with `sim001_command --expect --only "keeps up with the camera"` (a
+Measured on an Apple M4, with `towers_app --expect --only "keeps up with the camera"` (a
 practice game: the app, `towers_server` with ten ArduPlane SITL drones at 10 times real time,
 and `towers_view`). The app logs each motion of the camera
 (`battlefield: the camera moved …`, `teleoperation_battlefield::lag`), and the 3D view logs its

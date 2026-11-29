@@ -1,6 +1,6 @@
 //! Plays a batch of Towers games in the arena and keeps a record of each (`plans/game-tooling.md`):
 //!
-//!   cargo run --release -p cognition_towers --bin towers_games -- [--games N] [--from S]
+//!   cargo run --release -p cognition_towers -- games [--games N] [--from S]
 //!       [--blue SIDE] [--red SIDE] [--rules default|v4] [--swap] [--threads T] [--out DIR]
 //!
 //! Plays seeds S+1 to S+N (S 0, N 20), Blue's SIDE against Red's, and with `--swap` each seed once
@@ -99,15 +99,15 @@ struct Game {
     swapped: bool,
 }
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("towers_games: {e}");
+pub fn main(words: Vec<String>) {
+    if let Err(e) = run(words) {
+        eprintln!("towers games: {e}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), String> {
-    let args = cli::args(&cli::doc(include_str!("towers_games.rs")));
+fn run(words: Vec<String>) -> Result<(), String> {
+    let args = cli::command(words, &cli::doc(include_str!("games.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let num = |name: &str, d: u64| -> Result<u64, String> {
         arg(name).map_or(Ok(d), |v| v.parse().map_err(|_| format!("{name} {v}: a number")))
@@ -136,7 +136,7 @@ fn run() -> Result<(), String> {
         })
         .collect();
     println!(
-        "towers_games: {} games, Blue {} against Red {}, into {}",
+        "towers games: {} games, Blue {} against Red {}, into {}",
         games.len(),
         blue.name,
         red.name,
