@@ -33,6 +33,7 @@ pub mod pod;
 pub mod rocks;
 pub mod scenery;
 pub mod sensor;
+pub mod skylight;
 pub mod terrain_render;
 pub mod theme;
 pub mod treegen;
@@ -177,6 +178,7 @@ impl Plugin for EnginePlugin {
             );
         camera::camera_plugin(app);
         loading::loading_plugin(app);
+        skylight::skylight_plugin(app);
     }
 }
 
