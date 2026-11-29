@@ -68,7 +68,9 @@ narrow it). With `--gpu` the viewer runs under Instruments' Metal Application in
 view's GPU time is split by pass (the main pass, the prepass, the clouds, the shadows, ...); a scene
 takes about nine minutes that way, most of it Instruments saving the trace. The tables go to
 `target/bench/bench.md`. Environment variables reach the viewer, so an A/B is two runs, such as
-`SIM001_CARDS=cut` (the foliage cards' cut in the main pass, as Bevy draws them) against none.
+`SIM001_CARDS=cut` (the foliage cards' cut in the main pass, as Bevy draws them) or
+`SIM001_IMPOSTORS=0` (the reduced trees instead of pictures from 90 to 700 m) against none. A view
+held at 16.7 ms is paced by the display (60 Hz), not by the drawing: compare those by `--gpu`.
 
 ## Looking like a photo
 

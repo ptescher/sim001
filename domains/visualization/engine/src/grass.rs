@@ -18,7 +18,11 @@ use bevy::prelude::*;
 use std::f32::consts::TAU;
 
 const TILE: f32 = 6.0;
-pub const RADIUS: f32 = 38.0;
+/// The painted grass reaches this far (m); `SIM001_GRASS_RADIUS` changes it, for timing.
+pub fn radius() -> f32 {
+    static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *R.get_or_init(|| std::env::var("SIM001_GRASS_RADIUS").ok().and_then(|v| v.parse().ok()).unwrap_or(38.0))
+}
 const MAX_AGL: f32 = 70.0;
 const SPAWNS_PER_FRAME: usize = 8;
 /// Panels in the atlas: grass, then one for each flower.
@@ -357,9 +361,9 @@ pub fn stream_grass(
     let grass = &mut *grass;
     let eye = Vec2::new(p.x, p.z);
     let (solid_range, card_range) = meadow::near_ranges();
-    let everywhere = VisibilityRange::abrupt(0.0, RADIUS);
+    let everywhere = VisibilityRange::abrupt(0.0, radius());
     // Drop tiles that are out of range (or everything when flying high).
-    let keep_r = RADIUS + TILE * 1.5;
+    let keep_r = radius() + TILE * 1.5;
     grass.tiles.retain(|&(ix, iz), tile| {
         let c = Vec2::new((ix as f32 + 0.5) * TILE, (iz as f32 + 0.5) * TILE);
         let keep = agl < MAX_AGL + 10.0 && c.distance(eye) < keep_r;
@@ -382,13 +386,13 @@ pub fn stream_grass(
     }
     // Spawn the nearest missing tiles first, a few per frame.
     let (cx, cz) = ((p.x / TILE).floor() as i32, (p.z / TILE).floor() as i32);
-    let n = (RADIUS / TILE).ceil() as i32;
+    let n = (radius() / TILE).ceil() as i32;
     let mut wanted = Vec::new();
     for iz in cz - n..=cz + n {
         for ix in cx - n..=cx + n {
             let c = Vec2::new((ix as f32 + 0.5) * TILE, (iz as f32 + 0.5) * TILE);
             let d = c.distance(eye);
-            if d < RADIUS && !grass.tiles.contains_key(&(ix, iz)) {
+            if d < radius() && !grass.tiles.contains_key(&(ix, iz)) {
                 wanted.push((d, ix, iz));
             }
         }

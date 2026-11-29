@@ -4,6 +4,7 @@
 //! variety comes from several variants, per-instance scale/rotation and material tints.
 
 use crate::cards::{CardMaterial, card};
+use crate::impostor::{self, ImpostorBake, ImpostorHandles, ImpostorMaterial};
 use crate::mesh_util::GeoBuilder;
 use crate::model::rt;
 use crate::scatter::{Spawner, TileGrid};
@@ -275,6 +276,8 @@ pub struct VegetationBuild {
     boulders: Vec<(usize, Transform)>,
     /// The distant forest, one spruce and one aspen mesh a tile ([`VegetationBuild::merge_distant`]).
     distant_tiles: Vec<(IVec2, Option<Mesh>, Option<Mesh>)>,
+    /// The middle distance's pictures of the spruce, then the aspen ([`impostor`]).
+    impostors: Option<ImpostorBake>,
 }
 
 /// GPU handles shared by every tree instance.
@@ -309,6 +312,11 @@ pub struct VegetationHandles {
     pub distant_tiles: Vec<(IVec2, Option<Handle<Mesh>>, Option<Handle<Mesh>>)>,
     pub spruce_distant_mat: Handle<StandardMaterial>,
     pub aspen_distant_mat: Handle<StandardMaterial>,
+    /// The middle distance as pictures (not in the ray-traced view), and their materials by shade
+    /// (`make_cards`).
+    impostors: Option<ImpostorHandles>,
+    spruce_impostors: Vec<Handle<ImpostorMaterial>>,
+    aspen_impostors: Vec<Handle<ImpostorMaterial>>,
     /// The ray-traced view: the trees put their stand-ins into its scene.
     raytracing: bool,
     bark: Handle<StandardMaterial>,
@@ -350,6 +358,26 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
     let spruce_distant = spruce_distant();
     let spruce_proxy = spruce_proxy();
     let aspen_trunk = trunk(0.02, 0.85, 0.35);
+    let impostors = impostor::enabled().then(|| {
+        step("Picturing the trees from afar");
+        let bark_scale = Vec2::new(2.0, 10.0);
+        let spruce = spruce_gen.iter().map(|(wood, foliage)| impostor::Source {
+            wood,
+            bark: &bark_tex,
+            bark_scale,
+            foliage: Some((foliage, &spray_tex[0])),
+        });
+        let aspen = aspen_gen.iter().map(|(wood, foliage)| impostor::Source {
+            wood,
+            bark: &aspen_bark_tex,
+            bark_scale,
+            foliage: in_leaf().then_some((foliage, &leaf_tex[0])),
+        });
+        let start = std::time::Instant::now();
+        let bake = impostor::bake(&spruce.chain(aspen).collect::<Vec<_>>());
+        info!("pictured {} trees from afar in {:.1} s", bake.shapes.len(), start.elapsed().as_secs_f32());
+        bake
+    });
 
     step("Placing granite boulders");
     let granite_tex = crate::rocks::granite_texture();
@@ -461,6 +489,7 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
         boulder_meshes,
         boulders,
         distant_tiles: vec![],
+        impostors,
     }
 }
 
@@ -596,6 +625,8 @@ pub fn upload_vegetation(
         commands.spawn(rt(mesh.clone(), rock_mats[k % rock_mats.len()].clone(), *tf));
     }
     info!("placed {} boulders", b.boulders.len());
+    // The ray tracer sees the reduced trees' stand-ins; it keeps the reduced trees to match.
+    let impostors = b.impostors.take().filter(|_| !raytracing).map(|bake| bake.upload(images, meshes));
 
     VegetationHandles {
         spruce_gen: b.spruce_gen.into_iter().map(|(w, f)| (meshes.add(w), meshes.add(f))).collect(),
@@ -618,6 +649,9 @@ pub fn upload_vegetation(
         leaf_mats,
         spray_cards: Vec::new(),
         leaf_cards: Vec::new(),
+        impostors,
+        spruce_impostors: Vec::new(),
+        aspen_impostors: Vec::new(),
         distant_tiles,
         spruce_distant_mat,
         aspen_distant_mat,
@@ -628,13 +662,13 @@ pub fn upload_vegetation(
     }
 }
 
-/// Where each version of a tree is drawn (metres from the camera): the full tree, a reduced one,
-/// and a solid crown. They hand over without a fade: a cross-fade is dithered, and the temporal
+/// Where each version of a tree is drawn (metres from the camera): the full tree, its picture
+/// ([`impostor`], or the reduced tree), and a solid crown. They hand over without a fade: a cross-fade is dithered, and the temporal
 /// accumulation turns that into a see-through tree. Past [`FAR_TILES`] a tile's crowns are one
 /// merged mesh ([`VegetationBuild::merge_distant`]), so the solid crown has no far end of its own.
 pub fn tree_ranges() -> [bevy::camera::visibility::VisibilityRange; 3] {
     use bevy::camera::visibility::VisibilityRange as R;
-    [R::abrupt(0.0, 140.0), R::abrupt(140.0, 700.0), R::abrupt(700.0, 1.0e7)]
+    [R::abrupt(0.0, 90.0), R::abrupt(90.0, 700.0), R::abrupt(700.0, 1.0e7)]
 }
 
 /// The forest's tiles: a tree's entities exist only in the tiles near a camera.
@@ -652,14 +686,28 @@ pub const UNDERGROWTH_TILES: TileGrid = TileGrid { size: 100.0 };
 pub const UNDERGROWTH_STREAM: (f32, f32) = (320.0, 450.0);
 
 impl VegetationHandles {
-    /// The needles' and leaves' card materials, from their standard ones: before any tree is
-    /// spawned.
-    pub fn make_cards(&mut self, standard: &Assets<StandardMaterial>, cards: &mut Assets<CardMaterial>) {
+    /// The needles' and leaves' card materials, and the impostors' in the same shades, from their
+    /// standard ones: before any tree is spawned.
+    pub fn make_cards(
+        &mut self,
+        standard: &Assets<StandardMaterial>,
+        cards: &mut Assets<CardMaterial>,
+        impostors: &mut Assets<ImpostorMaterial>,
+    ) {
         let mut convert = |from: &[Handle<StandardMaterial>]| {
             from.iter().map(|h| cards.add(card(standard.get(h).cloned().unwrap_or_default()))).collect()
         };
         self.spray_cards = convert(&self.spray_mats);
         self.leaf_cards = convert(&self.leaf_mats);
+        if let Some(handles) = &self.impostors {
+            let mut convert = |from: &[Handle<StandardMaterial>]| {
+                from.iter()
+                    .map(|h| impostors.add(handles.material(&standard.get(h).cloned().unwrap_or_default())))
+                    .collect()
+            };
+            self.spruce_impostors = convert(&self.spray_mats);
+            self.aspen_impostors = convert(&self.leaf_mats);
+        }
     }
 
     /// The materials of everything the crowns put into the ray-traced scene.
@@ -765,11 +813,13 @@ pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &ter
     if !kept(i, "SIM001_TREE_FRAC", 99) {
         return;
     }
-    // The full trees are 6-20k triangles each and every camera draws them, so they stop at 140 m;
-    // a reduced tree (a few hundred triangles) carries on to 700 m, then a solid crown.
+    // The full trees are 6-20k triangles each and every camera draws them, so they stop at 90 m;
+    // the tree's picture (`impostor`, or a reduced tree of a few hundred triangles in the ray-traced
+    // view and for a snag) carries on to 700 m, then a solid crown.
     let [near, mid, far] = tree_ranges();
-    // The sun's shadow maps reach 150 m (Bevy's cascades): only the full trees are inside them, and
-    // a caster beyond them is still checked against each cascade every frame.
+    // The sun's shadow maps reach 150 m (Bevy's cascades): only the full trees cast into them (a
+    // caster beyond them is still checked against each cascade every frame). Between 90 and 150 m
+    // a tree's shadow is a few pixels, under the crowns of its neighbours.
     // Branch shadows only matter close to where the aircraft flies; the proxies carry the
     // crowns' shadows everywhere. SIM001_PROXY=0 leaves the crowns out of the ray-traced scene.
     let rt_wood = parts.ray_traced && Vec2::new(t.pos.x, t.pos.z).length() < RT_WOOD_RADIUS;
@@ -795,9 +845,27 @@ pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &ter
         if leaves {
             s.put((Mesh3d(foliage.clone()), MeshMaterial3d(cards.clone()), grown, near.clone()));
         }
-        s.put((Mesh3d(mid_wood.clone()), MeshMaterial3d(bark.clone()), grown, mid.clone(), NotShadowCaster));
-        if leaves {
-            s.put((Mesh3d(mid_foliage.clone()), MeshMaterial3d(cards.clone()), grown, mid.clone(), NotShadowCaster));
+        // The middle distance: the tree's picture, or (a snag, or without pictures) the reduced tree.
+        let picture = v.impostors.as_ref().filter(|_| !t.dead).map(|h| {
+            if t.conifer {
+                (&h.quads[i % v.spruce_gen.len()], &v.spruce_impostors[shade % 4])
+            } else {
+                (&h.quads[v.spruce_gen.len() + i % v.aspen_gen.len()], &v.aspen_impostors[shade % 3])
+            }
+        });
+        if let Some((quad, mat)) = picture {
+            s.put((Mesh3d(quad.clone()), MeshMaterial3d(mat.clone()), grown, mid.clone(), NotShadowCaster));
+        } else {
+            s.put((Mesh3d(mid_wood.clone()), MeshMaterial3d(bark.clone()), grown, mid.clone(), NotShadowCaster));
+            if leaves {
+                s.put((
+                    Mesh3d(mid_foliage.clone()),
+                    MeshMaterial3d(cards.clone()),
+                    grown,
+                    mid.clone(),
+                    NotShadowCaster,
+                ));
+            }
         }
     }
     // A snag has nothing out past the middle distance (a few pixels).
@@ -949,7 +1017,7 @@ mod tests {
             assert!(r.is_abrupt(), "{:?} fades", (&r.start_margin, &r.end_margin));
         }
         assert!(
-            ranges[0].end_margin.end >= 100.0 && ranges[0].end_margin.end <= 200.0,
+            ranges[0].end_margin.end >= 80.0 && ranges[0].end_margin.end <= 200.0,
             "the full tree is for the near range"
         );
         assert!(ranges[1].end_margin.end > 400.0, "the mid tree reaches well out");

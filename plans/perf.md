@@ -205,3 +205,42 @@ ms a frame (cards lit once, then also the clouds capped):
 | lift | 24.3 → 18.2 | 23.3 → 17.2 | 23.5 → 16.7 |
 | field | 26.1 → 21.2 | 25.8 → 20.8 | 25.3 → 19.2 |
 | forest | 29.5 → 24.8 | 29.5 → 24.9 | 29.5 → 24.6 |
+
+## Impostors for the middle distance (2026-11-29, branch perf-impostors)
+
+The clouds' cap above missed #175 (it was merged before that commit was pushed); it is in this
+branch.
+
+From 90 to 700 m a tree is now an impostor (`impostor.rs`, `impostor.wesl`): each of the 16 spruce
+and aspen variants is drawn beforehand, on the CPU while the loading screen shows (about a second on
+all cores), from 8 directions round it at 0°, 20° and 40° above it, into a layer of a texture array:
+its colour, and its normals in its own frame. In the view the tree is one quad that turns about the
+vertical to face the camera and shows the picture taken from nearest the camera's direction, lit by
+those normals and drawn lit-once like the cards. A picture from above is the oblique projection of
+the tree onto the upright plane through its axis, so the upright quad covers what the tree would.
+The pictures are taken of the full trees, so the treeline is fuller than the reduced trees' (which
+had a tenth of the branches). The ray-traced view and the snags keep the reduced trees.
+`SIM001_IMPOSTORS=0` draws the reduced trees, to compare.
+
+With the impostors the full trees hand over at 90 m, not 140: the forest view went 22.3 → 16.7 ms
+and the pictures look the same. Trees between 90 and 150 m no longer cast into the sun's shadow
+maps (a few pixels each, under their neighbours' crowns).
+
+The meadow was not what it looked like: with the solid meadow off the valley street is unchanged,
+and the grass cards cut back to 7 m save under 1 ms. The valley's "street" is in the woods (there is
+no town in that scene), and its cost is the full trees round the camera.
+
+Full scale, mean ms a frame, master (no clouds cap, no impostors) and this branch. 16.7 is the
+display's 60 Hz: those views are now paced, not drawn, at that.
+
+| View | valley | village | winter |
+| --- | --- | --- | --- |
+| overview | 27.1 → 17.3 | 21.6 → 16.8 | 21.4 → 16.7 |
+| street | 27.5 → 22.1 | 22.0 → 17.9 | 18.8 → 16.7 |
+| lift | 24.0 → 16.7 | 23.0 → 16.7 | 22.7 → 16.7 |
+| field | 25.4 → 18.4 | 25.0 → 18.0 | 24.3 → 16.7 |
+| forest | 29.5 → 16.7 | 29.5 → 16.8 | 28.6 → 16.7 |
+
+Next: the benchmark should report GPU time as well as frame time, now that most views are held at
+the display's rate (`--gpu` does, slowly); the full trees round a camera in the woods (valley street,
+22 ms) are the dearest left.

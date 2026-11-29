@@ -18,7 +18,7 @@ pub const NEAR: f32 = 6.5;
 /// The solid meadow, then the painted cards: one hands over to the other at `NEAR`, abruptly (a
 /// dithered cross-fade turns see-through under the temporal accumulation).
 pub fn near_ranges() -> (VisibilityRange, VisibilityRange) {
-    (VisibilityRange::abrupt(0.0, NEAR), VisibilityRange::abrupt(NEAR, crate::grass::RADIUS))
+    (VisibilityRange::abrupt(0.0, NEAR), VisibilityRange::abrupt(NEAR, crate::grass::radius()))
 }
 
 #[derive(Default)]
