@@ -174,9 +174,16 @@ fn scene_distance(px: vec2<i32>, ndc_xy: vec2<f32>) -> f32 {
     return length(w.xyz / w.w - clouds.camera);
 }
 
-// The half-size picture's size (pixels).
+// What the view's size is divided by for the clouds (each way): 2, or more for a view wider than
+// twice 960 pixels, so that they are never marched more than 960 across (`clouds.rs`'s `divisor`).
+fn divisor() -> i32 {
+    return max((i32(clouds.view_size.x) + 959) / 960, 2);
+}
+
+// The cloud picture's size (pixels): the view's, divided (the "half size", though it may be less).
 fn half_size() -> vec2<i32> {
-    return (vec2<i32>(clouds.view_size) + vec2<i32>(1)) / 2;
+    let d = divisor();
+    return (vec2<i32>(clouds.view_size) + vec2<i32>(d - 1)) / d;
 }
 
 // Which pixel of each 2 by 2 block of the half size this frame marches: all four in turn, the
@@ -198,7 +205,7 @@ fn half_dir(h: vec2<i32>) -> vec3<f32> {
 }
 
 // Marches the cloud layer for one half-size pixel in four (`interleave`). The depth limit is the
-// furthest of the four full-size pixels the half-size one covers, so the composite can cut it
+// furthest of the full-size pixels the half-size one covers, so the composite can cut it
 // back per pixel.
 @fragment
 fn march(in: FullscreenVertexOutput) -> MarchOut {
@@ -206,13 +213,12 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     if any(h >= half_size()) {
         return MarchOut(vec4<f32>(0.0), 0.0);
     }
-    let base = h * 2;
+    let d = divisor();
+    let base = h * d;
     let size = vec2<i32>(clouds.view_size);
-    let hv = (vec2<f32>(h) + 0.5) / vec2<f32>(half_size());
-    let ndc_xy = vec2<f32>(hv.x * 2.0 - 1.0, 1.0 - hv.y * 2.0);
     var limit = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let q = min(base + vec2<i32>(k & 1, k >> 1), size - vec2<i32>(1));
+    for (var k = 0; k < d * d; k++) {
+        let q = min(base + vec2<i32>(k % d, k / d), size - vec2<i32>(1));
         let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(size);
         limit = max(limit, scene_distance(q, vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0)));
     }

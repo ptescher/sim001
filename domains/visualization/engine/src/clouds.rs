@@ -314,9 +314,16 @@ fn update_clouds(
     }
 }
 
-/// The clouds are kept at this fraction of the view's size each way, and laid over the picture at
-/// full size: soft cloud needs few pixels.
-const DIVISOR: u32 = 2;
+/// The clouds are kept at a fraction of the view's size each way (a half, or less), and laid over
+/// the picture at full size: soft cloud needs few pixels, so a bigger view does not march more of
+/// them. At most this many across (`clouds.wesl`'s `divisor` is the same).
+const MAX_WIDTH: u32 = 960;
+
+/// What the view's size is divided by for the clouds' (each way): 2, or more for a view wider
+/// than twice [`MAX_WIDTH`].
+pub fn divisor(width: u32) -> u32 {
+    width.div_ceil(MAX_WIDTH).max(2)
+}
 /// Each frame marches one of these by these of those pixels (a different one each frame, in
 /// turn), and the resolve reprojects the others from the frame before: the march, the cost of the
 /// clouds, does a quarter of the work, and each pixel is marched afresh every fourth frame. The
@@ -493,7 +500,8 @@ fn prepare_buffers(
 ) {
     for (entity, view, clouds, resolution) in &views {
         let view_size = resolution.map_or(view.viewport.zw(), |r| r.0);
-        let half = UVec2::new(view_size.x.div_ceil(DIVISOR).max(1), view_size.y.div_ceil(DIVISOR).max(1));
+        let d = divisor(view_size.x);
+        let half = UVec2::new(view_size.x.div_ceil(d).max(1), view_size.y.div_ceil(d).max(1));
         let fresh = UVec2::new(half.x.div_ceil(INTERLEAVE), half.y.div_ceil(INTERLEAVE));
         let mut texture = |label, format, size: UVec2| {
             let size = Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 };
@@ -664,6 +672,18 @@ fn clouds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sim's usual view (half of a 5K window) keeps its half-size clouds; a full-size one
+    /// marches no more of them.
+    #[test]
+    fn the_clouds_are_never_marched_more_than_960_across() {
+        assert_eq!(divisor(1600), 2);
+        assert_eq!(divisor(800), 2);
+        assert_eq!(divisor(3200), 4);
+        for w in [640u32, 1600, 1920, 2560, 3200, 5120] {
+            assert!(w.div_ceil(divisor(w)) <= MAX_WIDTH, "{w}");
+        }
+    }
 
     /// The noise is sampled with repeat addressing, so a cloud never shows a seam: it repeats
     /// exactly one period on, and stays in 0..1.

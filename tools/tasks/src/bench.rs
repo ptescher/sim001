@@ -267,7 +267,12 @@ fn gpu_of(trace: &Path, held: &BTreeMap<String, (u64, u64)>, dir: &Path) -> Resu
     let file = std::fs::File::open(&xml).map_err(|e| e.to_string())?;
     let g = per_view(std::io::BufReader::new(file), &windows);
     std::fs::remove_file(&xml).ok();
-    g
+    let g = g?;
+    // With no main pass found, the passes' names were not read: the figures would be nonsense.
+    if let Some((view, _)) = g.iter().find(|(_, g)| g.frames == 0) {
+        return Err(format!("no frames of {view} in the trace (no main pass among its GPU intervals)"));
+    }
+    Ok(g)
 }
 
 /// `2026-11-29T10:09:52.606-08:00` in ms since the Unix epoch.
