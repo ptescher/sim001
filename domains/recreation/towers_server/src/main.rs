@@ -1,6 +1,18 @@
-//! The game server of Towers (see plans/towers.md): `cargo run --release -p
-//! recreation_towers_server -- [--speedup N] [--blue computer|person|nobody] [--red computer|person|nobody]
-//! [--on-leave computer|wait] [--blue-advisor ADVISOR] [--red-advisor ADVISOR]`.
+//! The game server of Towers (see plans/towers.md): `cargo run --release -p recreation_towers_server -- ...`
+//!
+//!   --blue computer|person|nobody   who commands Blue (computer)
+//!   --red computer|person|nobody    who commands Red (computer)
+//!   --blue-advisor ADVISOR          the advisor beside Blue's computer commander (lookahead)
+//!   --red-advisor ADVISOR           the same for Red
+//!   --on-leave computer|wait        who takes a seat a person leaves (computer)
+//!   --speedup N                     the game's time this many times the wall clock's (1)
+//!   --warmup S                      ArduPilot's own seconds before GO (70)
+//!   --timeout S                     the most wall-clock seconds the server runs (3600)
+//!   --record DIR                    the flight recorder: tracks, crashes, ArduPilot logs, the game record
+//!   --seat-port PORT                the seats' TCP port (5955)
+//!   --first-instance N              the first SITL instance (30)
+//!   --stop-with-stdin               stop when stdin closes (for a program that runs the server)
+//!   -h, --help                      this
 //!
 //! Each drone has an ArduPlane SITL of its own, flying the plane of its class (`recreation_towers::Class`: standard T1-S VTOLs, a heavy T2 Cruza and a light Seeker 3) (MAVLink system ids 1 to 10), with
 //! the AGENT mode and `ardupilot/towers.parm`. The SITL instances are 30 to 39
@@ -95,21 +107,37 @@ struct Args {
 }
 
 fn args() -> Args {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let person = |name: &str| arg(name).is_some_and(|v| v == "person");
-    let nobody = |name: &str| arg(name).is_some_and(|v| v == "nobody");
+    let seat = |name: &str| match arg(name).as_deref() {
+        None | Some("computer") => (false, false),
+        Some("person") => (true, false),
+        Some("nobody") => (false, true),
+        Some(other) => {
+            eprintln!("towers_server: {name} {other}: computer, person or nobody");
+            std::process::exit(2);
+        }
+    };
+    let on_leave_computer = match arg("--on-leave").as_deref() {
+        None | Some("computer") => true,
+        Some("wait") => false,
+        Some(other) => {
+            eprintln!("towers_server: --on-leave {other}: computer or wait");
+            std::process::exit(2);
+        }
+    };
+    let (blue, red) = (seat("--blue"), seat("--red"));
     Args {
-        speedup: arg("--speedup").and_then(|s| s.parse().ok()).unwrap_or(1.0),
-        timeout: arg("--timeout").and_then(|s| s.parse().ok()).unwrap_or(3600),
-        warmup: arg("--warmup").and_then(|s| s.parse().ok()).unwrap_or(70.0),
-        seat_port: arg("--seat-port").and_then(|s| s.parse().ok()).unwrap_or(recreation_towers::seat::PORT),
-        first_instance: arg("--first-instance").and_then(|s| s.parse().ok()).unwrap_or(30),
-        people: [person("--blue"), person("--red")],
-        nobody: [nobody("--blue"), nobody("--red")],
-        on_leave_computer: arg("--on-leave").is_none_or(|v| v != "wait"),
+        speedup: cli::value(&args, "--speedup").unwrap_or(1.0),
+        timeout: cli::value(&args, "--timeout").unwrap_or(3600),
+        warmup: cli::value(&args, "--warmup").unwrap_or(70.0),
+        seat_port: cli::value(&args, "--seat-port").unwrap_or(recreation_towers::seat::PORT),
+        first_instance: cli::value(&args, "--first-instance").unwrap_or(30),
+        people: [blue.0, red.0],
+        nobody: [blue.1, red.1],
+        on_leave_computer,
         stop_with_stdin: args.iter().any(|a| a == "--stop-with-stdin"),
-        record: arg("--record").map(PathBuf::from),
+        record: cli::value(&args, "--record"),
         advisors: ["--blue-advisor", "--red-advisor"].map(|flag| {
             arg(flag).map_or(AdvisorChoice::Lookahead, |v| {
                 v.parse().unwrap_or_else(|e| {

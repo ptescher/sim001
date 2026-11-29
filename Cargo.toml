@@ -3,7 +3,7 @@
 # See domains/README.md. The sim (this package) predates the layout. Everything builds from this
 # one workspace: one Cargo.lock, one target/.
 [workspace]
-members = ["domains/*/*", "tools/tasks", "tools/expectation", "tools/suite_budget"]
+members = ["domains/*/*", "tools/tasks", "tools/expectation", "tools/suite_budget", "tools/cli"]
 exclude = ["domains/teleoperation/edgetx"]
 
 # The third-party crates more than one module uses, at one version (`name.workspace = true` in a
@@ -17,6 +17,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 mavlink = { version = "0.19", default-features = false, features = ["std", "dialect-common", "mav2-message-extensions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Each program's arguments checked against its usage (tools/cli).
+sim001_cli = { path = "tools/cli" }
 # Acceptance tests (`--expect`): see github.com/ptescher/expectation and expectations/.
 expectation_cli = { git = "https://github.com/ptescher/expectation" }
 expectation_harness = { git = "https://github.com/ptescher/expectation" }
@@ -67,6 +69,7 @@ expectation_harness.workspace = true
 expectation_model.workspace = true
 expectation_story.workspace = true
 suite_budget = { path = "tools/suite_budget" }
+sim001_cli.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

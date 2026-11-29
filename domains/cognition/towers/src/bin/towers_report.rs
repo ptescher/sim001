@@ -24,7 +24,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = cli::args(&cli::doc(include_str!("towers_report.rs"))).into_iter().skip(1).collect();
     let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let inputs: Vec<&String> = args
         .iter()

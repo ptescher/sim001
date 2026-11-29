@@ -24,20 +24,20 @@ sim001_launcher [options]
   --expect [SUITE]   run the launcher's acceptance tests in SUITE (default ../../../expectations) against
                      this window, with a stand-in for each program it starts, and exit
   --only TEXT        with --expect: run only the tests whose title contains TEXT
-  --docs DIR         with --expect: write the results and screenshots of the window to DIR";
+  --docs DIR         with --expect: write the results and screenshots of the window to DIR
+  --stand-in PROGRAM ARGS...   (for --expect) wait in place of PROGRAM until stopped
+  -h, --help         this";
 
 fn main() {
     suite_budget::begin();
-    let args: Vec<String> = std::env::args().collect();
+    // `--stand-in PROGRAM ARGS...`: what the tests start in place of a program (see job.rs). The
+    // words after it are that program's, so it comes before the check of the launcher's own.
+    let raw: Vec<String> = std::env::args().collect();
+    if let Some(i) = raw.iter().position(|a| a == "--stand-in") {
+        job::stand_in(&raw[i + 1..]);
+    }
+    let args = cli::args(HELP);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{HELP}");
-        return;
-    }
-    // `--stand-in PROGRAM ARGS...`: what the tests start in place of a program (see job.rs).
-    if let Some(i) = args.iter().position(|a| a == "--stand-in") {
-        job::stand_in(&args[i + 1..]);
-    }
     let expect_config = args.iter().position(|a| a == "--expect").map(|i| {
         let suite = args
             .get(i + 1)

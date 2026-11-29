@@ -5,6 +5,7 @@ edition = "2024"
 description = "Runs the expectation suite against the iOS ground station in the Simulator: state through the app's control server, touches and screenshots through an XCUITest bridge"
 
 [dependencies]
+sim001_cli.workspace = true
 expectation_harness.workspace = true
 expectation_model.workspace = true
 expectation_story.workspace = true

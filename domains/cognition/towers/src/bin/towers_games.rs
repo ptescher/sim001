@@ -107,7 +107,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("towers_games.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let num = |name: &str, d: u64| -> Result<u64, String> {
         arg(name).map_or(Ok(d), |v| v.parse().map_err(|_| format!("{name} {v}: a number")))

@@ -22,6 +22,13 @@
 //!   --map NAME                                  fly a real place from maps/NAME (see domains/visualization/mapbuild)
 //!   --direct                                    with --ardupilot: start with the sticks flying (J toggles)
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
+//!   --ap-port PORT                              with --ardupilot: the SITL's JSON physics port (default 9002)
+//!   --feed-size WxH                             with --feed: the sensor camera's picture (default 320x240)
+//!   --shots [dir]                               take the scripted screenshots (into dir)
+//!   --calibrate                                 start with the controller calibration open
+//!   --debug-input                               log every gamepad event
+//!   --exit-with-parent                          quit when the program that started the sim ends
+//!   -h, --help                                  this
 
 // Bevy systems take many parameters and nested queries.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -73,7 +80,7 @@ pub enum SimSet {
 fn main() {
     suite_budget::begin();
     install_controller_mappings();
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let flag = |f: &str| args.iter().any(|a| a == f);
     if flag("--selftest") {
         selftest::run_all();

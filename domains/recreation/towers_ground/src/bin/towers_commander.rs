@@ -14,7 +14,7 @@ use recreation_towers_ground::commander::{self, Brain};
 use std::sync::atomic::AtomicBool;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("towers_commander.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let team = match arg("--team").as_deref() {
         Some("blue") => Team::Blue,

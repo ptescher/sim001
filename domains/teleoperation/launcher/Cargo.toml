@@ -5,6 +5,7 @@ edition = "2024"
 description = "SIM001 launcher: set up controllers, render the docs, start the simulator or the whole station. Built on GPUI"
 
 [dependencies]
+sim001_cli.workspace = true
 gpui = "0.2.2"
 # Lists the USB controllers that are plugged in.
 hidapi = "2"

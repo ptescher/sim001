@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("towers_pilot.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let secs = |name: &str, default: f32| arg(name).and_then(|s| s.parse().ok()).unwrap_or(default);
     let team = match arg("--team").as_deref() {

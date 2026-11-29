@@ -5,6 +5,7 @@ edition = "2024"
 description = "Cognition domain: the league that keeps making the executor better. Strategies (an evolution strategy, Claude agents) give challengers; the fast arena plays them on the champion's seeds; a challenger that is clearly better and safe becomes the champion (plans/league.md)"
 
 [dependencies]
+sim001_cli.workspace = true
 cognition_arena = { path = "../arena" }
 cognition_agent = { path = "../agent" }
 cognition_executor = { path = "../executor" }
