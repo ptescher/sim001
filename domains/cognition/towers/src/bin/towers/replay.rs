@@ -1,8 +1,8 @@
 //! Makes the replay page of a recorded game of Towers (`plans/game-tooling.md`, step 3):
 //!
-//!   cargo run --release -p cognition_towers --bin towers_replay -- RECORD... [--out DIR]
+//!   cargo run --release -p cognition_towers -- replay RECORD... [--out DIR]
 //!
-//! For each record (`towers_games` or `towers_server --record` writes them) a page that stands
+//! For each record (`towers games` or `towers_server --record` writes them) a page that stands
 //! alone, `<record>.html` beside it or in DIR: the field with the drones, their trails and orders,
 //! the towers with their control, who sees whom, each team's view or everything, the score over
 //! time, a timeline to scrub and play, each team's board (what each advisor said, what the
@@ -11,10 +11,10 @@
 use recreation_towers::record;
 use std::path::{Path, PathBuf};
 
-const PAGE: &str = include_str!("towers_replay.html");
+const PAGE: &str = include_str!("replay.html");
 
-fn main() {
-    let args: Vec<String> = cli::args(&cli::doc(include_str!("towers_replay.rs"))).into_iter().skip(1).collect();
+pub fn main(words: Vec<String>) {
+    let args: Vec<String> = cli::command(words, &cli::doc(include_str!("replay.rs"))).into_iter().skip(1).collect();
     let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let records: Vec<&String> = args
         .iter()
@@ -23,7 +23,7 @@ fn main() {
         .map(|(_, a)| a)
         .collect();
     if records.is_empty() {
-        eprintln!("usage: towers_replay RECORD... [--out DIR]");
+        eprintln!("usage: towers replay RECORD... [--out DIR]");
         std::process::exit(2);
     }
     let mut failed = false;
@@ -31,7 +31,7 @@ fn main() {
         match page(Path::new(r), out.as_deref()) {
             Ok(p) => println!("{}", p.display()),
             Err(e) => {
-                eprintln!("towers_replay: {r}: {e}");
+                eprintln!("towers replay: {r}: {e}");
                 failed = true;
             }
         }

@@ -255,7 +255,7 @@ fn main() {
             }
         }
         // The game's record, as the arena writes it: the replay page, the video and the report
-        // read it (tools in cognition_towers: towers_replay, towers_video, towers_report).
+        // read it (tools in cognition_towers: towers replay, towers video, towers report).
         {
             let mut w = world.lock().unwrap();
             let side = |k: usize| {

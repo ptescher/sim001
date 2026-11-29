@@ -178,7 +178,7 @@ Steps 1 to 7 are in (PR #45), as far as a machine with no radio can take them:
 5. The sensors report enemies through the air; the station builds its drones and enemies from telemetry.
 6. A seat that commands gets `Umpire` and `Sites`, not a map. Tower holders still come from the server.
 7. `LinkFilter` (the radio shadow as a filter in the link, held to the referee by a test), the serial
-   transport (one radio for each drone), and `sim001_command --expect --platform field`, which is
+   transport (one radio for each drone), and `towers_app --expect --platform field`, which is
    "not supported yet" until the bench is there.
 
 Open: the bench itself (a field driver that stages a game), the rate and loss of the air, quadcopters

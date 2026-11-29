@@ -1,6 +1,6 @@
 //! Reads recorded games of Towers and reports on them (`plans/game-tooling.md`, step 5):
 //!
-//!   cargo run --release -p cognition_towers --bin towers_report -- RECORD_OR_DIR... [--out FILE.md]
+//!   cargo run --release -p cognition_towers -- report RECORD_OR_DIR... [--out FILE.md]
 //!
 //! A batch first (for each side, whichever colour it had: games, wins, the mean margin of score;
 //! and by colour), then the same numbers per game and per team: the towers' control (seconds each
@@ -16,15 +16,15 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("towers_report: {e}");
+pub fn main(words: Vec<String>) {
+    if let Err(e) = run(words) {
+        eprintln!("towers report: {e}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<String> = cli::args(&cli::doc(include_str!("towers_report.rs"))).into_iter().skip(1).collect();
+fn run(words: Vec<String>) -> Result<(), String> {
+    let args: Vec<String> = cli::command(words, &cli::doc(include_str!("report.rs"))).into_iter().skip(1).collect();
     let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let inputs: Vec<&String> = args
         .iter()
@@ -33,7 +33,7 @@ fn run() -> Result<(), String> {
         .map(|(_, a)| a)
         .collect();
     if inputs.is_empty() {
-        return Err("usage: towers_report RECORD_OR_DIR... [--out FILE.md]".into());
+        return Err("usage: towers report RECORD_OR_DIR... [--out FILE.md]".into());
     }
     let mut files: Vec<PathBuf> = vec![];
     for i in inputs {

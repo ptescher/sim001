@@ -40,7 +40,7 @@ LAUNCHER=target/release/sim001_launcher$exe
 # The other programs: the viewer of a real plane, the tag runner, the expectation tool, the map builder.
 EXTRA="target/release/sim001_view$exe target/release/cognition_runner$exe target/release/expectation$exe target/release/mapbuild$exe"
 # Towers: the commander app, its game server and the 3D view with the drones' cameras.
-EXTRA="$EXTRA target/release/sim001_command$exe target/release/towers_server$exe target/release/towers_view$exe"
+EXTRA="$EXTRA target/release/towers_app$exe target/release/towers_server$exe target/release/towers_view$exe"
 for f in "$SIM" "$GCS" "$LAUNCHER" $EXTRA; do [ -x "$f" ] || { echo "missing $f (build first)" >&2; exit 1; }; done
 
 # The console's terrain map of the Alpine Valley comes from the sim.

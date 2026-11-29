@@ -28,10 +28,10 @@ use recreation_towers_ground::advisors::AdvisorChoice;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-actions!(sim001_command, [Quit]);
+actions!(towers_app, [Quit]);
 
 const HELP: &str = "\
-sim001_command [options]
+towers_app [options]
   --serve            start a game server (towers_server, with six ArduPlane SITL drones) and take your seat
   --team blue|red    the team you command or watch (default blue)
   --watch            watch the team's map, with no orders

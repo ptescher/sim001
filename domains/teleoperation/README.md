@@ -5,7 +5,7 @@ The pilot's end of the link: the TX15 and its EdgeTX settings, and the ground co
 | Path | What it holds |
 | --- | --- |
 | [console/](console/README.md) | `teleoperation_console` (binary `sim001_gcs`): the GPUI console with a PFD, a tactical map, mission planning and the sensor feed. |
-| [command/](command/README.md) | `teleoperation_command` (binary `sim001_command`): the commander app of Towers, a person's seat on the game server (`recreation_towers_server`). |
+| [command/](command/README.md) | `teleoperation_command` (binary `towers_app`): the commander app of Towers, a person's seat on the game server (`recreation_towers_server`). |
 | [launcher/](launcher/README.md) | `teleoperation_launcher` (binary `sim001_launcher`, also `cargo run --release` at the root): the GPUI window that sets up controllers and starts the sim, the station, a game of Towers or the manual build. |
 | [core/](core) | `teleoperation_core`: the station without a screen (the MAVLink link, the vehicle's state, the map geometry, the debug log), shared by the console, the launcher and the iOS app |
 | [ios/](ios) | `teleoperation_ios`: the station for iOS, a static library and C interface for the SwiftUI app in `ios/App` |

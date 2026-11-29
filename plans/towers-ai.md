@@ -6,7 +6,7 @@ number, and play it head to head against the commander as it is.
 
 ## The method
 
-- **Measure head to head, both seats.** `towers_games --games 1000 --swap` plays each seed twice,
+- **Measure head to head, both seats.** `towers games --games 1000 --swap` plays each seed twice,
   the sides changed over: 2000 games, a standard error of about 22 wins (1.1 %).
 - **A side can carry a tuning:** `--blue plain+contest_margin=0`, any of the commander's tuning
   numbers, and `+advice_margin=POINTS`. A control (the defaults written out) plays level, 1000 to

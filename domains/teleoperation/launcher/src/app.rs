@@ -388,9 +388,7 @@ impl Launcher {
                 "domains/teleoperation/console",
                 self.choices.station_args(layout().bundled()),
             ),
-            Target::Towers => {
-                self.program("sim001_command", "domains/teleoperation/command", self.choices.towers_args())
-            }
+            Target::Towers => self.program("towers_app", "domains/teleoperation/command", self.choices.towers_args()),
         };
         self.run(title, &program, args, dir);
     }
