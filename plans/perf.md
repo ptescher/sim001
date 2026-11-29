@@ -159,3 +159,28 @@ The town costs little (its 60-odd buildings are cheaper than the meadow and tree
 The cost is foliage: the forest view is the dearest everywhere, and the meadow's grass is most of the
 difference between the summer and the winter street (33.9 or 23.6 against 19.0 ms). So the next
 work is 4 above (foliage shaded twice) and the grass.
+
+## The tool, and the foliage lit once (2026-11-29, branch perf-foliage)
+
+`tasks bench` (`tools/tasks/src/bench.rs`) runs the benchmark above for each scene and puts the
+views side by side; `tasks bench --gpu` runs it under Instruments and splits each view's GPU time by
+pass (Bevy's own pass timers time only the CPU on Apple's GPUs, and Instruments cannot attach to a
+running viewer here, so it launches it; about nine minutes a scene). See
+`domains/visualization/README.md`.
+
+**4 is done** (`cards.rs`): the needles', leaves' and grass's cards are a `CardMaterial`, whose main
+pass draws where its depth equals the prepass's, with no cut, so each leaf is lit once and the GPU's
+hidden-surface removal works. The black frame of the first try was the depth test failing: the two
+passes put a vertex at slightly different depths. Bevy's vertex position is now `@invariant` (the
+shader sources are patched as they load), and the picture looks the same as before, even
+close up. `SIM001_CARDS=cut` draws them as before.
+
+Full scale, mean ms a frame, before (`SIM001_CARDS=cut`) and after:
+
+| View | valley | village | winter |
+| --- | --- | --- | --- |
+| overview | 31.8 → 26.9 | 23.5 → 21.5 | 23.4 → 21.4 |
+| street | 32.2 → 27.5 | 22.9 → 21.9 | 19.0 → 18.9 |
+| lift | 25.6 → 23.9 | 24.1 → 22.8 | 24.0 → 22.9 |
+| field | 27.6 → 25.6 | 26.8 → 24.9 | 26.0 → 24.4 |
+| forest | 32.3 → 29.2 | 33.0 → 29.3 | 32.1 → 28.6 |

@@ -6,7 +6,9 @@
 //! the last one.
 //!
 //! Each view's frame times while it is held (from its second second on) are logged with its
-//! picture: `SIM001_SETTLE=10` holds each view ten seconds, a benchmark of what it shows.
+//! picture: `SIM001_SETTLE=10` holds each view ten seconds, a benchmark of what it shows. The
+//! times they were held over are logged too (`view NAME held START..END ms`, since the Unix epoch),
+//! so that `tasks bench --gpu` can find each view in a GPU trace.
 
 use crate::camera::{PinnedView, RenderScale, View};
 use crate::loading::AppState;
@@ -31,6 +33,13 @@ struct Progress {
     done: f32,
     /// The frame times (s) while this view has been held, after its first second.
     frames: Vec<f32>,
+    /// When those frames began, in ms since the Unix epoch.
+    since_ms: u128,
+}
+
+/// Now, in ms since the Unix epoch: for a tool that lines the benchmark up with a GPU trace.
+fn epoch_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
 /// The views of every `--at NAME=x,agl,z,tx,tagl,tz[,fov]` in `args` (a view with no name is
@@ -93,6 +102,9 @@ fn step(
     }
     progress.held += time.delta_secs();
     if progress.held > 1.0 {
+        if progress.frames.is_empty() {
+            progress.since_ms = epoch_ms();
+        }
         progress.frames.push(real.delta_secs());
     }
     if progress.held >= capture.settle_secs {
@@ -100,6 +112,7 @@ fn step(
         info!("capture {}", path.display());
         if let Some(t) = frame_times(&progress.frames) {
             info!("view {name}: {t}");
+            info!("view {name} held {}..{} ms", progress.since_ms, epoch_ms());
         }
         commands.spawn(Screenshot::image(scale.image.clone())).observe(save_to_disk(path));
         progress.next += 1;

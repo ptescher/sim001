@@ -3,10 +3,13 @@
 //!   cargo run --release -p sim001_tasks -- docs [--no-sitl]      every acceptance runner but the console's, then the manual
 //!   cargo run --release -p sim001_tasks -- console [--only TEXT] the console's own suite (hours), then the manual
 //!   cargo run --release -p sim001_tasks -- pack-docs             the manual's results and screenshots, for Pages
+//!   cargo run --release -p sim001_tasks -- bench [--scene NAME]... [--view NAME]... [--scale F] [--settle S] [--gpu] [--keep] [--out DIR]
+//!                                                                the renderer's benchmark: each scene's views, and with --gpu their passes
 //!
 //! The runners ask for what they need from outside (ArduPilot, Docker) through the expectation
 //! framework's services, so there is nothing to start here.
 
+mod bench;
 mod docs;
 mod limit;
 mod pack;
@@ -21,8 +24,17 @@ fn main() {
             docs::run_console(&root, only)
         }
         Some("pack-docs") => pack::run(&root),
+        Some("bench") => match bench::Options::parse(&args[1..], &root) {
+            Ok(o) => bench::run(&root, &o),
+            Err(e) => {
+                eprintln!("tasks bench: {e}");
+                2
+            }
+        },
         _ => {
-            eprintln!("usage: tasks docs [--no-sitl] | tasks console [--only TEXT] | tasks pack-docs");
+            eprintln!(
+                "usage: tasks docs [--no-sitl] | tasks console [--only TEXT] | tasks pack-docs | tasks bench [--gpu]"
+            );
             2
         }
     };

@@ -5,6 +5,7 @@
 //! normals follow the ground so the grass shades like the turf it stands on.
 
 use crate::camera::{MainCamera, ParkedFrom};
+use crate::cards::{CardMaterial, card};
 use crate::foliage::Canvas;
 use crate::meadow::{self, Flower, Parts};
 use crate::terrain;
@@ -27,7 +28,8 @@ const NEAR_BUILDS_PER_FRAME: usize = 2;
 
 #[derive(Resource)]
 pub struct GrassAssets {
-    material: Handle<StandardMaterial>,
+    /// The painted cards: lit once (`cards`).
+    material: Handle<CardMaterial>,
     /// For the solid blades and flowers: their colours are in their vertices.
     solid_material: Handle<StandardMaterial>,
     tiles: HashMap<(i32, i32), Tile>,
@@ -314,8 +316,9 @@ pub fn setup_grass(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cards: ResMut<Assets<CardMaterial>>,
 ) {
-    let material = materials.add(StandardMaterial {
+    let material = cards.add(card(StandardMaterial {
         base_color_texture: Some(images.add(atlas())),
         alpha_mode: AlphaMode::Mask(0.5),
         double_sided: false,
@@ -324,7 +327,7 @@ pub fn setup_grass(
         perceptual_roughness: 1.0,
         reflectance: 0.05,
         ..default()
-    });
+    }));
     let solid_material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         double_sided: true,

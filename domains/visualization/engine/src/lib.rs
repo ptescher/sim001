@@ -15,6 +15,7 @@
 pub mod building;
 pub mod camera;
 pub mod capture;
+pub mod cards;
 pub mod cliff;
 pub mod clouds;
 
@@ -182,6 +183,7 @@ impl Plugin for EnginePlugin {
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);
         scatter::scatter_plugin(app);
+        cards::cards_plugin(app);
     }
 }
 

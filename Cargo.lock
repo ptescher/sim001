@@ -8881,6 +8881,7 @@ name = "sim001_tasks"
 version = "0.1.0"
 dependencies = [
  "image",
+ "quick-xml",
  "sim001_cli",
 ]
 
