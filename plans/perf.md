@@ -1,0 +1,100 @@
+# Plan: performance, with room to spare
+
+The owner's aim (2026-11-29): the engine should run with plenty of headroom. A game engine such as
+Unreal draws more with less. This plan says where the time goes today, measured, and what to change,
+biggest first.
+
+## How it was measured
+
+- **The sim:** `sim001 --aircraft t1s-ranger --shots DIR`, the scripted 27 s demo flight (it logs the
+  frame rate each second), release build, Apple M4, a 3200×1800 window on a 5K display. The CPU by
+  Instruments' Time Profiler and by Bevy's own spans (`--features bevy/trace_chrome`, a separate
+  target dir); the GPU by Instruments' Metal System Trace (GPU busy time and each encoder's time).
+  A/B runs pin the render scale with `SIM001_SCALE=0.5` (1600×900) so that each run draws as many
+  pixels.
+- **The tests:** CI's nextest log (each test's time), and macOS `sample` on the slowest suite.
+
+## The sim: 28 fps in flight, bound by the GPU and by the CPU
+
+As shipped, the demo flight runs at **20 to 38 fps** (27.7 on average at scale 0.5). The GPU is busy
+**95 %** of the flight, and the main thread spends about 30 ms a frame as well: either alone would
+keep it under 60.
+
+### The GPU: about 33 ms a frame at 1600×900
+
+| Pass | ms a frame | |
+| --- | --- | --- |
+| main opaque pass | 10.8 | the scene: terrain, forest, grass |
+| `clouds_march` | 10.4 | the volumetric clouds, ray-marched for every pixel |
+| early prepass | 6.2 | the scene a second time (depth and motion vectors for TAA) |
+| shadow cascades | 3.3 | the sun's four cascades |
+| light probes (radiance and irradiance maps) | 2.9 | the sky's lighting, rebuilt every frame |
+| TAA, bloom, tonemapping, sky, auto exposure, the rest | ~3 | post-processing |
+
+A/B at the same resolution:
+
+| Run | fps | ms a frame |
+| --- | --- | --- |
+| as shipped | 27.7 | 36 |
+| no clouds (`SIM001_CLOUDS=0`) | 39.9 | 25 |
+| a tenth of the trees and plants (`SIM001_TREE_FRAC=0.1`, `SIM001_PLANT_FRAC=0.1`) | 37.1 | 27 |
+| both | 55.4 | 18 |
+
+### The CPU: the forest is 280 000 entities
+
+The valley has **39 131 trees and 8 274 saplings and shrubs**, and each tree is about six entities
+(near wood and cards, mid wood and cards, a far solid, a distant one, each with its visibility range).
+Bevy checks each of them against each view every frame (the camera and the shadow cascades):
+
+| Main world, PostUpdate | ms a frame |
+| --- | --- |
+| frustum and inherited-visibility checks (`check_visibility_cpu_culling` and its parallel loops) | ~21 |
+| material specialization and change checks (`check_entities_needing_specialization`, `mark_meshes_as_changed...`) | ~8 |
+| visibility ranges | 4.3 |
+| the sun's mesh visibility (`check_dir_light_mesh_visibility`) | 4.0 |
+| bounds (`calculate_bounds`) | 3.4 |
+
+(Over the four worker threads; the main thread waits about 25 ms a frame for them.) The flight
+model is under 1 ms. On the render thread, recording the shadow passes costs about 21 ms a frame
+across its threads, again mostly the forest.
+
+## What to change, biggest first
+
+1. **The clouds (about 11 ms of GPU).** March them at a quarter of the resolution (half each way) and
+   rebuild the full picture over frames with the motion vectors, as game engines do; a sixteenth of
+   the pixels each frame (checkerboard) is the next step. They are 1700 to 3300 m up and change
+   slowly. Measure: `clouds_march` under 2 ms.
+2. **The forest (about 9 ms of GPU, most of 30 ms of CPU).** Draw it by tile, not by tree: one entity
+   per tile, LOD and material, with an instance buffer (or a merged mesh for the far and distant LODs),
+   and the near LOD only in the tiles round the camera, streamed as the grass already is. The CPU then
+   culls hundreds of tiles, not 280 000 entities, and the shadow passes record hundreds of draws.
+   Measure: PostUpdate under 3 ms, the shadow encoding under 3 ms. The ray tracer (Solari) keeps its
+   own instances (`RaytracingMesh3d`), which this must not change.
+3. **The light probes (about 3 ms of GPU).** The sun does not move: build the sky's radiance and
+   irradiance maps once (and again when the sun or the weather changes), not every frame.
+4. **The foliage drawn twice (part of the 6 ms prepass).** The alpha-tested cards are shaded in the
+   prepass and again in the main pass. Leave the far LODs out of the prepass, or let the main pass test
+   against the prepass's depth (equal) with no alpha test.
+5. **Shadows.** The far cascades change little: update them every few frames, and draw only the
+   proxies in them.
+
+With 1 to 3, the demo flight should hold 60 fps at today's scale with a few ms to spare; 4 and 5 are
+the headroom, and the way to a higher scale.
+
+## The tests: the spec framework plans more than the tests run
+
+CI's 1020 tests take 414 s on a 4-core runner. The slowest are the acceptance suites (44 to 145 s).
+In the Towers suite **89 % of the time is the expectation framework planning the tests**
+(`expectation_story::plan`, its flow `Explorer`: `Condition::implies`, `is_satisfiable`, cloning
+`BTreeMap`s of constraints); the games take the other 11 %. Each suite test plans again (nextest
+runs each test in a process of its own), and several tests in a crate run the same suite.
+
+6. **In the expectation framework** (its own repository): make the planner cheaper (no clones of the
+   constraint maps in `implies`; memoize what a condition implies), and cache a plan on disk by the
+   hash of the specs, so that the second test of a suite does not plan again.
+
+## Not measured yet
+
+- The ray-traced mode (`--raytrace`, Solari), where the upscaler and the ray tracer are the cost.
+- The Towers server with its ten SITLs, the commander app, and the ground station (whose battlefield
+  latency has its own plan, `plans/battlefield-latency.md`).
