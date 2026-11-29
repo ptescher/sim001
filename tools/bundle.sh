@@ -32,7 +32,7 @@ esac
 if [ $build = 1 ]; then
   echo "== building the sim, the viewer, the tag runner, the expectation tool, the map builder, the console, Towers and the launcher"
   cargo build --release -p sim001 -p visualization_viewer -p cognition_runner -p expectation -p visualization_mapbuild -p teleoperation_console \
-    -p teleoperation_command -p recreation_towers_server -p recreation_towers_view -p teleoperation_launcher
+    -p teleoperation_command -p recreation_towers_server -p recreation_towers_view
 fi
 SIM=target/release/sim001$exe
 GCS=target/release/sim001_gcs$exe

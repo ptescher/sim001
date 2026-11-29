@@ -8866,6 +8866,7 @@ dependencies = [
  "simulation_physics",
  "simulation_sitl",
  "suite_budget",
+ "teleoperation_launcher",
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",

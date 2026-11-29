@@ -3,7 +3,7 @@
 A [GPUI](https://gpui.rs) window, in the console's theme, that starts everything else:
 
 ```bash
-cd domains/teleoperation/launcher && cargo run --release
+cargo run --release        # at the root: the launcher is the root's own program, `sim001_launcher`
 ```
 
 - **Launch:** the simulator alone, or the whole ground station (sim, ArduPilot SITL and the console). *With ArduPilot* flies the T1-S VTOL (the station, or the sim, which starts its own ArduPilot). *Without* flies the plain T1-S Ranger in the sim, and in the station runs `--direct`: your sticks fly the plane through the sim's own modes while ArduPilot only reports. Pick the place, ray tracing, full screen or skipping the rebuild.
