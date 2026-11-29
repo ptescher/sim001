@@ -42,7 +42,15 @@ pub fn spawn_scenery(
         waves.iter().map(|&(kx, ky, ph, amp)| amp * (TAU * (kx * u + ky * v) + ph).sin()).sum::<f32>() * 0.002
     }));
     let alpine = terrain::real().is_none();
-    let water_mat = materials.add(if alpine {
+    let water_mat = materials.add(if alpine && crate::environment::winter() {
+        // Frozen: pale, a little blue, dull where snow has blown across it.
+        StandardMaterial {
+            base_color: Color::linear_rgb(0.55, 0.62, 0.70),
+            perceptual_roughness: 0.35,
+            reflectance: 0.3,
+            ..default()
+        }
+    } else if alpine {
         // The lake: the bed's pebbles on their own UVs (metres / 4), dimmed with depth by the
         // vertex colours, and still ripples (moving them would drag the bed along).
         StandardMaterial {

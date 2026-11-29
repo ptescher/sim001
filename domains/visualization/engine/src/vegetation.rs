@@ -225,6 +225,20 @@ fn leaf_glow(raytracing: bool, over: Option<f32>) -> f32 {
 const SPRUCE_SHADES: [(f32, f32, f32); 4] =
     [(0.026, 0.058, 0.032), (0.031, 0.066, 0.032), (0.024, 0.054, 0.036), (0.036, 0.074, 0.032)];
 const ASPEN_SHADES: [(f32, f32, f32); 3] = [(0.060, 0.120, 0.028), (0.078, 0.135, 0.030), (0.050, 0.100, 0.026)];
+
+/// The spruce crowns' colours in this season: in winter, snow on the green.
+fn spruce_shades() -> [(f32, f32, f32); 4] {
+    if crate::environment::winter() {
+        SPRUCE_SHADES.map(|(r, g, b)| (r * 0.55 + 0.80 * 0.35, g * 0.55 + 0.82 * 0.35, b * 0.55 + 0.86 * 0.35))
+    } else {
+        SPRUCE_SHADES
+    }
+}
+
+/// Whether the aspens have their leaves (not in winter) and the shrubs show (not under snow).
+fn in_leaf() -> bool {
+    !crate::environment::winter()
+}
 const SAPLING_REF: f32 = 4.0;
 const SHRUB_REF: f32 = 1.5;
 /// How many different trees of each kind are grown; instances pick one by index.
@@ -473,7 +487,7 @@ pub fn upload_vegetation(
     };
     // Solid crowns: used far away (raster) and as the ray-tracing proxy (shadows/reflections).
     let spruce_solid_mats: Vec<_> =
-        SPRUCE_SHADES.iter().map(|&(r, g, b)| lit_mat(materials, Color::linear_rgb(r, g, b), 0.85)).collect();
+        spruce_shades().iter().map(|&(r, g, b)| lit_mat(materials, Color::linear_rgb(r, g, b), 0.85)).collect();
     let spruce_proxy_mats: Vec<_> = SPRUCE_SHADES
         .iter()
         .map(|&(r, g, b)| mat(materials, Color::linear_rgb(r * 0.3, g * 0.3, b * 0.3), 0.9))
@@ -494,7 +508,7 @@ pub fn upload_vegetation(
             ..default()
         })
     };
-    let spruce_distant_mat = merged_mat(materials, &SPRUCE_SHADES, 0.85);
+    let spruce_distant_mat = merged_mat(materials, &spruce_shades(), 0.85);
     let aspen_distant_mat = merged_mat(materials, &ASPEN_SHADES, 0.75);
     let distant_tiles: Vec<_> = std::mem::take(&mut b.distant_tiles)
         .into_iter()
@@ -710,9 +724,13 @@ impl VegetationBuild {
             .map(|(key, items)| {
                 let kept = || items.iter().map(|&i| i as usize).filter(|&i| kept(i, "SIM001_TREE_FRAC", 99));
                 let spruce = crate::scatter::merge(kept().filter(|&i| trees[i].conifer && !trees[i].dead).map(|i| {
-                    (&self.spruce_distant, pose(i, &trees[i]).crown, linear(SPRUCE_SHADES[trees[i].shade as usize % 4]))
+                    (
+                        &self.spruce_distant,
+                        pose(i, &trees[i]).crown,
+                        linear(spruce_shades()[trees[i].shade as usize % 4]),
+                    )
                 }));
-                let aspen = crate::scatter::merge(kept().filter(|&i| !trees[i].conifer).map(|i| {
+                let aspen = crate::scatter::merge(kept().filter(|&i| !trees[i].conifer && in_leaf()).map(|i| {
                     (&self.aspen_distant, pose(i, &trees[i]).crown, linear(ASPEN_SHADES[trees[i].shade as usize % 3]))
                 }));
                 (key, spruce, aspen)
@@ -755,10 +773,16 @@ pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &ter
     }
     if parts.detail {
         let (mid_wood, mid_foliage) = &mid_set[i % mid_set.len()];
+        // A bare aspen in winter: its wood, no leaves.
+        let leaves = t.conifer || in_leaf();
         s.put((Mesh3d(wood.clone()), MeshMaterial3d(bark.clone()), grown, near.clone()));
-        s.put((Mesh3d(foliage.clone()), MeshMaterial3d(cards.clone()), grown, near.clone()));
+        if leaves {
+            s.put((Mesh3d(foliage.clone()), MeshMaterial3d(cards.clone()), grown, near.clone()));
+        }
         s.put((Mesh3d(mid_wood.clone()), MeshMaterial3d(bark.clone()), grown, mid.clone(), NotShadowCaster));
-        s.put((Mesh3d(mid_foliage.clone()), MeshMaterial3d(cards.clone()), grown, mid.clone(), NotShadowCaster));
+        if leaves {
+            s.put((Mesh3d(mid_foliage.clone()), MeshMaterial3d(cards.clone()), grown, mid.clone(), NotShadowCaster));
+        }
     }
     // A snag has nothing out past the middle distance (a few pixels).
     if t.conifer && t.dead {
@@ -794,6 +818,8 @@ pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &ter
                 far.clone(),
                 NotShadowCaster,
             ));
+        }
+        if parts.far && in_leaf() {
             s.put((
                 Mesh3d(solid.clone()),
                 MeshMaterial3d(v.aspen_solid_mats[shade % 3].clone()),
@@ -813,6 +839,10 @@ pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &ter
 pub fn spawn_plant(s: &mut impl Spawner, v: &VegetationHandles, i: usize, p: &terrain::Plant) {
     use bevy::camera::visibility::VisibilityRange;
     if !kept(i, "SIM001_PLANT_FRAC", 98) {
+        return;
+    }
+    // Shrubs are under the snow in winter.
+    if p.kind == terrain::PlantKind::Shrub && !in_leaf() {
         return;
     }
     let yaw = Quat::from_rotation_y(rnd(i as u32, 17) * TAU);

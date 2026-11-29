@@ -303,6 +303,15 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     let lum = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     c = mix([lum, lum, lum], [c[0] * 1.25, c[1], c[2] * 0.9], 0.88);
 
+    // The village's asphalt streets and paved square, with gravel at their edges.
+    let paved = visualization_world::village::paved(x, z);
+    if paved > 0.0 {
+        let tar = scale([0.055, 0.053, 0.050], 0.9 + 0.2 * blade.abs());
+        let gravel = scale([0.15, 0.13, 0.10], 0.85 + 0.3 * blade.abs());
+        c = mix(c, gravel, smoothstep(0.0, 0.4, paved));
+        c = mix(c, tar, smoothstep(0.5, 1.0, paved));
+    }
+
     // Rock on steep slopes and high ground, with strata; snow above, not on cliffs.
     if f[F_ROCK] > 0.0 {
         let g = gully(x, z, Vec2::new(f[F_DOWN_X], f[F_DOWN_Z]));
@@ -313,7 +322,23 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     if f[F_SNOW] > 0.0 {
         c = mix(c, [0.78, 0.80, 0.84], f[F_SNOW]);
     }
+    if crate::environment::winter() {
+        c = winter(c, x, z, f, paved, blade);
+    }
     c
+}
+
+/// The ground under snow: everywhere but the cliffs, thinner and greyer under the crowns (where
+/// needles have dropped on it), drifted in the open, and plowed to grey on the village's streets.
+fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, blade: f32) -> [f32; 3] {
+    let cliff = smoothstep(0.45, 0.62, f[F_SLOPE]) * f[F_ROCK];
+    let drift = 0.94 + 0.06 * fbm(x / 9.0 + 4.0, z / 9.0 - 1.0, 3) + 0.02 * blade;
+    let snow = scale([0.80, 0.82, 0.86], drift);
+    let under = f[F_CANOPY];
+    let snow = mix(snow, [0.50, 0.50, 0.50], under * 0.35);
+    let cover = (1.0 - cliff) * (1.0 - 0.35 * under);
+    let c = mix(c, snow, cover);
+    mix(c, scale([0.34, 0.33, 0.32], 0.9 + 0.2 * blade.abs()), paved * 0.85)
 }
 
 /// Linear albedo of the ground at (x, z), given height and surface normal.
@@ -726,7 +751,11 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
             None => none,
         };
     }
-    if terrain::is_runway(x, z) {
+    if terrain::is_runway(x, z) || crate::environment::winter() {
+        return none;
+    }
+    // None on the village's streets and square, or inside its houses.
+    if visualization_world::village::paved(x, z) > 0.3 || visualization_world::village::indoors(x, z) {
         return none;
     }
     let h = terrain::ground_height(x, z);

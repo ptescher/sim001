@@ -20,6 +20,7 @@
 //!   --fullscreen                                start borderless full-screen (F11 toggles); macOS Game Mode needs it
 //!   --aircraft ID                               which plane to fly (default t1s-ranger)
 //!   --map NAME                                  fly a real place from maps/NAME (see domains/visualization/mapbuild)
+//!   --scene valley|village|winter               the Alpine Valley as it is, with its ski village, or in winter
 //!   --direct                                    with --ardupilot: start with the sticks flying (J toggles)
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
 //!   --ap-port PORT                              with --ardupilot: the SITL's JSON physics port (default 9002)
@@ -93,6 +94,14 @@ fn main() {
     {
         mapgen::export(dir);
         return;
+    }
+    // Which version of the Alpine Valley: chosen before anything asks about the ground.
+    if let Some(name) = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)) {
+        let Some(e) = visualization_engine::environment::Environment::named(name) else {
+            eprintln!("--scene {name}: one of {}", visualization_engine::environment::Environment::NAMES.join(", "));
+            std::process::exit(2);
+        };
+        visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
     }
     // A real place, from a map pack: must be loaded before anything asks about the ground.
     if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {

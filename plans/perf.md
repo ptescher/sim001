@@ -130,3 +130,32 @@ though each half alone renders (Equal alone: no gain; no discard alone: solid ca
 Bevy's vertex position is not `@invariant`, which `Equal` needs. Next: find out why the two together
 blacken the frame (a NaN into the auto exposure is the first suspect), or make the full trees lighter
 (19 000 triangles each, drawn in the prepass, the main pass and the shadows).
+
+## The three scenes (2026-11-29, branch scenes)
+
+`--scene valley|village|winter` (the sim and `sim001_view`). The benchmark holds five views for
+8 s each and logs their frame times (`capture`):
+
+```
+SIM001_SCALE=1.0 SIM001_SETTLE=8 sim001_view --scene SCENE --capture DIR \
+  --at overview=280,140,330,650,5,760,55 --at street=540,2,660,700,4,740,65 \
+  --at lift=640,60,680,1080,90,1150,55 --at field=-20,2,-150,60,20,300,60 \
+  --at forest=-300,3,300,-500,10,520,60
+```
+
+At half scale (1600×900) every view holds the display's 60 fps but the forest (56 fps) and the
+empty valley's overview (55 fps); the window is paced by the display (macOS's compositor, even with
+vsync off), so the headroom shows at full scale (3200×1800), mean ms a frame:
+
+| View | valley | village | winter |
+| --- | --- | --- | --- |
+| overview of the town | 32.9 | 24.0 | 23.8 |
+| street | 33.9 | 23.6 | 19.0 |
+| lift | 26.3 | 24.5 | 24.3 |
+| field | 27.6 | 27.1 | 26.1 |
+| forest | 34.0 | 33.7 | 32.6 |
+
+The town costs little (its 60-odd buildings are cheaper than the meadow and trees they replace).
+The cost is foliage: the forest view is the dearest everywhere, and the meadow's grass is most of the
+difference between the summer and the winter street (33.9 or 23.6 against 19.0 ms). So the next
+work is 4 above (foliage shaded twice) and the grass.
