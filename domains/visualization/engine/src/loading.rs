@@ -105,10 +105,12 @@ fn start_loading(mut commands: Commands) {
                 set(0.06 + 0.70 * done as f32 / total as f32, &format!("Baking terrain  {done}/{total}"));
             });
             let mut step = 0.0;
-            let vegetation = vegetation::build_vegetation(|stage| {
+            let mut vegetation = vegetation::build_vegetation(|stage| {
                 step += 1.0;
                 set(0.76 + 0.04 * step, stage);
             });
+            set(0.86, "Merging the distant forest");
+            vegetation.merge_distant(&trees);
             let mut g = worker.lock().unwrap();
             g.fraction = 0.88;
             g.stage = "Uploading to the GPU".into();
@@ -196,15 +198,18 @@ fn advance_loading(
             }
         }
         Phase::Planting { trees, plants, handles, next } => {
-            let total = trees.len() + plants.len();
-            let end = (*next + TREES_PER_FRAME).min(total);
-            for i in *next..end {
-                match trees.get(i) {
-                    Some(tree) => vegetation::spawn_tree(&mut commands, handles, i, tree),
-                    None => vegetation::spawn_plant(&mut commands, handles, i, &plants[i - trees.len()]),
-                }
+            if *next == 0 {
+                plant_forest(&mut commands, handles, trees, plants);
             }
-            *next = end;
+            // What the ray tracer sees of every tree (its scene is the whole valley); nothing for
+            // the rasterized view, whose trees the layers stream.
+            let total = if handles.raytracing() { trees.len() } else { 0 };
+            let end = (*next + TREES_PER_FRAME).min(total);
+            let rt = vegetation::TreeParts { ray_traced: true, ..default() };
+            for (i, tree) in trees.iter().enumerate().take(end).skip(*next) {
+                vegetation::spawn_tree(&mut commands, handles, i, tree, rt);
+            }
+            *next = end.max(1);
             set_stage(
                 &loading.shared,
                 0.90 + 0.06 * end as f32 / total.max(1) as f32,
@@ -230,6 +235,84 @@ fn advance_loading(
         }
         Phase::Fading { .. } => {}
     }
+}
+
+/// The forest and the undergrowth as the rasterized view draws them: the distant forest merged by
+/// tile, and the trees' own entities streamed in and out round the cameras (`scatter`).
+fn plant_forest(commands: &mut Commands, handles: &VegetationHandles, trees: &[Tree], plants: &[Plant]) {
+    use crate::scatter::{MergedTile, StreamedLayer};
+    use vegetation::{FOREST_TILES, TreeParts};
+    for (key, spruce, aspen) in &handles.distant_tiles {
+        let centre = FOREST_TILES.centre(*key);
+        let tile = MergedTile { centre, shown_beyond: vegetation::FAR_TILES };
+        for (mesh, material) in [(spruce, &handles.spruce_distant_mat), (aspen, &handles.aspen_distant_mat)] {
+            if let Some(mesh) = mesh {
+                commands.spawn((
+                    Name::new("distant forest"),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    tile,
+                    // Kilometres away: far outside the sun's shadow maps.
+                    bevy::light::NotShadowCaster,
+                ));
+            }
+        }
+    }
+    let trees: Arc<Vec<Tree>> = Arc::new(trees.to_vec());
+    let plants: Arc<Vec<Plant>> = Arc::new(plants.to_vec());
+    let layer = |parts: TreeParts| -> crate::scatter::SpawnTile {
+        let (trees, v) = (trees.clone(), handles.clone());
+        Arc::new(move |c: &mut ChildSpawnerCommands, items: &[u32]| {
+            for &i in items {
+                vegetation::spawn_tree(c, &v, i as usize, &trees[i as usize], parts);
+            }
+        })
+    };
+    let points = || trees.iter().map(|t| t.pos);
+    let (detail_in, detail_out) = vegetation::DETAIL_STREAM;
+    let (far_in, far_out) = vegetation::FAR_STREAM;
+    commands.spawn(StreamedLayer::new(
+        "forest detail",
+        FOREST_TILES,
+        points(),
+        detail_in,
+        detail_out,
+        layer(TreeParts { detail: true, ..default() }),
+    ));
+    commands.spawn(
+        StreamedLayer::new(
+            "forest crowns",
+            FOREST_TILES,
+            points(),
+            far_in,
+            far_out,
+            layer(TreeParts { far: true, ..default() }),
+        )
+        .shown_within(vegetation::FAR_TILES),
+    );
+    let (v, under) = (handles.clone(), plants.clone());
+    let (under_in, under_out) = vegetation::UNDERGROWTH_STREAM;
+    commands.spawn(StreamedLayer::new(
+        "undergrowth",
+        vegetation::UNDERGROWTH_TILES,
+        plants.iter().map(|p| p.pos),
+        under_in,
+        under_out,
+        Arc::new(move |c: &mut ChildSpawnerCommands, items: &[u32]| {
+            for &i in items {
+                vegetation::spawn_plant(c, &v, i as usize, &under[i as usize]);
+            }
+        }),
+    ));
+    info!(
+        "the forest: {} trees in {} tiles ({} merged far), {} saplings and shrubs",
+        trees.len(),
+        FOREST_TILES.bucket(points()).len(),
+        handles.distant_tiles.len(),
+        plants.len()
+    );
 }
 
 fn set_stage(shared: &Arc<Mutex<Shared>>, f: f32, s: &str) {
