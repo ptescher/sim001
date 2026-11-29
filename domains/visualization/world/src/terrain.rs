@@ -328,7 +328,8 @@ pub fn forest_density(x: f32, z: f32) -> f32 {
     let r = (x * x + z * z).sqrt();
     let density = fbm(x / 160.0 + 40.0, z / 160.0 - 20.0, 3);
     let ring = (-(r - 230.0).powi(2) / 900.0).exp() * 0.5;
-    (density - 0.45) * 2.2 + ring
+    // The village keeps its streets, gardens and piste clear (`village::clearing`).
+    (density - 0.45) * 2.2 + ring - 3.0 * crate::village::clearing(x, z)
 }
 
 pub fn trees() -> Vec<Tree> {
@@ -435,6 +436,10 @@ fn tree_at(ix: i32, iz: i32, spacing: f32, min_r: f32, max_r: f32) -> Option<Tre
     if lake_factor(x, z) < 1.2 {
         return None;
     }
+    // The village's streets, houses and piste: none there, a few in its outer gardens.
+    if crate::village::clearing(x, z) > hash(ix * 11 + 3, iz * 17 + 7) * 0.9 {
+        return None;
+    }
     let h = ground_height(x, z);
     let slope = 1.0 - ground_normal(x, z).y;
     // Woods thicken on the hillsides; ragged treeline around 200-240 m.
@@ -532,6 +537,19 @@ pub struct Building {
     pub size: Vec3,
     /// Rotation about +Y.
     pub yaw: f32,
+    pub roof: Roof,
+}
+
+/// How a building is roofed, for the renderer (the physics sees only its box).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Roof {
+    /// A gable at the usual pitch, or a flat roof on a big footprint.
+    #[default]
+    Auto,
+    /// A gable at this pitch (degrees): a chalet's is steep.
+    Gable(f32),
+    /// Not a house: drawn by a scene's own module (a church tower, a lift pylon), an obstacle here.
+    Other,
 }
 
 pub fn buildings() -> Vec<Building> {
@@ -543,14 +561,16 @@ pub fn buildings() -> Vec<Building> {
     }
     let b = |x: f32, z: f32, sx: f32, sy: f32, sz: f32| {
         let h = ground_height(x, z);
-        Building { center: Vec3::new(x, h + sy * 0.5, z), size: Vec3::new(sx, sy, sz), yaw: 0.0 }
+        Building { center: Vec3::new(x, h + sy * 0.5, z), size: Vec3::new(sx, sy, sz), yaw: 0.0, roof: Roof::Auto }
     };
-    vec![
+    let mut all = vec![
         b(38.0, 40.0, 14.0, 6.0, 10.0), // club hangar
         b(26.0, 50.0, 5.0, 3.0, 4.0),   // shed
         b(-120.0, 160.0, 10.0, 7.0, 16.0),
         b(-108.0, 182.0, 8.0, 9.0, 8.0),
-    ]
+    ];
+    all.extend(crate::village::buildings());
+    all
 }
 
 pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {

@@ -1,7 +1,10 @@
-//! The place being flown: the procedural Alpine Valley or a real place from a map pack. The
+//! The place being flown: the procedural Alpine Valley (in summer or winter, with or without its
+//! village: `environment`, `village`) or a real place from a map pack. The
 //! renderer draws it and the physics flies over it, so it knows nothing of either.
 
 #![allow(clippy::type_complexity)]
 
+pub mod environment;
 pub mod realsite;
 pub mod terrain;
+pub mod village;

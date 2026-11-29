@@ -89,6 +89,7 @@ pub fn spawn_world(
     // Plastered walls with windows under a pitched roof (`building`); houses of the same size
     // share their meshes.
     let plaster = images.add(crate::building::wall_texture());
+    let timber_tex = images.add(crate::building::timber_texture());
     // Matte roofs of clay tile, slate and old wood, and walls of white, cream and ochre plaster,
     // picked per house.
     let roofs: Vec<Handle<StandardMaterial>> = [[0.36, 0.13, 0.08], [0.16, 0.16, 0.17], [0.27, 0.17, 0.11]]
@@ -119,8 +120,26 @@ pub fn spawn_world(
         perceptual_roughness: 0.85,
         ..default()
     });
-    let mut houses: std::collections::HashMap<[i32; 3], (Handle<Mesh>, Handle<Mesh>)> = Default::default();
+    // Chalets (a steep gable) have timber walls (`building::timber_texture`), the wood weathered
+    // lighter or darker.
+    let timber: Vec<Handle<StandardMaterial>> = [[1.0, 1.0, 1.0], [0.80, 0.76, 0.72], [0.93, 0.90, 0.82]]
+        .map(|c| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(c[0], c[1], c[2]),
+                base_color_texture: Some(timber_tex.clone()),
+                perceptual_roughness: 0.9,
+                ..default()
+            })
+        })
+        .into();
+    let mut houses: std::collections::HashMap<[i32; 4], (Handle<Mesh>, Handle<Mesh>)> = Default::default();
     for b in terrain::buildings() {
+        // A tower or a pylon: the scene's own module draws it.
+        let pitch = match b.roof {
+            terrain::Roof::Other => continue,
+            terrain::Roof::Auto => crate::building::PITCH,
+            terrain::Roof::Gable(p) => p,
+        };
         let rot = Quat::from_rotation_y(b.yaw);
         let (wall, roof) = match terrain::real() {
             Some(site) => {
@@ -141,14 +160,17 @@ pub fn spawn_world(
             }
             None => {
                 let pick = (b.center.x * 0.37 + b.center.z * 0.61).abs() as usize;
-                (walls[pick % walls.len()].clone(), roofs[(pick / 3) % roofs.len()].clone())
+                let chalet = pitch >= 38.0;
+                let wall = if chalet { &timber[pick % timber.len()] } else { &walls[pick % walls.len()] };
+                (wall.clone(), roofs[(pick / 3) % roofs.len()].clone())
             }
         };
-        let key = (b.size * 10.0).round().as_ivec3().to_array();
+        let size = (b.size * 10.0).round().as_ivec3();
+        let key = [size.x, size.y, size.z, pitch.round() as i32];
         let (walls, top) = houses
             .entry(key)
             .or_insert_with(|| {
-                let h = crate::building::house(key.map(|k| k as f32 / 10.0).into());
+                let h = crate::building::house_with(size.as_vec3() / 10.0, pitch);
                 (meshes.add(h.walls), meshes.add(h.roof))
             })
             .clone();
@@ -156,6 +178,9 @@ pub fn spawn_world(
         commands.spawn(rt(walls, wall, at));
         commands.spawn(rt(top, roof, at));
     }
+
+    // ---- the village's tower and lift (its houses are buildings, above) ----
+    crate::village::spawn_village(commands, meshes, materials, images);
 
     // ---- field furniture: pylons, pilot, windsock ----
     let orange = materials.add(StandardMaterial {
