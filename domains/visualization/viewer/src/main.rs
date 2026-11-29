@@ -7,6 +7,7 @@
 //!   --tcp ADDR          connect to MAVLink on TCP instead (SITL's spare port is 127.0.0.1:5762)
 //!   --home LAT,LON,ALT  where the pilot box is; default the map's home, or what the plane says
 //!   --map NAME          the scenery of a real place, from maps/NAME (see domains/visualization/mapbuild)
+//!   --scene NAME        the Alpine Valley as it is (valley), with its ski village (village), or in winter
 //!   --battlefield       serve the ground station's battlefield: the 3D picture of the place from its
 //!                       camera, with the plane in it (TCP 5620, see visualization_battlefield)
 //!   --raytrace          ray-traced lighting (Bevy Solari) instead of rasterized
@@ -43,6 +44,13 @@ fn main() {
     let args = cli::args(&cli::doc(include_str!("main.rs")));
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(name) = arg("--scene") {
+        let Some(e) = visualization_engine::environment::Environment::named(&name) else {
+            eprintln!("--scene {name}: one of {}", visualization_engine::environment::Environment::NAMES.join(", "));
+            std::process::exit(2);
+        };
+        visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
+    }
     if let Some(name) = arg("--map") {
         let maps = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../maps");
         if let Err(e) = terrain::load_site(&maps, &name) {

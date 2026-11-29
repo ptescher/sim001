@@ -4,6 +4,9 @@
 //! Once the world has loaded, each view is held still until the ray tracer has settled, then the
 //! 3D view (at full resolution, with no HUD) is saved as `<dir>/<name>.png`. The app exits after
 //! the last one.
+//!
+//! Each view's frame times while it is held (from its second second on) are logged with its
+//! picture: `SIM001_SETTLE=10` holds each view ten seconds, a benchmark of what it shows.
 
 use crate::camera::{PinnedView, RenderScale, View};
 use crate::loading::AppState;
@@ -26,6 +29,8 @@ struct Progress {
     held: f32,
     /// Time since the last picture was asked for.
     done: f32,
+    /// The frame times (s) while this view has been held, after its first second.
+    frames: Vec<f32>,
 }
 
 /// The views of every `--at NAME=x,agl,z,tx,tagl,tz[,fov]` in `args` (a view with no name is
@@ -59,6 +64,7 @@ pub fn plugin(app: &mut App, capture: Capture) {
 fn step(
     mut commands: Commands,
     time: Res<Time>,
+    real: Res<Time<Real>>,
     capture: Res<Capture>,
     mut progress: ResMut<Progress>,
     mut pinned: ResMut<PinnedView>,
@@ -82,13 +88,56 @@ fn step(
     if pinned.0 != Some(*view) {
         pinned.0 = Some(*view);
         progress.held = 0.0;
+        progress.frames.clear();
         return;
     }
     progress.held += time.delta_secs();
+    if progress.held > 1.0 {
+        progress.frames.push(real.delta_secs());
+    }
     if progress.held >= capture.settle_secs {
         let path = capture.dir.join(format!("{name}.png"));
         info!("capture {}", path.display());
+        if let Some(t) = frame_times(&progress.frames) {
+            info!("view {name}: {t}");
+        }
         commands.spawn(Screenshot::image(scale.image.clone())).observe(save_to_disk(path));
         progress.next += 1;
+    }
+}
+
+/// Frame times (s) as the benchmark reports them: the mean (and its frame rate), the 95th
+/// percentile and the worst, in ms.
+pub fn frame_times(frames: &[f32]) -> Option<String> {
+    if frames.is_empty() {
+        return None;
+    }
+    let mut sorted = frames.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
+    let p95 = sorted[((sorted.len() - 1) as f32 * 0.95) as usize];
+    let worst = sorted[sorted.len() - 1];
+    Some(format!(
+        "{} frames, mean {:.1} ms ({:.1} fps), 95th {:.1} ms, worst {:.1} ms",
+        sorted.len(),
+        mean * 1000.0,
+        1.0 / mean,
+        p95 * 1000.0,
+        worst * 1000.0
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_times;
+
+    #[test]
+    fn the_benchmark_gives_the_mean_the_95th_and_the_worst() {
+        let mut f = vec![0.016f32; 99];
+        f.push(0.1);
+        let s = frame_times(&f).unwrap();
+        assert!(s.starts_with("100 frames, mean 16.8 ms"), "{s}");
+        assert!(s.contains("95th 16.0 ms") && s.ends_with("worst 100.0 ms"), "{s}");
+        assert!(frame_times(&[]).is_none());
     }
 }

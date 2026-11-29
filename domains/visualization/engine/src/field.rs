@@ -120,7 +120,7 @@ pub fn spawn_world(
         perceptual_roughness: 0.85,
         ..default()
     });
-    // Chalets (a steep gable) have timber walls (`building::timber_texture`), the wood weathered
+    // Chalets (a gable of 38 to 47 deg; a church is steeper) have timber walls (`building::timber_texture`), the wood weathered
     // lighter or darker.
     let timber: Vec<Handle<StandardMaterial>> = [[1.0, 1.0, 1.0], [0.80, 0.76, 0.72], [0.93, 0.90, 0.82]]
         .map(|c| {
@@ -132,6 +132,12 @@ pub fn spawn_world(
             })
         })
         .into();
+    // In winter every roof is under snow.
+    let snow_roof = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.90, 0.92, 0.95),
+        perceptual_roughness: 0.7,
+        ..default()
+    });
     let mut houses: std::collections::HashMap<[i32; 4], (Handle<Mesh>, Handle<Mesh>)> = Default::default();
     for b in terrain::buildings() {
         // A tower or a pylon: the scene's own module draws it.
@@ -160,9 +166,10 @@ pub fn spawn_world(
             }
             None => {
                 let pick = (b.center.x * 0.37 + b.center.z * 0.61).abs() as usize;
-                let chalet = pitch >= 38.0;
+                let chalet = (38.0..=47.0).contains(&pitch);
                 let wall = if chalet { &timber[pick % timber.len()] } else { &walls[pick % walls.len()] };
-                (wall.clone(), roofs[(pick / 3) % roofs.len()].clone())
+                let roof = if crate::environment::winter() { &snow_roof } else { &roofs[(pick / 3) % roofs.len()] };
+                (wall.clone(), roof.clone())
             }
         };
         let size = (b.size * 10.0).round().as_ivec3();
@@ -261,8 +268,10 @@ pub fn update_windsock(scene: Res<Scene>, mut socks: Query<&mut Transform, With<
 /// up the valley (north) are side-lit, so trees, buildings and ridges throw their shadows across
 /// the picture, and the long shadows model the ground.
 pub fn sun_dir() -> Vec3 {
-    let elevation = 38f32.to_radians();
-    let azimuth = 250f32.to_radians(); // clockwise from north (-Z)
+    // A summer afternoon's sun, or a winter one: lower, and further south.
+    let (elevation, azimuth) = if crate::environment::winter() { (21f32, 215f32) } else { (38f32, 250f32) };
+    let elevation = elevation.to_radians();
+    let azimuth = azimuth.to_radians(); // clockwise from north (-Z)
     Vec3::new(azimuth.sin() * elevation.cos(), elevation.sin(), -azimuth.cos() * elevation.cos()).normalize()
 }
 

@@ -120,7 +120,7 @@ fn lay_out() -> Village {
     // The square: the church on its north side (the nave across the square, the tower at its
     // west end), two hotels and the shops round the rest.
     let nave_at = CENTRE + across * 42.0;
-    structures.push(standing(Kind::Church, nave_at, Vec3::new(24.0, 13.0, 11.0), street_yaw, Roof::Gable(42.0)));
+    structures.push(standing(Kind::Church, nave_at, Vec3::new(24.0, 14.0, 11.0), street_yaw, Roof::Gable(50.0)));
     let tower_at = nave_at - along * 15.0;
     structures.push(standing(Kind::Tower, tower_at, Vec3::new(5.5, 30.0, 5.5), street_yaw, Roof::Other));
     for (k, side) in [(0u32, -1.0f32), (1, 1.0)] {
@@ -222,6 +222,33 @@ pub fn street(x: f32, z: f32) -> f32 {
     let Some(v) = village() else { return f32::MAX };
     let p = Vec2::new(x, z);
     v.streets.iter().map(|&(a, b)| seg_dist(p, a, b)).fold(f32::MAX, f32::min)
+}
+
+/// The town's square: paved, this far round its middle (m).
+pub const SQUARE_RADIUS: f32 = 30.0;
+
+/// How much of (x, z) is paved, 0 to 1: the streets and the square (with a soft edge).
+pub fn paved(x: f32, z: f32) -> f32 {
+    if village().is_none() || Vec2::new(x, z).distance(CENTRE) > RADIUS + 900.0 {
+        return 0.0;
+    }
+    let street = 1.0 - terrain::smoothstep(STREET_HALF_WIDTH - 0.5, STREET_HALF_WIDTH + 0.5, street(x, z));
+    let square = 1.0 - terrain::smoothstep(SQUARE_RADIUS - 1.0, SQUARE_RADIUS + 1.0, Vec2::new(x, z).distance(CENTRE));
+    street.max(square)
+}
+
+/// Whether (x, z) is inside one of the town's houses (with half a metre to spare): nothing grows
+/// there.
+pub fn indoors(x: f32, z: f32) -> bool {
+    let Some(v) = village() else { return false };
+    let p = Vec2::new(x, z);
+    v.structures.iter().any(|s| {
+        let d = p - s.center.xz();
+        let (sin, cos) = s.yaw.sin_cos();
+        // Into the box's own frame (it is turned by `yaw` about +Y).
+        let local = Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
+        local.x.abs() < s.size.x / 2.0 + 0.5 && local.y.abs() < s.size.z / 2.0 + 0.5
+    })
 }
 
 /// Whether (x, z) is on the piste.

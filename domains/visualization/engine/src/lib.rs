@@ -42,7 +42,7 @@ pub mod upscale;
 pub mod vegetation;
 pub mod village;
 
-pub use visualization_world::{realsite, terrain};
+pub use visualization_world::{environment, realsite, terrain};
 
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
