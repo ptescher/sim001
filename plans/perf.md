@@ -184,3 +184,24 @@ Full scale, mean ms a frame, before (`SIM001_CARDS=cut`) and after:
 | lift | 25.6 → 23.9 | 24.1 → 22.8 | 24.0 → 22.9 |
 | field | 27.6 → 25.6 | 26.8 → 24.9 | 26.0 → 24.4 |
 | forest | 32.3 → 29.2 | 33.0 → 29.3 | 32.1 → 28.6 |
+
+### Where the GPU goes now, and the clouds capped (same branch)
+
+`tasks bench --gpu`, with the cards lit once, ms a frame at full scale: the main pass 6 to 12.6, the
+prepass 2.5 to 9.4 (the forest view 9.3 in every scene, the valley's meadow 8.9: the cards' cut is
+still in the prepass), and `clouds_march` 7 to 9 in every view with much sky in it. The meadow is
+about 5 ms of the main pass and 6 of the prepass (the valley's street against the winter one).
+
+The clouds were marched on a grid half the view's size each way, so a bigger view marched more of
+them: 1600 by 900 at full scale, four times what the sim's usual half scale needs. They are soft, so
+the grid is now at most 960 wide (`clouds::divisor`): the same as before at half scale, a quarter of
+the work at full scale, and the picture is the same but for a slightly softer wisp. Full scale, mean
+ms a frame (cards lit once, then also the clouds capped):
+
+| View | valley | village | winter |
+| --- | --- | --- | --- |
+| overview | 29.2 → 26.0 | 22.4 → 20.3 | 22.3 → 20.1 |
+| street | 28.0 → 26.5 | 22.7 → 19.1 | 19.7 → 16.7 |
+| lift | 24.3 → 18.2 | 23.3 → 17.2 | 23.5 → 16.7 |
+| field | 26.1 → 21.2 | 25.8 → 20.8 | 25.3 → 19.2 |
+| forest | 29.5 → 24.8 | 29.5 → 24.9 | 29.5 → 24.6 |
