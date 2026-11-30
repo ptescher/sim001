@@ -358,6 +358,8 @@ pub fn trees() -> Vec<Tree> {
             }
         }
     }
+    // The village's own: spruces in its gardens, trees along its streets.
+    out.extend(crate::village::garden_trees());
     out
 }
 

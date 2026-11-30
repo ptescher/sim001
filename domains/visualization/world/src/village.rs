@@ -249,9 +249,92 @@ fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 
 /// How far (x, z) is from the middle of the nearest street (m); far if there is no town.
 pub fn street(x: f32, z: f32) -> f32 {
-    let Some(v) = village() else { return f32::MAX };
-    let p = Vec2::new(x, z);
+    village().map_or(f32::MAX, |v| street_of(v, Vec2::new(x, z)))
+}
+
+fn street_of(v: &Village, p: Vec2) -> f32 {
     v.streets.iter().map(|&(a, b)| seg_dist(p, a, b)).fold(f32::MAX, f32::min)
+}
+
+/// Whether `p` is inside structure `s`, or within `margin` of its walls.
+fn inside(s: &Structure, p: Vec2, margin: f32) -> bool {
+    let d = p - s.center.xz();
+    let (sin, cos) = s.yaw.sin_cos();
+    // Into the box's own frame (it is turned by `yaw` about +Y).
+    let local = Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
+    local.x.abs() < s.size.x / 2.0 + margin && local.y.abs() < s.size.z / 2.0 + margin
+}
+
+/// A tree of the town standing at `p` (x, z), on the ground.
+fn town_tree(p: Vec2, height: f32, conifer: bool, n: u32) -> terrain::Tree {
+    let pos = Vec3::new(p.x, terrain::ground_height(p.x, p.y), p.y);
+    terrain::Tree { pos, height, conifer, shade: (rnd(n, 21) * 4.0) as u8, dead: false }
+}
+
+/// The trees that line the streets near the square: aspens, on the far side of the pavement from
+/// the street, between its lamp posts. In winter the village wraps them in lights (`festive`).
+fn street_trees_of(v: &Village) -> Vec<terrain::Tree> {
+    let mut out = vec![];
+    let mut n = 9000u32;
+    for &(a, b) in v.streets.iter().take(2) {
+        let dir = (b - a).normalize();
+        let side = Vec2::new(-dir.y, dir.x) * (STREET_HALF_WIDTH + 2.0);
+        let mut t = 0.0;
+        while t < a.distance(b) {
+            let mid = a + dir * t;
+            t += 18.0;
+            let from_square = mid.distance(CENTRE);
+            if !(SQUARE_RADIUS + 6.0..170.0).contains(&from_square) {
+                continue;
+            }
+            for p in [mid + side, mid - side] {
+                n += 1;
+                if v.structures.iter().any(|s| s.kind != Kind::Pylon && inside(s, p, 1.5)) {
+                    continue;
+                }
+                out.push(town_tree(p, 7.5 + 2.5 * rnd(n, 22), false, n));
+            }
+        }
+    }
+    out
+}
+
+/// The spruces of the gardens, up to seven round each house, and the trees along the streets.
+fn garden_trees_of(v: &Village) -> Vec<terrain::Tree> {
+    let mut out = street_trees_of(v);
+    let lift = (v.lift.bottom.xz(), v.lift.top.xz());
+    let mut n = 0u32;
+    for s in v.structures.iter().filter(|s| matches!(s.kind, Kind::Chalet | Kind::Hotel)) {
+        n += 1;
+        let count = 4 + (rnd(n, 30) * 4.0) as u32;
+        for k in 0..count {
+            n += 1;
+            let angle = (k as f32 + rnd(n, 31)) / count as f32 * std::f32::consts::TAU;
+            let reach = 0.5 * s.size.x.hypot(s.size.z) + 2.5 + 9.0 * rnd(n, 32);
+            let p = s.center.xz() + Vec2::new(angle.cos(), angle.sin()) * reach;
+            let clear = street_of(v, p) > STREET_HALF_WIDTH + 3.0
+                && p.distance(CENTRE) > SQUARE_RADIUS + 2.0
+                && seg_dist(p, lift.0, lift.1) > 15.0
+                && seg_dist(p, v.piste.0, v.piste.1) > PISTE_HALF_WIDTH
+                && !v.structures.iter().any(|o| o.kind != Kind::Pylon && inside(o, p, 2.0))
+                && out.iter().all(|t: &terrain::Tree| t.pos.xz().distance(p) > 4.0);
+            if clear {
+                let conifer = rnd(n, 33) > 0.15;
+                out.push(town_tree(p, 6.0 + 8.0 * rnd(n, 34), conifer, n));
+            }
+        }
+    }
+    out
+}
+
+/// The town's own trees: spruces in its gardens and trees along its streets.
+pub fn garden_trees() -> Vec<terrain::Tree> {
+    village().map(garden_trees_of).unwrap_or_default()
+}
+
+/// The trees along the streets near the square.
+pub fn street_trees() -> Vec<terrain::Tree> {
+    village().map(street_trees_of).unwrap_or_default()
 }
 
 /// The town's square: paved, this far round its middle (m).
@@ -271,14 +354,7 @@ pub fn paved(x: f32, z: f32) -> f32 {
 /// there.
 pub fn indoors(x: f32, z: f32) -> bool {
     let Some(v) = village() else { return false };
-    let p = Vec2::new(x, z);
-    v.structures.iter().any(|s| {
-        let d = p - s.center.xz();
-        let (sin, cos) = s.yaw.sin_cos();
-        // Into the box's own frame (it is turned by `yaw` about +Y).
-        let local = Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
-        local.x.abs() < s.size.x / 2.0 + 0.5 && local.y.abs() < s.size.z / 2.0 + 0.5
-    })
+    v.structures.iter().any(|s| inside(s, Vec2::new(x, z), 0.5))
 }
 
 /// Whether (x, z) is on the piste.
@@ -351,6 +427,26 @@ mod tests {
             .filter(|s| s.kind == Kind::Hotel && s.size.y >= 4.0 * 2.8 && s.center.xz().distance(CENTRE) < 160.0)
             .collect();
         assert!(lodges.len() >= 10, "{} lodges by the square", lodges.len());
+    }
+
+    /// Spruces grow in the gardens, clear of the streets, the square and the walls, and trees line
+    /// the streets near the square.
+    #[test]
+    fn spruces_grow_in_the_gardens_and_trees_line_the_streets() {
+        let v = layout();
+        let gardens = garden_trees_of(&v);
+        assert!(gardens.iter().filter(|t| t.conifer).count() >= 100, "{} garden trees", gardens.len());
+        for t in &gardens {
+            let p = t.pos.xz();
+            assert!(street_of(&v, p) > STREET_HALF_WIDTH + 1.0, "a tree in the street at {p}");
+            assert!(p.distance(CENTRE) > SQUARE_RADIUS + 1.0, "a tree on the square at {p}");
+            for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                assert!(!inside(s, p, 1.5), "a tree in a house at {p}");
+            }
+        }
+        let lining = street_trees_of(&v);
+        assert!(lining.len() >= 12, "{} trees line the streets", lining.len());
+        assert!(lining.iter().all(|t| t.pos.xz().distance(CENTRE) < 200.0));
     }
 
     /// The town stands on the valley floor, keeps off the runway and its approaches and the lake,

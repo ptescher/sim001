@@ -231,7 +231,7 @@ const ASPEN_SHADES: [(f32, f32, f32); 3] = [(0.060, 0.120, 0.028), (0.078, 0.135
 /// The spruce crowns' colours in this season: in winter, snow on the green.
 fn spruce_shades() -> [(f32, f32, f32); 4] {
     if crate::environment::winter() {
-        SPRUCE_SHADES.map(|(r, g, b)| (r * 0.55 + 0.80 * 0.35, g * 0.55 + 0.82 * 0.35, b * 0.55 + 0.86 * 0.35))
+        SPRUCE_SHADES.map(|(r, g, b)| (r * 0.5 + 0.80 * 0.4, g * 0.5 + 0.82 * 0.4, b * 0.5 + 0.86 * 0.4))
     } else {
         SPRUCE_SHADES
     }
