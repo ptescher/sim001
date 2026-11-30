@@ -627,6 +627,57 @@ fn chunk_mesh(x0: f32, z0: f32, size: f32, cells: usize, neighbours: [usize; 4])
         .expect("terrain tangents")
 }
 
+/// The coarse terrain the winter sun casts its long shadows from (`field::SUN_ONLY`): the whole
+/// ground on a grid of this many metres, sunk this far below it so that it never shadows the ground
+/// it stands for (the real ground then casts no shadow of its own).
+const SUN_TERRAIN_CELL: f32 = 10.0;
+const SUN_TERRAIN_SINK: f32 = 1.5;
+
+/// The coarse terrain for the sun's shadow maps (background thread): a few hundred thousand
+/// triangles for the whole valley, where the drawn terrain has millions.
+pub fn sun_terrain() -> Mesh {
+    let half = terrain::half_size();
+    let cells = (2.0 * half / SUN_TERRAIN_CELL).ceil() as usize;
+    let n = cells + 1;
+    let step = 2.0 * half / cells as f32;
+    let mut heights = vec![0f32; n * n];
+    let rows_per = n.div_ceil(worker_threads());
+    std::thread::scope(|s| {
+        for (t, rows) in heights.chunks_mut(rows_per * n).enumerate() {
+            s.spawn(move || {
+                for (k, h) in rows.iter_mut().enumerate() {
+                    let (i, j) = (k % n, t * rows_per + k / n);
+                    let (x, z) = (-half + i as f32 * step, -half + j as f32 * step);
+                    *h = terrain::ground_height(x, z) - SUN_TERRAIN_SINK;
+                }
+            });
+        }
+    });
+    let at = |i: usize, j: usize| heights[j.min(n - 1) * n + i.min(n - 1)];
+    let mut pos = Vec::with_capacity(n * n);
+    let mut nrm = Vec::with_capacity(n * n);
+    for j in 0..n {
+        for i in 0..n {
+            pos.push([-half + i as f32 * step, at(i, j), -half + j as f32 * step]);
+            let hx = at(i + 1, j) - at(i.saturating_sub(1), j);
+            let hz = at(i, j + 1) - at(i, j.saturating_sub(1));
+            nrm.push(Vec3::new(-hx, 2.0 * step, -hz).normalize().to_array());
+        }
+    }
+    let mut idx: Vec<u32> = Vec::with_capacity(cells * cells * 6);
+    for j in 0..cells {
+        for i in 0..cells {
+            let a = (j * n + i) as u32;
+            let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
+            idx.extend([a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
+        .with_inserted_indices(Indices::U32(idx))
+}
+
 /// CPU work for the whole terrain (background thread): chunk meshes and baked textures.
 /// `progress(done, total)` is called after each chunk.
 pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
@@ -715,7 +766,11 @@ pub fn spawn_terrain_chunks(
             reflectance: 0.25,
             ..default()
         });
-        commands.spawn(rt(meshes.add(mesh), mat, Transform::IDENTITY));
+        let ground = commands.spawn(rt(meshes.add(mesh), mat, Transform::IDENTITY)).id();
+        // The winter sun's shadows are cast by the coarse terrain (`sun_terrain`).
+        if crate::field::long_shadows() {
+            commands.entity(ground).insert(bevy::light::NotShadowCaster);
+        }
     }
 }
 

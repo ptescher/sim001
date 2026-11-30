@@ -6,7 +6,7 @@
 //! | --- | --- | --- |
 //! | `valley` (the default) | summer | no |
 //! | `village` | summer | yes |
-//! | `winter` | winter | yes |
+//! | `winter` | winter (December, the village dressed for the holidays) | yes |
 
 use std::sync::OnceLock;
 
@@ -14,7 +14,8 @@ use std::sync::OnceLock;
 pub enum Season {
     #[default]
     Summer,
-    /// Snow on the ground and on the spruce, bare aspens, a frozen lake, a low sun.
+    /// Snow on the ground and on the spruce, bare aspens, a frozen lake, and a December afternoon:
+    /// the sun behind the peaks, and the village lit up for the holidays.
     Winter,
 }
 

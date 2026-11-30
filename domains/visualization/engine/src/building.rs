@@ -24,6 +24,9 @@ pub const TILE_BAYS: f32 = 2.0;
 pub struct House {
     pub walls: Mesh,
     pub roof: Mesh,
+    /// The roof's edges, under the fascia: along the eaves and up the verges to the ridge (or round
+    /// a flat roof). Where a string of lights hangs.
+    pub edges: Vec<(Vec3, Vec3)>,
 }
 
 /// A building that fills a box of `size` centred on the origin, its gable at [`PITCH`].
@@ -78,6 +81,20 @@ pub fn house_with(size: Vec3, pitch: f32) -> House {
         let i: Vec<u32> = pts.iter().zip(uvs).map(|(p, u)| r.vert(*p, u)).collect();
         r.quad(i[0], i[1], i[2], i[3], out);
     };
+    let edges = if flat {
+        let y = top - thick;
+        let c = [at(-ra, y, -rc), at(ra, y, -rc), at(ra, y, rc), at(-ra, y, rc)];
+        (0..4).map(|i| (c[i], c[(i + 1) % 4])).collect()
+    } else {
+        let mut e = vec![];
+        for s in [-1.0f32, 1.0] {
+            e.push((at(-ra, low - thick, s * rc), at(ra, low - thick, s * rc)));
+            for end in [-1.0f32, 1.0] {
+                e.push((at(end * ra, low - thick, s * rc), at(end * ra, ridge - thick, 0.0)));
+            }
+        }
+        e
+    };
     if flat {
         let (y1, y0) = (top, top - thick);
         face([at(-ra, y1, -rc), at(ra, y1, -rc), at(ra, y1, rc), at(-ra, y1, rc)], Vec3::Y, &mut r);
@@ -117,7 +134,7 @@ pub fn house_with(size: Vec3, pitch: f32) -> House {
             }
         }
     }
-    House { walls: w.build(), roof: r.build() }
+    House { walls: w.build(), roof: r.build(), edges }
 }
 
 /// The wall's albedo at `along` metres along the wall and `up` metres above its foot: plaster,
@@ -125,8 +142,7 @@ pub fn house_with(size: Vec3, pitch: f32) -> House {
 pub fn wall_albedo(along: f32, up: f32) -> [f32; 3] {
     let plaster = 0.82 * (0.93 + 0.07 * crate::terrain::fbm(along * 1.7, up * 1.7, 3));
     let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let (half_w, sill, head) = (0.65, 0.9, 2.2);
-    let frame = 0.08;
+    let Window { half_w, sill, head, frame } = PLASTER_WINDOW;
     let v = if bx.abs() < half_w && (sill..head).contains(&sy) {
         if bx.abs() > half_w - frame || sy < sill + frame || sy > head - frame { 0.85 } else { 0.05 }
     } else if up < 0.4 {
@@ -136,6 +152,42 @@ pub fn wall_albedo(along: f32, up: f32) -> [f32; 3] {
     };
     // Glass is a little blue, plaster a little warm.
     if v < 0.1 { [v * 0.9, v, v * 1.15] } else { [v, v * 0.98, v * 0.93] }
+}
+
+/// A window in every bay of every storey: half its width, its sill and head above the storey's
+/// floor, and its frame (m).
+#[derive(Clone, Copy)]
+pub struct Window {
+    pub half_w: f32,
+    pub sill: f32,
+    pub head: f32,
+    pub frame: f32,
+}
+
+pub const PLASTER_WINDOW: Window = Window { half_w: 0.65, sill: 0.9, head: 2.2, frame: 0.08 };
+pub const TIMBER_WINDOW: Window = Window { half_w: 0.55, sill: 0.9, head: 2.1, frame: 0.07 };
+
+/// How brightly the room behind the glass is lit, 0 to 1, at `along` and `up` on a wall with
+/// windows `w` (0 off the glass). Of the texture's four windows one is dark and the others are lit
+/// more or less: rooms with the lamps on, and one without.
+pub fn window_light(along: f32, up: f32, w: Window) -> f32 {
+    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
+    let inner = w.half_w - w.frame;
+    if bx.abs() >= inner || sy <= w.sill + w.frame || sy >= w.head - w.frame {
+        return 0.0;
+    }
+    let (bay, storey) = ((along / BAY).floor() as i32, (up / STOREY).floor() as i32);
+    let room = [1.0, 0.55, 0.8, 0.0][(bay + 2 * storey).rem_euclid(4) as usize];
+    // A lamp hangs in the middle of the room: the glass is brighter there.
+    let falloff = 1.0 - 0.35 * (bx / inner).powi(2) - 0.25 * ((sy - w.sill) / (w.head - w.sill) - 0.6).powi(2);
+    room * falloff
+}
+
+/// The windows' light, laid like [`wall_texture`] (for a material's emissive texture, tinted by
+/// its emissive colour).
+pub fn window_light_texture(w: Window) -> Image {
+    let (tw, th) = (TILE_BAYS * BAY, 2.0 * STOREY);
+    crate::mesh_util::texture(256, |u, v| [window_light(u * tw, (1.0 - v) * th, w); 3])
 }
 
 /// The wall texture: `TILE_BAYS` bays by two storeys, repeated along every wall.
@@ -149,7 +201,7 @@ pub fn wall_texture() -> Image {
 /// shutters. (A material's base colour tints it, darker or lighter wood.)
 pub fn timber_albedo(along: f32, up: f32) -> [f32; 3] {
     let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let (half_w, sill, head, frame) = (0.55, 0.9, 2.1, 0.07);
+    let Window { half_w, sill, head, frame } = TIMBER_WINDOW;
     let window = bx.abs() < half_w && (sill..head).contains(&sy);
     let shutter = !window && bx.abs() < half_w + 0.45 && (sill..head).contains(&sy);
     if window {
