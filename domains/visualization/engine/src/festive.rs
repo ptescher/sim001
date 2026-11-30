@@ -176,7 +176,7 @@ pub fn lamp_posts() -> Vec<(Vec3, usize)> {
         posts.push((ground(p), first + (k + 1) % ring));
     }
     // Along the main and the cross street (not the road out to the field), as far as the houses go.
-    for &(a, b) in v.streets.iter().take(2) {
+    for &(a, b) in &v.avenues {
         let dir = (b - a).normalize();
         let side = Vec2::new(-dir.y, dir.x) * (STREET_HALF_WIDTH + 1.2);
         let mut t = LAMP_EVERY / 2.0;

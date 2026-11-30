@@ -38,6 +38,7 @@ pub mod scatter;
 pub mod scenery;
 pub mod sensor;
 pub mod skylight;
+pub mod streetscape;
 pub mod terrain_render;
 pub mod theme;
 pub mod treegen;
