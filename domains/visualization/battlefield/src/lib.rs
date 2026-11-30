@@ -335,11 +335,18 @@ mod tests {
         #[derive(Component)]
         struct Streamed;
         let mut app = App::new();
-        app.add_systems(Update, ((|mut c: Commands, q: Query<Entity, With<Streamed>>| {
-            for e in &q {
-                c.entity(e).despawn();
-            }
-        }), layers).chain_ignore_deferred());
+        app.add_systems(
+            Update,
+            (
+                (|mut c: Commands, q: Query<Entity, With<Streamed>>| {
+                    for e in &q {
+                        c.entity(e).despawn();
+                    }
+                }),
+                layers,
+            )
+                .chain_ignore_deferred(),
+        );
         app.world_mut().spawn((Mesh3d(Handle::default()), Streamed));
         app.update();
         assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(), 0);

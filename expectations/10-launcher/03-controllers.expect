@@ -1,13 +1,14 @@
 Feature: Controllers and the manual
-  The CONTROLLERS screen lists the USB joysticks and gamepads that are plugged in, and what
-  `controls.cfg` maps. SET UP CONTROLLER starts the sim on the plain T1-S, with the radio
-  wizard. The wizard opens when the sim sees a controller. It saves `controls.cfg`. When the
-  sim closes, the launcher reads `controls.cfg` again. RESCAN looks for the controllers again.
+  The controller line, just above LAUNCH, names the USB joysticks, gamepads and serial radios
+  that are plugged in, says what `controls.cfg` maps, and says whether ArduPlane is built.
+  SET UP CONTROLLER starts the sim on the plain T1-S, with the radio wizard. The wizard opens
+  when the sim sees a controller. It saves `controls.cfg`. When the sim closes, the launcher
+  reads `controls.cfg` again. RESCAN looks for the controllers again.
 
-  The DOCS screen opens this manual. From source, RENDER DOCS writes the manual again from the
-  specs in `expectations/` and the last saved test results. RE-RUN TESTS + RENDER also runs
-  the tests first. In the app bundle, the manual was written when the app was built, so these
-  two buttons are not there.
+  OPEN MANUAL, at the top right, opens this manual. From source, RENDER DOCS, at the bottom
+  right, writes the manual again from the specs in `expectations/` and the last saved test
+  results. RE-RUN TESTS + RENDER also runs the tests first. In the app bundle, the manual was
+  written when the app was built, so these two buttons are not there.
 
   Expectation: SET UP CONTROLLER starts the radio wizard on the T1-S Ranger
     When the pilot sets up the controller

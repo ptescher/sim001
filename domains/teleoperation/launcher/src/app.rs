@@ -1,14 +1,18 @@
-//! The launcher window: four panels (controllers, docs, launch, log) in the console's bezels.
+//! The launcher window: one LAUNCH screen in the console's bezel. Three cards pick what to start
+//! (FLY, GROUND STATION, TOWERS); under them are that card's choices, a picture of each place,
+//! the controller line and LAUNCH. The log slides up over the screen when a program starts, and
+//! the line along the bottom of the window shows its state when the log is down.
 
 use crate::controllers::{self, Device, Mapping, SerialRadio};
 use crate::job::{Job, layout};
 use crate::theme::*;
 use gpui::{
-    AnyElement, Bounds, Context, Div, IntoElement, Pixels, Render, SharedString, Stateful, Window, canvas, div,
-    prelude::*, px,
+    Animation, AnimationExt, Bounds, Context, Div, Image, ImageFormat, IntoElement, ObjectFit, Pixels, Render,
+    SharedString, Stateful, StyledImage, Window, canvas, div, ease_out_quint, img, prelude::*, px, relative,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use teleoperation_core::debug::{self, Level, LogFile};
 
@@ -195,6 +199,117 @@ pub struct Launcher {
     file_lines: Vec<String>,
     /// The rows of buttons (by id) that MORE has opened out to every line.
     expanded: HashSet<&'static str>,
+    /// The log has slid up over the LAUNCH screen.
+    pub log_open: bool,
+    /// How many times it has slid up: each slide is an animation of its own.
+    log_slides: usize,
+}
+
+/// A picture under Place: its name, as on screen, and its button's id.
+pub struct PlaceTile {
+    pub name: String,
+    pub id: String,
+}
+
+/// The pictures under Place: the Alpine Valley's three scenes and each real place (`maps`), or,
+/// for TOWERS, the game's own valley.
+pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
+    let tile = |name: &str, id: &str| PlaceTile { name: name.into(), id: id.into() };
+    if target == Target::Towers {
+        return vec![tile("THE VALLEY OF TOWERS", "place-towers")];
+    }
+    let mut t = vec![
+        tile("ALPINE VALLEY", "map-none"),
+        tile("SKI VILLAGE", "scene-village"),
+        tile("WINTER VILLAGE", "scene-winter"),
+    ];
+    t.extend(maps.iter().map(|m| PlaceTile { name: m.to_uppercase(), id: format!("map-{m}") }));
+    t
+}
+
+/// The picture of a place (assets/places, made by its capture.sh), by its tile's id.
+fn picture(id: &str) -> Option<Arc<Image>> {
+    static PICTURES: OnceLock<HashMap<&'static str, Arc<Image>>> = OnceLock::new();
+    let all = PICTURES.get_or_init(|| {
+        let jpeg = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b.to_vec()));
+        HashMap::from([
+            ("map-none", jpeg(include_bytes!("../assets/places/valley.jpg"))),
+            ("scene-village", jpeg(include_bytes!("../assets/places/village.jpg"))),
+            ("scene-winter", jpeg(include_bytes!("../assets/places/winter.jpg"))),
+            ("map-cypress", jpeg(include_bytes!("../assets/places/cypress.jpg"))),
+            ("map-berkeley", jpeg(include_bytes!("../assets/places/berkeley.jpg"))),
+            ("place-towers", jpeg(include_bytes!("../assets/places/towers.jpg"))),
+        ])
+    });
+    all.get(id).cloned()
+}
+
+/// Whether the native ArduPlane is there (the bundle's, or ardupilot/build_native.sh's); without
+/// it the station runs ArduPilot in Docker.
+fn arduplane_built() -> bool {
+    let l = layout();
+    match l.program("arduplane") {
+        Some(p) => std::path::Path::new(&p).exists(),
+        None => ["", "-agent"].iter().any(|s| l.home.join(format!(".ardupilot{s}/build/sitl/bin/arduplane")).exists()),
+    }
+}
+
+/// Records where an element is painted, by id, for `--expect` (see [`button_bounds`]).
+fn recorded(id: SharedString) -> impl IntoElement {
+    canvas(move |b, _, _| BUTTONS.with(|m| m.borrow_mut().insert(id, b)), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// One of the three cards along the top: what LAUNCH starts.
+fn card(id: &'static str, title: &'static str, sub: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .px_3()
+        .py_2()
+        .bg(c(if on { ACTIVE_FILL } else { CONTROL }))
+        .border_2()
+        .border_color(c(if on { GREEN } else { BEZEL_EDGE }))
+        .rounded(px(CONTROL_RADIUS))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(CONTROL_HOVER)))
+        .child(div().text_size(px(15.0)).text_color(c(if on { GREEN } else { WHITE })).child(title))
+        .child(div().text_size(px(12.0)).text_color(c(GREY)).child(sub))
+        .child(recorded(id.into()))
+}
+
+/// A picture under Place, with its name, framed green when it is picked.
+fn tile(id: &str, name: &str, on: bool) -> Stateful<Div> {
+    let id: SharedString = id.to_string().into();
+    let pic = match picture(&id) {
+        Some(p) => img(p).w(px(176.0)).h(px(99.0)).object_fit(ObjectFit::Cover).into_any_element(),
+        None => div().w(px(176.0)).h(px(99.0)).bg(c(SCREEN)).into_any_element(),
+    };
+    div()
+        .id(id.clone())
+        .relative()
+        .flex()
+        .flex_col()
+        .w(px(180.0))
+        .border_2()
+        .border_color(c(if on { GREEN } else { BEZEL_EDGE }))
+        .rounded(px(CONTROL_RADIUS))
+        .overflow_hidden()
+        .cursor_pointer()
+        .child(pic)
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(12.0))
+                .bg(c(if on { ACTIVE_FILL } else { CONTROL }))
+                .text_color(c(if on { GREEN } else { WHITE }))
+                .child(name.to_string()),
+        )
+        .child(recorded(id))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -207,7 +322,7 @@ enum Style {
 
 fn button(id: impl Into<SharedString>, text: impl Into<SharedString>, style: Style) -> Stateful<Div> {
     let id = id.into();
-    let recorded = id.clone();
+    let recorded_id = id.clone();
     let (bg, fg, border) = match style {
         Style::Normal => (CONTROL, WHITE, BEZEL_EDGE),
         Style::Active => (ACTIVE_FILL, GREEN, GREEN_DIM),
@@ -228,11 +343,7 @@ fn button(id: impl Into<SharedString>, text: impl Into<SharedString>, style: Sty
         .hover(|s| s.bg(c(CONTROL_HOVER)))
         .active(|s| s.opacity(0.7))
         .child(text.into())
-        .child(
-            canvas(move |b, _, _| BUTTONS.with(|m| m.borrow_mut().insert(recorded, b)), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
-        )
+        .child(recorded(recorded_id))
 }
 
 fn screen(title: &'static str, body: impl IntoElement) -> Div {
@@ -306,6 +417,8 @@ impl Launcher {
             logs: vec![],
             file_lines: vec![],
             expanded: HashSet::new(),
+            log_open: false,
+            log_slides: 0,
         }
     }
 
@@ -351,6 +464,20 @@ impl Launcher {
         self.mapping = controllers::mapping();
         self.notice.clear();
         self.log_tab = None;
+        self.log_open = false;
+    }
+
+    /// The pictures under Place, for what is picked now.
+    pub fn place_tiles(&self) -> Vec<PlaceTile> {
+        place_tiles(self.choices.target, &self.maps)
+    }
+
+    /// STOP: ends the program, and the log slides down (the line at the bottom says how it ended).
+    fn stop(&mut self) {
+        if let Some(j) = &mut self.job {
+            j.stop();
+        }
+        self.log_open = false;
     }
 
     pub fn busy(&self) -> bool {
@@ -367,6 +494,11 @@ impl Launcher {
                 self.job = Some(j);
             }
             Err(e) => self.notice = e,
+        }
+        // The log slides up with what the program prints (or why it didn't start).
+        if !self.log_open {
+            self.log_open = true;
+            self.log_slides += 1;
         }
     }
 
@@ -468,119 +600,106 @@ impl Launcher {
         )
     }
 
-    fn controllers_panel(&self, cx: &mut Context<Self>) -> Div {
-        let mut body = div().flex().flex_col().gap_1();
-        if self.devices.is_empty() && self.choices.serial.is_empty() {
-            body = body.child(
-                div()
-                    .text_color(c(AMBER))
-                    .child("No radio or gamepad found. Plug in the TX15 (USB joystick mode) or a controller."),
-            );
-        }
-        for d in &self.devices {
-            body = body.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().text_color(c(GREEN)).child("●"))
-                    .child(d.name.clone())
-                    .child(div().text_color(c(DARK)).child(format!("{:04x}:{:04x}", d.vendor, d.product))),
-            );
-        }
-        for r in &self.choices.serial {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x_2()
-                    .child(div().text_color(c(if r.radio { GREEN } else { GREY })).child("●"))
-                    .child(r.name.clone())
-                    .child(div().text_color(c(DARK)).child(format!(
-                        "{}{}",
-                        r.path,
-                        if r.radio { " (serial: telemetry and MAVLink)" } else { "" }
-                    ))),
-            );
-        }
-        let m = &self.mapping;
-        let mapped = if !m.exists {
-            div().text_color(c(AMBER)).child("No controls.cfg yet: the sim guesses the sticks until you set them up.")
-        } else {
-            div().text_color(c(GREEN)).child(format!(
-                "controls.cfg maps {} channels{}",
-                m.channels.len(),
-                if m.radios.is_empty() { String::new() } else { format!(" for {}", m.radios.join(", ")) }
-            ))
-        };
-        screen(
-            "CONTROLLERS",
+    /// The line above LAUNCH: the controllers that are plugged in, what controls.cfg maps, and
+    /// whether ArduPlane is built, with the controller's setup.
+    fn controller_line(&self, cx: &mut Context<Self>) -> Div {
+        let item = |ok: bool, text: String| {
             div()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .child(body)
-                .child(mapped)
-                .child(note("Setup opens the sim on the plain T1-S and starts the radio wizard: move each stick and switch when asked. F3 there shows the raw axes."))
-                .child(
-                    self.fit("r-ctrl", row()
-                        .child(button("calibrate", "SET UP CONTROLLER", Style::Caution).on_click(cx.listener(|this, _, _, cx| {
+                .gap_1()
+                .text_color(c(if ok { GREEN } else { AMBER }))
+                .child(if ok { "✓" } else { "!" })
+                .child(text)
+        };
+        let mut found: Vec<String> = self.devices.iter().map(|d| d.name.clone()).collect();
+        found.extend(
+            self.choices
+                .serial
+                .iter()
+                .map(|r| if r.radio { format!("{} (serial: telemetry and MAVLink)", r.name) } else { r.name.clone() }),
+        );
+        let controllers = if found.is_empty() {
+            item(false, "No radio or gamepad: plug in the TX15 (USB joystick mode) or a controller".into())
+        } else {
+            item(true, found.join(", "))
+        };
+        let m = &self.mapping;
+        let mapped = if m.exists {
+            item(
+                true,
+                format!(
+                    "controls.cfg maps {} channels{}",
+                    m.channels.len(),
+                    if m.radios.is_empty() { String::new() } else { format!(" for {}", m.radios.join(", ")) }
+                ),
+            )
+        } else {
+            item(false, "No controls.cfg: the sim guesses the sticks".into())
+        };
+        let ardupilot = if arduplane_built() {
+            item(true, "ArduPlane built".into())
+        } else {
+            item(false, "No native ArduPlane: the station runs it in Docker".into())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .bg(c(BEZEL))
+            .rounded(px(CONTROL_RADIUS))
+            .child(row().gap_x_4().text_size(px(12.0)).child(controllers).child(mapped).child(ardupilot))
+            .child(
+                row()
+                    .child(button("calibrate", "SET UP CONTROLLER", Style::Caution).on_click(cx.listener(
+                        |this, _, _, cx| {
                             if this.devices.is_empty() {
                                 this.devices = controllers::connected();
                             }
                             this.calibrate();
                             cx.notify();
-                        })))
-                        .child(button("rescan", "RESCAN", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
-                            this.devices = controllers::connected();
-                            this.choices.serial = controllers::serial_radios();
-                            this.mapping = controllers::mapping();
-                            cx.notify();
-                        })))
-                        .child(button("cfg", "OPEN CONTROLS.CFG", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
+                        },
+                    )))
+                    .child(button("rescan", "RESCAN", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
+                        this.devices = controllers::connected();
+                        this.choices.serial = controllers::serial_radios();
+                        this.mapping = controllers::mapping();
+                        cx.notify();
+                    })))
+                    .child(button("cfg", "OPEN CONTROLS.CFG", Style::Normal).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.open(layout().data.join("controls.cfg"));
                             cx.notify();
-                        }))), cx),
-                ),
-        )
+                        },
+                    ))),
+            )
     }
 
-    fn docs_panel(&self, cx: &mut Context<Self>) -> Div {
-        screen(
-            "DOCS",
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(note(if layout().bundled() {
-                    "The manual in this app was rendered from the specs and test results when the app was built."
-                } else {
-                    "Renders the manual (docs/ and the HTML site) from the specs in expectations/ and the last saved test results. `tasks docs` also re-runs every test first."
-                }))
-                .child(
-                    self.fit("r-docs", row()
-                        .children((!layout().bundled()).then(|| {
-                            button("render", "RENDER DOCS", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
-                                this.render_docs();
-                                cx.notify();
-                            }))
-                        }))
-                        .child(button("open-docs", "OPEN MANUAL", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
-                            this.open(layout().home.join("docs/site/index.html"));
-                            cx.notify();
-                        })))
-                        .children((!layout().bundled()).then(|| {
-                            button("rerun", "RE-RUN TESTS + RENDER", Style::Caution).on_click(cx.listener(|this, _, _, cx| {
-                                this.run(
-                                    "Tests and docs",
-                                    "cargo",
-                                    ["run", "--release", "-p", "sim001_tasks", "--", "docs", "--no-sitl"].map(String::from).to_vec(),
-                                    layout().home.clone(),
-                                );
-                                cx.notify();
-                            }))
-                        })), cx),
-                ),
-        )
+    /// The pictures under Place. TOWERS's one picture, its valley, is not a choice.
+    fn place_pictures(&self, cx: &mut Context<Self>) -> Div {
+        let mut tiles = row().items_start();
+        for t in self.place_tiles() {
+            let on = match t.id.as_str() {
+                "place-towers" => true,
+                "map-none" => self.choices.map.is_none() && self.choices.scene == "valley",
+                "scene-village" => self.choices.map.is_none() && self.choices.scene == "village",
+                "scene-winter" => self.choices.map.is_none() && self.choices.scene == "winter",
+                id => self.choices.map.as_deref() == id.strip_prefix("map-"),
+            };
+            let id = t.id.clone();
+            tiles = tiles.child(tile(&t.id, &t.name, on).on_click(cx.listener(move |this, _, _, cx| {
+                let c = &mut this.choices;
+                match id.as_str() {
+                    "place-towers" => {}
+                    "map-none" => (c.map, c.scene) = (None, "valley"),
+                    "scene-village" => (c.map, c.scene) = (None, "village"),
+                    "scene-winter" => (c.map, c.scene) = (None, "winter"),
+                    m => c.map = m.strip_prefix("map-").map(str::to_string),
+                }
+                cx.notify();
+            })));
+        }
+        div().flex().flex_col().gap_1().child(note("Place")).child(tiles)
     }
 
     fn launch_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -602,48 +721,9 @@ impl Launcher {
                 "The station with the sticks flying the plane through the sim's own modes. ArduPilot still runs for telemetry, but its outputs are ignored."
             }
         };
-        // The Alpine Valley's three scenes on one row, the real places (map packs) on the next.
-        let valley = |c: &Choices, scene: &str| c.map.is_none() && c.scene == scene;
-        let scenes = row()
-            .child(self.choice("map-none", "ALPINE VALLEY", valley(&self.choices, "valley"), cx, |t| {
-                t.choices.map = None;
-                t.choices.scene = "valley";
-            }))
-            .child(self.choice("scene-village", "SKI VILLAGE", valley(&self.choices, "village"), cx, |t| {
-                t.choices.map = None;
-                t.choices.scene = "village";
-            }))
-            .child(self.choice("scene-winter", "WINTER VILLAGE", valley(&self.choices, "winter"), cx, |t| {
-                t.choices.map = None;
-                t.choices.scene = "winter";
-            }));
-        let mut maps = row();
-        for m in &self.maps {
-            let name = m.clone();
-            let id: SharedString = format!("map-{m}").into();
-            maps = maps.child(
-                button(
-                    id,
-                    m.to_uppercase(),
-                    if self.choices.map.as_ref() == Some(m) { Style::Active } else { Style::Normal },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.choices.map = Some(name.clone());
-                    cx.notify();
-                })),
-            );
-        }
-        let maps = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(self.fit("r-scenes", scenes, cx))
-            .children((!self.maps.is_empty()).then(|| self.fit("r-maps", maps, cx)));
         let go = if busy {
             button("stop", "STOP", Style::Danger).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(j) = &mut this.job {
-                    j.stop();
-                }
+                this.stop();
                 cx.notify();
             }))
         } else {
@@ -652,42 +732,59 @@ impl Launcher {
                 cx.notify();
             }))
         };
+        let options =
+            row().child(go).when(target != Target::Towers, |d| {
+                d.child(self.choice("rt", "RAY TRACING", self.choices.raytrace, cx, |t| {
+                    t.choices.raytrace = !t.choices.raytrace
+                }))
+                .children((target == Target::Sim).then(|| {
+                    self.choice("fs", "FULL SCREEN", self.choices.fullscreen, cx, |t| {
+                        t.choices.fullscreen = !t.choices.fullscreen
+                    })
+                }))
+                .children((fc && self.choices.serial.iter().any(|r| r.radio)).then(|| {
+                    self.choice("ser", "TX15 ON SERIAL", self.choices.use_serial, cx, |t| {
+                        t.choices.use_serial = !t.choices.use_serial
+                    })
+                }))
+                .children((target == Target::Station).then(|| {
+                    self.choice("nb", "SKIP SIM REBUILD", self.choices.no_build, cx, |t| {
+                        t.choices.no_build = !t.choices.no_build
+                    })
+                }))
+            });
+        let pick = |id: &'static str, title: &'static str, sub: &'static str, t: Target, cx: &mut Context<Self>| {
+            card(id, title, sub, target == t).on_click(cx.listener(move |this, _, _, cx| {
+                this.choices.target = t;
+                cx.notify();
+            }))
+        };
         screen(
             "LAUNCH",
             div()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .child(
-                    self.fit("r-target", row()
-                        .child(
-                            self.choice("t-sim", "SIMULATOR ONLY", target == Target::Sim, cx, |t| {
-                                t.choices.target = Target::Sim
-                            }),
-                        )
-                        .child(self.choice("t-station", "GROUND STATION", target == Target::Station, cx, |t| {
-                            t.choices.target = Target::Station
-                        }))
-                        .child(self.choice("t-towers", "TOWERS", target == Target::Towers, cx, |t| {
-                            t.choices.target = Target::Towers
-                        })), cx)
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(pick("t-sim", "FLY", "The sim on its own", Target::Sim, cx))
+                        .child(pick("t-station", "GROUND STATION", "The sim, ArduPilot and the console", Target::Station, cx))
+                        .child(pick("t-towers", "TOWERS", "A game of Towers, you command Blue", Target::Towers, cx)),
                 )
                 .when(target != Target::Towers, |d| {
-                    d.child(self.fit("r-fc", row()
+                    d.child(row()
                         .child(self.choice("fc-on", "WITH ARDUPILOT", fc, cx, |t| t.choices.flight_controller = true))
-                        .child(self.choice("fc-off", "WITHOUT ARDUPILOT", !fc, cx, |t| t.choices.flight_controller = false)), cx))
+                        .child(self.choice("fc-off", "WITHOUT ARDUPILOT", !fc, cx, |t| t.choices.flight_controller = false)))
                 })
                 .when(target != Target::Towers && fc, |d| {
-                    let planes = PLANES.iter().fold(row(), |l, &(id, name, button)| {
-                        l.child(self.choice(button, name, self.choices.plane == id, cx, move |t| {
-                            t.choices.plane = id
-                        }))
-                    });
-                    d.child(self.fit("r-plane", planes, cx))
+                    d.child(PLANES.iter().fold(row(), |l, &(id, name, button)| {
+                        l.child(self.choice(button, name, self.choices.plane == id, cx, move |t| t.choices.plane = id))
+                    }))
                 })
-                .child(note(explain))
                 .when(target == Target::Towers, |d| {
-                    d.child(self.fit("r-towers", row()
+                    d.child(row()
                         .child(self.choice("red-computer", "RED: COMPUTER", self.choices.red_computer, cx, |t| {
                             t.choices.red_computer = true
                         }))
@@ -696,30 +793,18 @@ impl Launcher {
                         }))
                         .child(self.choice("cams", "DRONE CAMERAS", self.choices.cameras, cx, |t| {
                             t.choices.cameras = !t.choices.cameras
-                        })), cx))
+                        })))
                     .child(note("RED: NOBODY is a practice game: Red's drones circle over their base. DRONE CAMERAS starts the 3D view of the game, which sends the camera of each of your drones (the first start takes a while to build it)."))
                 })
+                .child(note(explain))
                 .children(
                     self.choices.serial_radio().filter(|_| target != Target::Towers).map(|r| {
                         note(format!("The {} on {} carries the sticks, telemetry and MAVLink.", r.name, r.path))
                     }),
                 )
-                .when(target != Target::Towers, |d| {
-                    d.child(note("Place")).child(maps).child(self.fit("r-opts", row()
-                        .child(self.choice("rt", "RAY TRACING", self.choices.raytrace, cx, |t| t.choices.raytrace = !t.choices.raytrace))
-                        .children((target == Target::Sim).then(|| {
-                            self.choice("fs", "FULL SCREEN", self.choices.fullscreen, cx, |t| t.choices.fullscreen = !t.choices.fullscreen)
-                        }))
-                        .children((fc && self.choices.serial.iter().any(|r| r.radio)).then(|| {
-                            self.choice("ser", "TX15 ON SERIAL", self.choices.use_serial, cx, |t| {
-                                t.choices.use_serial = !t.choices.use_serial
-                            })
-                        }))
-                        .children((target == Target::Station).then(|| {
-                            self.choice("nb", "SKIP SIM REBUILD", self.choices.no_build, cx, |t| t.choices.no_build = !t.choices.no_build)
-                        })), cx))
-                })
-                .child(row().child(go)),
+                .child(self.place_pictures(cx))
+                .child(self.controller_line(cx))
+                .child(options),
         )
     }
 
@@ -802,16 +887,114 @@ impl Launcher {
     }
 }
 
+impl Launcher {
+    /// The line along the bottom: LOG ▴ with the state of the program, and the manual's builds.
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let (state, colour) = match &self.job {
+            None => ("Nothing running".to_string(), GREY),
+            Some(j) => match j.exit {
+                None if j.stopping => (format!("{}: stopping", j.title), AMBER),
+                None => (format!("{}: running", j.title), GREEN),
+                Some(st) if st.success() => (format!("{}: finished", j.title), GREEN),
+                Some(st) => (format!("{}: ended ({st})", j.title), RED),
+            },
+        };
+        row()
+            .justify_between()
+            .child(
+                div()
+                    .id("log-open")
+                    .relative()
+                    .flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .rounded(px(CONTROL_RADIUS))
+                    .hover(|s| s.bg(c(CONTROL_HOVER)))
+                    .child(div().text_color(c(WHITE)).child("LOG ▴"))
+                    .child(div().text_color(c(colour)).child(state))
+                    .child(recorded("log-open".into()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.log_open {
+                            this.log_open = true;
+                            this.log_slides += 1;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                row()
+                    .children((!layout().bundled()).then(|| {
+                        button("render", "RENDER DOCS", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
+                            this.render_docs();
+                            cx.notify();
+                        }))
+                    }))
+                    .children((!layout().bundled()).then(|| {
+                        button("rerun", "RE-RUN TESTS + RENDER", Style::Normal).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.run(
+                                    "Tests and docs",
+                                    "cargo",
+                                    ["run", "--release", "-p", "sim001_tasks", "--", "docs", "--no-sitl"]
+                                        .map(String::from)
+                                        .to_vec(),
+                                    layout().home.clone(),
+                                );
+                                cx.notify();
+                            },
+                        ))
+                    })),
+            )
+    }
+}
+
 impl Render for Launcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panels: [AnyElement; 4] = [
-            self.launch_panel(cx).into_any_element(),
-            self.controllers_panel(cx).into_any_element(),
-            self.docs_panel(cx).into_any_element(),
-            self.log_panel(cx).into_any_element(),
-        ];
-        let [launch, ctrl, docs, log] = panels;
+        // Only what this frame paints can be clicked (see `button_bounds`).
+        BUTTONS.with(|b| b.borrow_mut().clear());
+        let launch = self.launch_panel(cx);
+        let footer = self.footer(cx);
+        let log = self.log_open.then(|| {
+            let panel = div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap_1()
+                // STOP is here as well as under the log, which covers it.
+                .child(
+                    row()
+                        .justify_between()
+                        .child(row().children(self.busy().then(|| {
+                            button("stop", "STOP", Style::Danger).on_click(cx.listener(|this, _, _, cx| {
+                                this.stop();
+                                cx.notify();
+                            }))
+                        })))
+                        .child(button("log-close", "▾", Style::Normal).on_click(cx.listener(|this, _, _, cx| {
+                            this.log_open = false;
+                            cx.notify();
+                        }))),
+                )
+                .child(div().flex().flex_col().flex_1().min_h(px(0.0)).child(self.log_panel(cx)));
+            div()
+                .absolute()
+                .left(px(GAP))
+                .right(px(GAP))
+                .bottom(px(GAP))
+                .bg(c(CONSOLE))
+                // The log takes the clicks on it: none reaches the screen under it.
+                .occlude()
+                .child(panel)
+                .with_animation(
+                    ("log-slide", self.log_slides),
+                    Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                    |el, d| el.h(relative(0.62 * d)),
+                )
+        });
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -822,33 +1005,20 @@ impl Render for Launcher {
             .text_color(c(WHITE))
             .text_size(px(13.0))
             .font_family(FONT)
-            .child(div().px_1().text_size(px(18.0)).text_color(c(GREEN)).child("SIM001"))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .gap(px(GAP))
-                    .min_h(px(0.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(GAP))
-                            .w(px(520.0))
-                            .child(div().flex().flex_col().flex_none().child(launch))
-                            .child(div().flex().flex_col().flex_1().min_h(px(0.0)).child(ctrl)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(GAP))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(div().flex().flex_col().flex_none().child(docs))
-                            .child(div().flex().flex_col().flex_1().min_h(px(0.0)).child(log)),
-                    ),
+                row()
+                    .justify_between()
+                    .child(div().px_1().text_size(px(18.0)).text_color(c(GREEN)).child("SIM001"))
+                    .child(button("open-docs", "OPEN MANUAL", Style::Normal).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.open(layout().home.join("docs/site/index.html"));
+                            cx.notify();
+                        },
+                    ))),
             )
+            .child(div().flex().flex_col().flex_1().min_h(px(0.0)).child(launch))
+            .child(footer)
+            .children(log)
     }
 }
 
@@ -887,6 +1057,18 @@ mod tests {
         assert_eq!(c.sim_args(), ["--aircraft", "seeker3"]);
         c.flight_controller = false;
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger"], "without ArduPilot it is the Ranger");
+    }
+
+    #[test]
+    fn towers_shows_its_valley_and_the_others_every_place() {
+        let maps = vec!["berkeley".to_string(), "cypress".to_string()];
+        let names = |t| place_tiles(t, &maps).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let every = ["ALPINE VALLEY", "SKI VILLAGE", "WINTER VILLAGE", "BERKELEY", "CYPRESS"];
+        assert_eq!(names(Target::Station), every);
+        assert_eq!(names(Target::Sim), every);
+        assert_eq!(names(Target::Towers), ["THE VALLEY OF TOWERS"]);
+        let ids: Vec<String> = place_tiles(Target::Sim, &maps).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["map-none", "scene-village", "scene-winter", "map-berkeley", "map-cypress"]);
     }
 
     #[test]

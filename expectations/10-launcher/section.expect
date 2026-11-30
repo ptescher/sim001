@@ -11,13 +11,15 @@ Section: The launcher
   ground station, or a game of Towers. It also sets up your controllers and opens this manual. In the app bundle,
   open `SIM001.app`. From source, type `cargo run --release` in the top folder of the repository.
 
-  The window has four screens. LAUNCH starts the sim or the station. CONTROLLERS lists the
-  radios and gamepads that are plugged in, and what `controls.cfg` maps. DOCS opens this
-  manual. LOG shows the output of the program that runs. The launcher runs one program at a
-  time. Press STOP, or close the launcher, to end that program and all that it started.
+  The window is one LAUNCH screen. Along its top are three cards: FLY, GROUND STATION and
+  TOWERS. Under the card that you pick are its own choices, then a picture of each place to fly
+  in, then a line about your controllers, then LAUNCH. OPEN MANUAL, at the top right, opens this
+  manual. When you launch, the log slides up from the bottom with the output of the program.
+  The launcher runs one program at a time. Press STOP, or close the launcher, to end that
+  program and all that it started.
 
   A radio with USB Serial (VCP) set to LUA shows up as a serial device, not as a joystick.
-  The launcher finds it and lists it under CONTROLLERS. With ArduPilot, TX15 ON SERIAL starts
+  The launcher finds it and names it in the controller line. With ArduPilot, TX15 ON SERIAL starts
   the station on that device. The sticks, the telemetry and the MAVLink of the console then go
   through the radio, as on the real plane. See [[The flight computer]].
 
@@ -26,9 +28,9 @@ Section: The launcher
 
 Vocabulary:
   # The choices on the LAUNCH screen: the lit button of each pair.
-  State: the launch target is SIMULATOR ONLY | GROUND STATION | TOWERS
-    Set: click {value}
-    Shows: the {value} button is lit green
+  State: the launch target is FLY | GROUND STATION | TOWERS
+    Set: click the {value} card
+    Shows: the {value} card is lit green
   State: the Red team is COMPUTER | NOBODY
     Set: click RED: {value}
     Shows: the RED: {value} button is lit green
@@ -39,28 +41,36 @@ Vocabulary:
     Set: click {value}
     Shows: the {value} button is lit green
   State: the place choice is ALPINE VALLEY | SKI VILLAGE | WINTER VILLAGE | CYPRESS | BERKELEY
-    Set: click {value} under Place
-    Shows: the {value} button is lit green
+    Set: click the picture of {value} under Place
+    Shows: the picture of {value} has a green frame
+  # FLY and GROUND STATION offer a picture of each place; TOWERS shows its own valley, which is
+  # the only place the game is played.
+  State: the place pictures are the places | the valley of Towers
+    Shows: the places: under Place there is a picture of ALPINE VALLEY, SKI VILLAGE and WINTER VILLAGE, and of each real place
+    Shows: the valley of Towers: under Place there is one picture, THE VALLEY OF TOWERS
   State: the ray tracing choice is on | off
     Set: click RAY TRACING until it is {value}
     Shows: on: the RAY TRACING button is lit green
   State: the launch button is LAUNCH | STOP
     Shows: LAUNCH: the green button at the bottom of the LAUNCH screen reads LAUNCH
     Shows: STOP: the button at the bottom of the LAUNCH screen is red and reads STOP
+  State: the log is open | closed
+    Shows: open: the log has slid up over the lower part of the LAUNCH screen
+    Shows: closed: the log is one line at the bottom of the window, LOG ▴ and the state of the program
 
-  # The program that the launcher started, as the LOG screen shows it: its name, its state,
-  # and its command line in the first line of the log.
+  # The program that the launcher started, as the log shows it: its name, its state, and its
+  # command line in the first line of the log.
   State: the program in the log is nothing | the simulator | the ground station | the Towers game | the radio wizard | the manual build
-    Shows: nothing: the LOG screen says "Nothing running"
-    Shows: the simulator: the name of the program on the LOG screen starts with "Simulator"
-    Shows: the ground station: the name of the program on the LOG screen starts with "Ground station"
-    Shows: the Towers game: the name of the program on the LOG screen starts with "Towers"
-    Shows: the radio wizard: the LOG screen says "Controller setup"
-    Shows: the manual build: the LOG screen says "Render the docs"
+    Shows: nothing: the log says "Nothing running"
+    Shows: the simulator: the name of the program in the log starts with "Simulator"
+    Shows: the ground station: the name of the program in the log starts with "Ground station"
+    Shows: the Towers game: the name of the program in the log starts with "Towers"
+    Shows: the radio wizard: the log says "Controller setup"
+    Shows: the manual build: the log says "Render the docs"
   State: the program is idle | running | stopped
     Shows: idle: no program runs
-    Shows: running: the LOG screen says running, in green, beside the name of the program
-    Shows: stopped: the LOG screen says ended, in red, beside the name of the program
+    Shows: running: the log says running, in green, beside the name of the program
+    Shows: stopped: the log says ended, in red, beside the name of the program
   State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger
     Shows: the T1-S VTOL: the command in the first line of the log has `--aircraft t1s-vtol`
     Shows: the T1-S Ranger: the command in the first line of the log has `--aircraft t1s-ranger`
@@ -83,11 +93,11 @@ Vocabulary:
     Shows: on: the command in the first line of the log has `--raytrace`
     Shows: off: the command in the first line of the log has no `--raytrace`
 
-  # What the CONTROLLERS screen says about controls.cfg.
+  # What the controller line, above LAUNCH, says about controls.cfg.
   State: the controls file is missing | mapped
     Set: missing: if you have a `controls.cfg`, delete it. It is in `~/Library/Application Support/SIM001` on macOS
-    Shows: missing: the CONTROLLERS screen says "No controls.cfg yet"
-    Shows: mapped: the CONTROLLERS screen says "controls.cfg maps" and the number of channels
+    Shows: missing: the controller line says "No controls.cfg"
+    Shows: mapped: the controller line says "controls.cfg maps" and the number of channels
 
   Event: the pilot launches
     Say: click LAUNCH
@@ -98,17 +108,23 @@ Vocabulary:
   Event: the radio wizard saves controls.cfg and closes
     Say: move each stick and switch when the wizard asks. The wizard saves `controls.cfg`. Then close the sim
   Event: the pilot renders the docs
-    Say: click RENDER DOCS
+    Say: click RENDER DOCS, at the bottom right
+  Event: the pilot closes the log
+    Say: click ▾ at the top of the log
+  Event: the pilot opens the log
+    Say: click LOG ▴ at the bottom of the window
 
   Phrase: the launcher has just opened
     Say: start the launcher. In the app bundle, open `SIM001.app`. From source, type `cargo run --release` in the top folder of the repository
     Given the launch target is GROUND STATION
     And the flight controller choice is WITH ARDUPILOT
     And the place choice is ALPINE VALLEY
+    And the place pictures are the places
     And the ray tracing choice is off
     And the program in the log is nothing
     And the program is idle
     And the launch button is LAUNCH
+    And the log is closed
     And the controls file is missing
 
 Background:

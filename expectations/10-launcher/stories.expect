@@ -6,13 +6,13 @@ Story: Your first flight from the launcher
   So that I do not need a terminal to fly
 
   You start the plain T1-S Ranger in the sim alone, with no flight controller. The sim opens
-  in its own window, and the launcher shows its output in the LOG screen. When you are done,
+  in its own window, and the log slides up with its output. When you are done,
   you stop it from the launcher. To fly it, start it again and see [[Your first throw]].
 
-  Scenario: Simulator only, without ArduPilot, then stop
-    When the launch target is SIMULATOR ONLY
+  Scenario: Fly without ArduPilot, then stop
+    When the launch target is FLY
     And the flight controller choice is WITHOUT ARDUPILOT
-    Then the launch target is SIMULATOR ONLY
+    Then the launch target is FLY
     When the pilot launches
     Then the program in the log is the simulator
     And the plane of the started sim is the T1-S Ranger
@@ -25,10 +25,10 @@ Story: Picking what to launch
   I want to choose what the launcher starts
   So that I fly the plane that I want, where I want
 
-  The LAUNCH screen has a pair of buttons for what to start, a pair for the flight controller,
-  a button for each place, and RAY TRACING. The buttons that are lit green are what LAUNCH
-  starts. The first line of the LOG screen shows the command that the launcher ran, so you can
-  see what it chose. First you fly the VTOL at Cypress, ray traced. Then you start the station
+  The LAUNCH screen has a card for what to start, a pair of buttons for the flight controller,
+  a picture of each place, and RAY TRACING beside LAUNCH. What is lit green is what LAUNCH
+  starts. The first line of the log shows the command that the launcher ran, so you can see
+  what it chose. First you fly the VTOL at Cypress, ray traced. Then you start the station
   with the sticks direct.
 
   This tutorial shows the choices. You do not need it to start the ground station: the
@@ -37,7 +37,7 @@ Story: Picking what to launch
   off.
 
   Scenario: The VTOL at Cypress, then the station without ArduPilot
-    When the launch target is SIMULATOR ONLY
+    When the launch target is FLY
     And the flight controller choice is WITH ARDUPILOT
     When the place choice is CYPRESS
     And the ray tracing choice is on
@@ -64,7 +64,7 @@ Story: Starting a game of Towers
   TOWERS starts the commander app of [[Towers]]. It starts the game server, with ten ArduPlane
   drones, and the 3D view that sends the picture from each drone. You command Blue. First you
   start a practice game, where nobody commands Red and there is no 3D view. Then you start a
-  game against the computer, with the cameras on. The first line of the LOG screen shows what
+  game against the computer, with the cameras on. The first line of the log shows what
   the launcher started.
 
   To play, you need only steps 1 and 2. Leave DRONE CAMERAS on to see the valley in 3D: the
@@ -97,7 +97,7 @@ Story: Setting up your radio
   Plug in your radio, in USB joystick mode. The launcher starts the sim with the radio wizard.
   The wizard asks you to move each stick and switch, and saves what it learns in
   `controls.cfg`. The first run of the app makes a `controls.cfg` for a TX15, and the wizard
-  replaces it. When you close the sim, the CONTROLLERS screen shows the new mapping. For
+  replaces it. When you close the sim, the controller line shows the new mapping. For
   the controls of each radio, see [[Controls]].
 
   Scenario: Set up the controller, then see the mapping

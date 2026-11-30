@@ -1,22 +1,24 @@
 Feature: Launching
   Pick what to start on the LAUNCH screen, then click LAUNCH. GROUND STATION starts the sim,
-  ArduPilot SITL and the console together. SIMULATOR ONLY starts the sim alone. WITH ARDUPILOT
+  ArduPilot SITL and the console together. FLY starts the sim alone. WITH ARDUPILOT
   flies the T1-S VTOL. WITHOUT ARDUPILOT flies the plain T1-S Ranger in the sim. In the
   station, WITHOUT ARDUPILOT gives the sticks to the sim's own modes, and ArduPilot only
   reports. TOWERS starts the commander app of [[Towers]] on a game of your own, in the valley
   of the game: you command Blue, and Red is the computer, or nobody for a practice game.
   DRONE CAMERAS turns the 3D view of the game, and the pictures from the drones, on or off.
-  The launcher opens on the station with ArduPilot, in the Alpine Valley. Under Place, SKI
-  VILLAGE is the same valley with its ski town and chairlift, and WINTER VILLAGE is the town on
-  a December afternoon: snow, the sun behind the peaks, and the houses lit up for the holidays.
-  The other places are real ones, from their map packs.
+  The launcher opens on the station with ArduPilot, in the Alpine Valley. Under Place, each
+  place has a picture. SKI VILLAGE is the same valley with its ski town and chairlift, and
+  WINTER VILLAGE is the town on a December afternoon: snow, the sun behind the peaks, and the
+  houses lit up for the holidays. The other places are real ones, from their map packs. A game
+  of Towers is played in a valley of its own, so TOWERS shows a picture of it, and there is no
+  place to pick.
 
   [[Running and stopping a program]] tells you what LAUNCH does next.
 
-  Expectation: SIMULATOR ONLY picks the sim alone
-    Given the launch target is not SIMULATOR ONLY
-    When the launch target is SIMULATOR ONLY
-    Then the launch target is SIMULATOR ONLY
+  Expectation: FLY picks the sim alone
+    Given the launch target is not FLY
+    When the launch target is FLY
+    Then the launch target is FLY
 
   Expectation: GROUND STATION picks the station
     Given the launch target is not GROUND STATION
@@ -61,7 +63,7 @@ Feature: Launching
     The sim starts its own ArduPilot: the native build, or the Docker image.
 
     Hands over to: the sim has just started with a flight controller
-    Given the launch target is SIMULATOR ONLY
+    Given the launch target is FLY
     And the flight controller choice is WITH ARDUPILOT
     When the pilot launches
     Then the program in the log is the simulator
@@ -69,7 +71,7 @@ Feature: Launching
 
   Expectation: The sim alone without ArduPilot flies the T1-S Ranger
     Hands over to: the sim has just started
-    Given the launch target is SIMULATOR ONLY
+    Given the launch target is FLY
     And the flight controller choice is WITHOUT ARDUPILOT
     When the pilot launches
     Then the program in the log is the simulator
@@ -81,7 +83,7 @@ Feature: Launching
     Then the place of the started program is Cypress
 
   Expectation: WINTER VILLAGE goes to the sim
-    Given the launch target is SIMULATOR ONLY
+    Given the launch target is FLY
     And the place choice is WINTER VILLAGE
     When the pilot launches
     Then the place of the started program is the winter village
@@ -91,6 +93,11 @@ Feature: Launching
     And the place choice is WINTER VILLAGE
     When the pilot launches
     Then the place of the started program is the winter village
+
+  Expectation: TOWERS shows the valley of the game, with no place to pick
+    Given the place pictures are the places
+    When the launch target is TOWERS
+    Then the place pictures are the valley of Towers
 
   Expectation: RAY TRACING goes to the program
     Given the ray tracing choice is on
