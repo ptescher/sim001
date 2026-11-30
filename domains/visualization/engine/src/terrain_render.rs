@@ -311,6 +311,12 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
         c = mix(c, gravel, smoothstep(0.0, 0.4, paved));
         c = mix(c, tar, smoothstep(0.5, 1.0, paved));
     }
+    // The town's footpaths: trodden gravel.
+    let walk = visualization_world::village::path(x, z) * (1.0 - paved);
+    if walk > 0.0 {
+        let gravel = scale([0.17, 0.15, 0.12], 0.85 + 0.3 * blade.abs());
+        c = mix(c, gravel, walk * 0.9);
+    }
 
     // Rock on steep slopes and high ground, with strata; snow above, not on cliffs.
     if f[F_ROCK] > 0.0 {
@@ -323,14 +329,15 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
         c = mix(c, [0.78, 0.80, 0.84], f[F_SNOW]);
     }
     if crate::environment::winter() {
-        c = winter(c, x, z, f, paved, blade);
+        c = winter(c, x, z, f, paved, walk, blade);
     }
     c
 }
 
 /// The ground under snow: everywhere but the cliffs, thinner and greyer under the crowns (where
-/// needles have dropped on it), drifted in the open, and plowed to grey on the village's streets.
-fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, blade: f32) -> [f32; 3] {
+/// needles have dropped on it), drifted in the open, plowed to grey on the village's streets and
+/// trodden down on its footpaths.
+fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, blade: f32) -> [f32; 3] {
     let cliff = smoothstep(0.45, 0.62, f[F_SLOPE]) * f[F_ROCK];
     let drift = 0.94 + 0.06 * fbm(x / 9.0 + 4.0, z / 9.0 - 1.0, 3) + 0.02 * blade;
     let snow = scale([0.80, 0.82, 0.86], drift);
@@ -341,7 +348,10 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, blade: f32) ->
     // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.
     let packed = smoothstep(0.62, 0.8, fbm(x / 3.0 + 7.0, z / 3.0 - 2.0, 2)) * 0.35;
     let road = mix(scale([0.10, 0.095, 0.09], 0.9 + 0.2 * blade.abs()), [0.55, 0.56, 0.58], packed);
-    mix(c, road, paved * 0.95)
+    let c = mix(c, road, paved * 0.95);
+    // Trodden snow: packed, greyer and a little brown with grit, in footprints.
+    let trodden = scale([0.40, 0.39, 0.38], 0.85 + 0.2 * fbm(x / 0.8, z / 0.8, 2) + 0.1 * blade);
+    mix(c, trodden, walk * 0.95)
 }
 
 /// Linear albedo of the ground at (x, z), given height and surface normal.
@@ -813,7 +823,10 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
         return none;
     }
     // None on the village's streets and square, or inside its houses.
-    if visualization_world::village::paved(x, z) > 0.3 || visualization_world::village::indoors(x, z) {
+    if visualization_world::village::paved(x, z) > 0.3
+        || visualization_world::village::path(x, z) > 0.3
+        || visualization_world::village::indoors(x, z)
+    {
         return none;
     }
     let h = terrain::ground_height(x, z);

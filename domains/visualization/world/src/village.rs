@@ -26,6 +26,8 @@ const PYLON_MIN: f32 = 9.0;
 const CABLE_ABOVE_STATION: f32 = 7.0;
 /// Half the width of a street (m), and of the piste.
 pub const STREET_HALF_WIDTH: f32 = 4.0;
+/// Half the width of a footpath (m).
+pub const PATH_HALF_WIDTH: f32 = 1.3;
 const PISTE_HALF_WIDTH: f32 = 30.0;
 
 /// What a structure of the town is.
@@ -111,6 +113,14 @@ impl CarPark {
     }
 }
 
+/// A footpath: trodden gravel in summer, trodden snow in winter. The walks (`lit`) have low lamps
+/// along them; the paths from the street to a chalet's door do not.
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub points: Vec<Vec2>,
+    pub lit: bool,
+}
+
 /// A parked car: where it stands on the ground, which way it points (yaw about +Y, its length
 /// along its own x), and which of a few colours it is.
 #[derive(Clone, Copy, Debug)]
@@ -133,6 +143,13 @@ pub struct Village {
     pub road_to_field: Vec<(Vec2, Vec2)>,
     pub car_park: CarPark,
     pub cars: Vec<Car>,
+    /// The ice rink beside the cross street, south of the square (in summer, a court): a rectangle
+    /// like the car park.
+    pub rink: CarPark,
+    /// The footpaths: the walks round the rink and up to the lift, and the paths to the chalets.
+    pub paths: Vec<Path>,
+    /// The fences round the chalets' gardens: each a line of posts, rails between them.
+    pub fences: Vec<Vec<Vec2>>,
     pub structures: Vec<Structure>,
     pub lift: Lift,
     /// The piste: a strip down the slope (x, z), `PISTE_HALF_WIDTH` either side.
@@ -200,6 +217,32 @@ fn lay_out() -> Village {
     streets.extend(road.iter().copied());
     streets.extend(lift_road);
 
+    // The ice rink, south of the square on the east side of the cross street, its long side along
+    // the main street; a walk round it, and one from it to the cross street.
+    let rink = CarPark { centre: CENTRE - across * 92.0 + along * 50.0, half: Vec2::new(27.0, 14.0), yaw: street_yaw };
+    let round = Vec2::new(rink.half.x + 3.0, rink.half.y + 3.0);
+    let loop_at = |x: f32, y: f32| rink.to_world(Vec2::new(x * round.x, y * round.y));
+    let mut paths = vec![Path {
+        points: vec![
+            loop_at(-1.0, -1.0),
+            loop_at(1.0, -1.0),
+            loop_at(1.0, 1.0),
+            loop_at(-1.0, 1.0),
+            loop_at(-1.0, -1.0),
+        ],
+        lit: true,
+    }];
+    let link = loop_at(-1.0, 0.0);
+    let to_street = link - along * (link - CENTRE).dot(along) + along * (STREET_HALF_WIDTH - 0.5);
+    paths.push(Path { points: vec![to_street, link], lit: true });
+    // The walk to the lift: from the cross street behind the church, east behind the houses of the
+    // main street, to the bottom station's door.
+    let lift_foot = CENTRE + along * 250.0 + across * 90.0;
+    let start = behind + along * (STREET_HALF_WIDTH - 0.5);
+    let end = lift_foot - along * 12.0;
+    let curve = bezier(start, start + along * 60.0 + across * 12.0, end - along * 70.0 - across * 6.0, end, 16);
+    paths.push(Path { points: curve.iter().map(|s| s.0).chain([end]).collect(), lit: true });
+
     // The square: the church on its north side (the nave across the square, the tower at its
     // west end), two hotels and the shops round the rest.
     let nave_at = CENTRE + across * 42.0;
@@ -233,9 +276,13 @@ fn lay_out() -> Village {
             (0..=n).map(move |k| a.lerp(b, k as f32 / n as f32))
         })
         .collect();
+    let walking: Vec<Vec2> = paths.iter().flat_map(|p| points_along(&p.points, 2.0)).collect();
     let clear_of = |structures: &[Structure], house: &Structure| {
         let at = house.center.xz();
         paving.iter().all(|&p| !inside(house, p, STREET_HALF_WIDTH + 1.0))
+            && walking.iter().all(|&p| !inside(house, p, PATH_HALF_WIDTH + 1.5))
+            && rink.corners().iter().chain([&rink.centre]).all(|&c| !inside(house, c, 3.0))
+            && !rink.contains(at, 0.5 * house.size.x.max(house.size.z) + 2.0)
             && car_park.corners().iter().chain([&car_park.centre]).all(|&c| !inside(house, c, 3.0))
             && !car_park.contains(at, 0.5 * house.size.x.max(house.size.z) + 2.0)
             && structures.iter().all(|s| {
@@ -323,7 +370,141 @@ fn lay_out() -> Village {
     // The piste: down beside the lift, a little to its right as one looks down.
     let right = Vec2::new(-dir.y, dir.x) * 45.0;
     let piste = (head + right, foot + right);
-    Village { avenues: [main, cross], streets, road_to_field: road, car_park, cars, structures, lift, piste }
+    let mut v = Village {
+        avenues: [main, cross],
+        streets,
+        road_to_field: road,
+        car_park,
+        cars,
+        rink,
+        paths,
+        fences: vec![],
+        structures,
+        lift,
+        piste,
+    };
+    v.paths.extend(door_paths(&v));
+    v.fences = fences_of(&v);
+    v
+}
+
+/// Points every `step` metres (or closer) along a polyline, its ends included.
+pub fn points_along(line: &[Vec2], step: f32) -> Vec<Vec2> {
+    let mut out = vec![];
+    for w in line.windows(2) {
+        let n = (w[0].distance(w[1]) / step).ceil().max(1.0) as usize;
+        out.extend((0..n).map(|k| w[0].lerp(w[1], k as f32 / n as f32)));
+    }
+    out.extend(line.last());
+    out
+}
+
+/// Whether `p` is clear for a path or a fence: off the ice and the car park and out of the houses
+/// (but `own`, the house it belongs to, `margin` off them).
+fn open_ground(v: &Village, p: Vec2, margin: f32, own: Option<usize>) -> bool {
+    !v.rink.contains(p, margin)
+        && !v.car_park.contains(p, margin)
+        && v.structures
+            .iter()
+            .enumerate()
+            .all(|(i, s)| Some(i) == own || s.kind == Kind::Pylon || !inside(s, p, margin))
+}
+
+/// A path from the nearest street to the door of each chalet, where nothing stands in the way.
+fn door_paths(v: &Village) -> Vec<Path> {
+    let mut out = vec![];
+    for (i, s) in v.structures.iter().enumerate().filter(|(_, s)| s.kind == Kind::Chalet) {
+        let c = s.center.xz();
+        // The nearest point of the nearest street.
+        // The nearest street, and the nearest point on it.
+        let Some((q, along_street)) = v
+            .streets
+            .iter()
+            .map(|&(a, b)| {
+                let ab = b - a;
+                (a + ab * ((c - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0), ab.normalize_or_zero())
+            })
+            .min_by(|a, b| a.0.distance(c).total_cmp(&b.0.distance(c)))
+        else {
+            continue;
+        };
+        // Straight to it if nothing is in the way, else slanting along the street, between the
+        // houses in front.
+        for slant in [0.0, 8.0, -8.0, 14.0, -14.0, 20.0, -20.0] {
+            let to = q + along_street * slant;
+            let dir = (to - c).normalize_or_zero();
+            let mut t = 0.0;
+            while inside(s, c + dir * t, 0.3) {
+                t += 0.25;
+            }
+            let (door, kerb) = (c + dir * t, to - dir * (STREET_HALF_WIDTH - 0.5));
+            if (kerb - c).dot(dir) <= t + 1.0 || door.distance(kerb) > 45.0 {
+                continue;
+            }
+            let clear = points_along(&[door, kerb], 0.5)
+                .iter()
+                .all(|&p| open_ground(v, p, 0.5, Some(i)) && !inside(s, p, 0.0) && p.distance(CENTRE) > SQUARE_RADIUS);
+            if clear {
+                out.push(Path { points: vec![door, kerb], lit: false });
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Fences round the gardens of most chalets, a few metres out from the walls: a post every
+/// couple of metres, and a gap wherever a post or the rail to it would stand in a street, a path,
+/// the square, a neighbour's house or the lift's line.
+fn fences_of(v: &Village) -> Vec<Vec<Vec2>> {
+    const POST_EVERY: f32 = 2.5;
+    let lift = (v.lift.bottom.xz(), v.lift.top.xz());
+    let clear = |p: Vec2, own: usize| {
+        street_of(v, p) > STREET_HALF_WIDTH + 1.0
+            && path_of(v, p) > PATH_HALF_WIDTH + 0.6
+            && p.distance(CENTRE) > SQUARE_RADIUS + 2.0
+            && seg_dist(p, lift.0, lift.1) > 8.0
+            && open_ground(v, p, 1.0, Some(own))
+    };
+    let mut out = vec![];
+    for (i, s) in v.structures.iter().enumerate().filter(|(_, s)| s.kind == Kind::Chalet) {
+        let n = 7000 + i as u32;
+        if rnd(n, 50) < 0.3 {
+            continue;
+        }
+        let m = 4.0 + 2.5 * rnd(n, 51);
+        let garden =
+            CarPark { centre: s.center.xz(), half: Vec2::new(s.size.x / 2.0 + m, s.size.z / 2.0 + m), yaw: s.yaw };
+        let c = garden.corners();
+        let ring = [c[0], c[1], c[2], c[3], c[0]];
+        let mut line: Vec<Vec2> = vec![];
+        for w in ring.windows(2) {
+            let k = (w[0].distance(w[1]) / POST_EVERY).ceil().max(1.0) as usize;
+            for j in 0..k {
+                let p = w[0].lerp(w[1], j as f32 / k as f32);
+                let joins = line.last().is_none_or(|&l| clear(l.lerp(p, 0.5), i));
+                if clear(p, i) && joins {
+                    line.push(p);
+                } else {
+                    if line.len() > 1 {
+                        out.push(std::mem::take(&mut line));
+                    }
+                    line.clear();
+                    if clear(p, i) {
+                        line.push(p);
+                    }
+                }
+            }
+        }
+        let last = ring[4];
+        if clear(last, i) && line.last().is_some_and(|&l| clear(l.lerp(last, 0.5), i)) {
+            line.push(last);
+        }
+        if line.len() > 1 {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// A cubic Bézier curve from `p0` to `p3`, as `n` straight segments.
@@ -370,6 +551,22 @@ pub fn street(x: f32, z: f32) -> f32 {
 
 fn street_of(v: &Village, p: Vec2) -> f32 {
     v.streets.iter().map(|&(a, b)| seg_dist(p, a, b)).fold(f32::MAX, f32::min)
+}
+
+/// How far `p` is from the middle of the nearest footpath (m).
+fn path_of(v: &Village, p: Vec2) -> f32 {
+    v.paths.iter().flat_map(|path| path.points.windows(2).map(|w| seg_dist(p, w[0], w[1]))).fold(f32::MAX, f32::min)
+}
+
+/// How much of (x, z) is footpath, 0 to 1 (with a soft edge).
+pub fn path(x: f32, z: f32) -> f32 {
+    let p = Vec2::new(x, z);
+    match village() {
+        Some(v) if p.distance(CENTRE) < RADIUS + 150.0 => {
+            1.0 - terrain::smoothstep(PATH_HALF_WIDTH - 0.3, PATH_HALF_WIDTH + 0.3, path_of(v, p))
+        }
+        _ => 0.0,
+    }
 }
 
 /// Whether `p` is inside structure `s`, or within `margin` of its walls.
@@ -434,6 +631,8 @@ fn garden_trees_of(v: &Village) -> Vec<terrain::Tree> {
                 && seg_dist(p, lift.0, lift.1) > 15.0
                 && seg_dist(p, v.piste.0, v.piste.1) > PISTE_HALF_WIDTH
                 && !v.car_park.contains(p, 3.0)
+                && !v.rink.contains(p, 4.0)
+                && path_of(v, p) > PATH_HALF_WIDTH + 1.5
                 && !v.structures.iter().any(|o| o.kind != Kind::Pylon && inside(o, p, 2.0))
                 && out.iter().all(|t: &terrain::Tree| t.pos.xz().distance(p) > 4.0);
             if clear {
@@ -470,11 +669,11 @@ pub fn paved(x: f32, z: f32) -> f32 {
     street.max(square).max(car_park)
 }
 
-/// Whether (x, z) is inside one of the town's houses (with half a metre to spare): nothing grows
-/// there.
+/// Whether (x, z) is inside one of the town's houses (with half a metre to spare) or on the ice
+/// rink: nothing grows there.
 pub fn indoors(x: f32, z: f32) -> bool {
     let Some(v) = village() else { return false };
-    v.structures.iter().any(|s| inside(s, Vec2::new(x, z), 0.5))
+    v.rink.contains(Vec2::new(x, z), 1.0) || v.structures.iter().any(|s| inside(s, Vec2::new(x, z), 0.5))
 }
 
 /// Whether (x, z) is on the piste.
@@ -485,7 +684,7 @@ pub fn piste(x: f32, z: f32) -> f32 {
 }
 
 /// How much the town keeps the forest away from (x, z), 0 to 1: its streets, its houses and their
-/// gardens, the lift's line and the piste. A few trees still stand in the outer gardens.
+/// gardens, the rink, the lift's line and the piste. A few trees still stand in the outer gardens.
 pub fn clearing(x: f32, z: f32) -> f32 {
     let Some(v) = village() else { return 0.0 };
     let p = Vec2::new(x, z);
@@ -510,7 +709,7 @@ pub fn clearing(x: f32, z: f32) -> f32 {
             )
         })
         .fold(0.0f32, f32::max);
-    let car_park = if v.car_park.contains(p, 6.0) { 1.0 } else { 0.0 };
+    let car_park = if v.car_park.contains(p, 6.0) || v.rink.contains(p, 8.0) { 1.0 } else { 0.0 };
     (town * 0.85).max(streets).max(lift).max(piste(x, z)).max(houses).max(car_park).clamp(0.0, 1.0)
 }
 
@@ -584,6 +783,80 @@ mod tests {
                 let p = a.lerp(b, k as f32 / n.max(1) as f32);
                 for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
                     assert!(!inside(s, p, 0.0), "a street runs through a house at {p}");
+                }
+            }
+        }
+    }
+
+    use super::points_along as along;
+
+    /// Beside the square there is an ice rink, a regulation-ish 50 m by 26 m, clear of the houses
+    /// and of the streets, and close to the square.
+    #[test]
+    fn an_ice_rink_stands_beside_the_square() {
+        let v = layout();
+        let r = &v.rink;
+        assert!((48.0..62.0).contains(&(r.half.x * 2.0)) && (24.0..32.0).contains(&(r.half.y * 2.0)));
+        let from_square = r.centre.distance(CENTRE);
+        assert!(from_square < 120.0, "the rink is {from_square:.0} m from the square");
+        for x in -10..=10 {
+            for y in -10..=10 {
+                let p = r.to_world(Vec2::new(x as f32 / 10.0 * (r.half.x + 2.0), y as f32 / 10.0 * (r.half.y + 2.0)));
+                assert!(street_of(&v, p) > STREET_HALF_WIDTH + 1.0, "a street across the rink at {p}");
+                assert!(p.distance(CENTRE) > SQUARE_RADIUS, "the rink on the square at {p}");
+                for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                    assert!(!inside(s, p, 0.0), "a house on the rink at {p}");
+                }
+            }
+        }
+        for t in garden_trees_of(&v) {
+            assert!(!r.contains(t.pos.xz(), 3.0 + PATH_HALF_WIDTH + 1.0), "a tree by the boards at {}", t.pos);
+        }
+        assert!(clearing(r.centre.x, r.centre.y) > 0.99 && clearing(r.corners()[0].x + 0.1, r.corners()[0].y) > 0.99);
+    }
+
+    /// Footpaths: lit walks from the streets round the rink and up to the lift, and a path from the
+    /// street to the door of most chalets. None runs through a house, nor across the ice.
+    #[test]
+    fn footpaths_join_the_square_the_rink_and_the_lift() {
+        let v = layout();
+        let lit: Vec<&Path> = v.paths.iter().filter(|p| p.lit).collect();
+        let near = |q: Vec2, d: f32| lit.iter().any(|p| along(&p.points, 2.0).iter().any(|x| x.distance(q) < d));
+        let joins = lit
+            .iter()
+            .filter(|p| [p.points[0], *p.points.last().unwrap()].iter().any(|&e| street_of(&v, e) < STREET_HALF_WIDTH))
+            .count();
+        assert!(joins >= 2, "{joins} walks join the streets");
+        assert!(near(v.rink.centre, v.rink.half.length() + 6.0), "a walk goes round the rink");
+        assert!(near(v.lift.bottom.xz(), 20.0), "a walk reaches the lift");
+        let chalets = v.structures.iter().filter(|s| s.kind == Kind::Chalet).count();
+        let doors = v.paths.iter().filter(|p| !p.lit).count();
+        assert!(doors * 2 > chalets, "{doors} garden paths for {chalets} chalets");
+        for p in &v.paths {
+            for q in along(&p.points, 1.0) {
+                assert!(!v.rink.contains(q, 0.5), "a path across the ice at {q}");
+                for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                    assert!(!inside(s, q, 0.0), "a path through a house at {q}");
+                }
+            }
+        }
+        assert!(path_of(&v, along(&lit[0].points, 1.0)[3]) < 0.01);
+    }
+
+    /// Wooden fences round many of the chalets' gardens, broken for the streets, the paths and the
+    /// neighbours' houses.
+    #[test]
+    fn fences_go_round_the_gardens() {
+        let v = layout();
+        let length: f32 = v.fences.iter().map(|f| f.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>()).sum();
+        assert!(length > 800.0, "{length:.0} m of fences");
+        for f in &v.fences {
+            for q in along(f, 0.5) {
+                assert!(street_of(&v, q) > STREET_HALF_WIDTH + 0.5, "a fence across a street at {q}");
+                assert!(path_of(&v, q) > PATH_HALF_WIDTH, "a fence across a path at {q}");
+                assert!(!v.rink.contains(q, 0.0) && !v.car_park.contains(q, 0.0));
+                for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                    assert!(!inside(s, q, 0.3), "a fence through a house at {q}");
                 }
             }
         }
