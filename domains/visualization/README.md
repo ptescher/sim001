@@ -62,7 +62,7 @@ cargo run --release -p sim001_tasks -- bench          # each scene's five views:
 cargo run --release -p sim001_tasks -- bench --gpu    # and the GPU's time, pass by pass (Instruments)
 ```
 
-`tasks bench` holds each scene (`valley`, `village`, `winter`) at the same five views, 8 s each at
+`tasks bench` holds each scene (`valley`, `winter`) at the same five views, 8 s each at
 full scale, and tabulates the mean frame time of each (`--scene`, `--view`, `--scale` and `--settle`
 narrow it). With `--gpu` the viewer runs under Instruments' Metal Application instrument and each
 view's GPU time is split by pass (the main pass, the prepass, the clouds, the shadows, ...); a scene

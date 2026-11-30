@@ -56,8 +56,8 @@ pub struct Choices {
     pub no_build: bool,
     /// `None` is the Alpine Valley.
     pub map: Option<String>,
-    /// Without a map: the Alpine Valley as it is (`valley`), with its ski village (`village`), or
-    /// the village in winter (`winter`): the sim's `--scene`.
+    /// Without a map: the Alpine Valley in summer (`valley`) or in winter (`winter`): the sim's
+    /// `--scene`.
     pub scene: &'static str,
     /// Station only: the TX15 on its serial line carries the sticks, telemetry and MAVLink.
     pub use_serial: bool,
@@ -211,18 +211,14 @@ pub struct PlaceTile {
     pub id: String,
 }
 
-/// The pictures under Place: the Alpine Valley's three scenes and each real place (`maps`), or,
+/// The pictures under Place: the Alpine Valley in summer and in winter and each real place (`maps`), or,
 /// for TOWERS, the game's own valley.
 pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
     let tile = |name: &str, id: &str| PlaceTile { name: name.into(), id: id.into() };
     if target == Target::Towers {
         return vec![tile("THE VALLEY OF TOWERS", "place-towers")];
     }
-    let mut t = vec![
-        tile("ALPINE VALLEY", "map-none"),
-        tile("SKI VILLAGE", "scene-village"),
-        tile("WINTER VILLAGE", "scene-winter"),
-    ];
+    let mut t = vec![tile("ALPINE VALLEY", "map-none"), tile("ALPINE WINTER", "scene-winter")];
     t.extend(maps.iter().map(|m| PlaceTile { name: m.to_uppercase(), id: format!("map-{m}") }));
     t
 }
@@ -234,7 +230,6 @@ fn picture(id: &str) -> Option<Arc<Image>> {
         let jpeg = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b.to_vec()));
         HashMap::from([
             ("map-none", jpeg(include_bytes!("../assets/places/valley.jpg"))),
-            ("scene-village", jpeg(include_bytes!("../assets/places/village.jpg"))),
             ("scene-winter", jpeg(include_bytes!("../assets/places/winter.jpg"))),
             ("map-cypress", jpeg(include_bytes!("../assets/places/cypress.jpg"))),
             ("map-berkeley", jpeg(include_bytes!("../assets/places/berkeley.jpg"))),
@@ -682,7 +677,6 @@ impl Launcher {
             let on = match t.id.as_str() {
                 "place-towers" => true,
                 "map-none" => self.choices.map.is_none() && self.choices.scene == "valley",
-                "scene-village" => self.choices.map.is_none() && self.choices.scene == "village",
                 "scene-winter" => self.choices.map.is_none() && self.choices.scene == "winter",
                 id => self.choices.map.as_deref() == id.strip_prefix("map-"),
             };
@@ -692,7 +686,6 @@ impl Launcher {
                 match id.as_str() {
                     "place-towers" => {}
                     "map-none" => (c.map, c.scene) = (None, "valley"),
-                    "scene-village" => (c.map, c.scene) = (None, "village"),
                     "scene-winter" => (c.map, c.scene) = (None, "winter"),
                     m => c.map = m.strip_prefix("map-").map(str::to_string),
                 }
@@ -1063,22 +1056,22 @@ mod tests {
     fn towers_shows_its_valley_and_the_others_every_place() {
         let maps = vec!["berkeley".to_string(), "cypress".to_string()];
         let names = |t| place_tiles(t, &maps).into_iter().map(|p| p.name).collect::<Vec<_>>();
-        let every = ["ALPINE VALLEY", "SKI VILLAGE", "WINTER VILLAGE", "BERKELEY", "CYPRESS"];
+        let every = ["ALPINE VALLEY", "ALPINE WINTER", "BERKELEY", "CYPRESS"];
         assert_eq!(names(Target::Station), every);
         assert_eq!(names(Target::Sim), every);
         assert_eq!(names(Target::Towers), ["THE VALLEY OF TOWERS"]);
         let ids: Vec<String> = place_tiles(Target::Sim, &maps).into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["map-none", "scene-village", "scene-winter", "map-berkeley", "map-cypress"]);
+        assert_eq!(ids, ["map-none", "scene-winter", "map-berkeley", "map-cypress"]);
     }
 
     #[test]
-    fn the_winter_village_goes_to_the_sim_and_the_station_as_a_scene() {
+    fn winter_goes_to_the_sim_and_the_station_as_a_scene() {
         let c = Choices { scene: "winter", ..Choices::default() };
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--scene", "winter"]);
         assert_eq!(c.station_args(false), ["--station", "--scene", "winter"]);
         let valley = Choices::default();
         assert!(!valley.sim_args().contains(&"--scene".to_string()), "the plain valley needs no scene");
-        // A real place has no ski village: its map wins.
+        // A real place has no winter: its map wins.
         let c = Choices { scene: "winter", map: Some("cypress".into()), ..Choices::default() };
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--map", "cypress"]);
     }
