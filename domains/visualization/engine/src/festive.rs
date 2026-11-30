@@ -196,6 +196,11 @@ pub fn lamp_posts() -> Vec<(Vec3, usize)> {
     posts
 }
 
+/// The warm glow of a lantern.
+pub fn lantern(materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
+    glow(materials, COLOURS[WARM], LANTERN_GLOW)
+}
+
 /// The lamp posts and their garlands, and the square's tree.
 pub fn spawn_festive(
     commands: &mut Commands,
