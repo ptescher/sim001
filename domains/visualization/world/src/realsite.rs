@@ -142,6 +142,7 @@ impl RealSite {
                     // Long axis along local Z, rotated by `yaw` (heading clockwise from north).
                     size: Vec3::new(b.width, b.height, b.length),
                     yaw: -b.heading.to_radians(),
+                    roof: crate::terrain::Roof::Auto,
                 }
             })
             .collect();

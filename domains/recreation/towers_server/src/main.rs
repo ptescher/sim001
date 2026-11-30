@@ -1,6 +1,18 @@
-//! The game server of Towers (see plans/towers.md): `cargo run --release -p
-//! recreation_towers_server -- [--speedup N] [--blue computer|person|nobody] [--red computer|person|nobody]
-//! [--on-leave computer|wait] [--blue-advisor ADVISOR] [--red-advisor ADVISOR]`.
+//! The game server of Towers (see plans/towers.md): `cargo run --release -p recreation_towers_server -- ...`
+//!
+//!   --blue computer|person|nobody   who commands Blue (computer)
+//!   --red computer|person|nobody    who commands Red (computer)
+//!   --blue-advisor ADVISOR          the advisor beside Blue's computer commander (lookahead)
+//!   --red-advisor ADVISOR           the same for Red
+//!   --on-leave computer|wait        who takes a seat a person leaves (computer)
+//!   --speedup N                     the game's time this many times the wall clock's (1)
+//!   --warmup S                      ArduPilot's own seconds before GO (70)
+//!   --timeout S                     the most wall-clock seconds the server runs (3600)
+//!   --record DIR                    the flight recorder: tracks, crashes, ArduPilot logs, the game record
+//!   --seat-port PORT                the seats' TCP port (5955)
+//!   --first-instance N              the first SITL instance (30)
+//!   --stop-with-stdin               stop when stdin closes (for a program that runs the server)
+//!   -h, --help                      this
 //!
 //! Each drone has an ArduPlane SITL of its own, flying the plane of its class (`recreation_towers::Class`: standard T1-S VTOLs, a heavy T2 Cruza and a light Seeker 3) (MAVLink system ids 1 to 10), with
 //! the AGENT mode and `ardupilot/towers.parm`. The SITL instances are 30 to 39
@@ -37,6 +49,13 @@
 //! team may play. A seat gets only its team's map. GO waits for the people, and for ArduPilot,
 //! which needs about a minute of its own time before it arms (`--warmup`). Needs the AGENT build:
 //! `SIM001_BIN`, else `.ardupilot-agent/build/sitl/bin`.
+//!
+//! The server has no window. `--record DIR` is its flight recorder: every drone ten times a second
+//! for the whole game (`DIR/tracks.tsv`), each crash (`DIR/crashes.tsv`), and at the end each
+//! drone's ArduPilot log (`DIR/drone<i>.BIN`), whose `AGNT` record has the executor's every step:
+//! what it asked for, the envelope's rules that changed it and the separation escape.
+//! `tools/flightlog/crash.py DIR` shows the last seconds before each crash from both, and
+//! `tools/flightlog/games.sh N OUT` plays N recorded games in a row.
 
 mod air;
 mod seats;
@@ -83,23 +102,42 @@ struct Args {
     stop_with_stdin: bool,
     /// The advisor beside each team's computer commander.
     advisors: [AdvisorChoice; 2],
+    /// The flight recorder's directory (`--record DIR`): see `world::Recording`.
+    record: Option<PathBuf>,
 }
 
 fn args() -> Args {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let person = |name: &str| arg(name).is_some_and(|v| v == "person");
-    let nobody = |name: &str| arg(name).is_some_and(|v| v == "nobody");
+    let seat = |name: &str| match arg(name).as_deref() {
+        None | Some("computer") => (false, false),
+        Some("person") => (true, false),
+        Some("nobody") => (false, true),
+        Some(other) => {
+            eprintln!("towers_server: {name} {other}: computer, person or nobody");
+            std::process::exit(2);
+        }
+    };
+    let on_leave_computer = match arg("--on-leave").as_deref() {
+        None | Some("computer") => true,
+        Some("wait") => false,
+        Some(other) => {
+            eprintln!("towers_server: --on-leave {other}: computer or wait");
+            std::process::exit(2);
+        }
+    };
+    let (blue, red) = (seat("--blue"), seat("--red"));
     Args {
-        speedup: arg("--speedup").and_then(|s| s.parse().ok()).unwrap_or(1.0),
-        timeout: arg("--timeout").and_then(|s| s.parse().ok()).unwrap_or(3600),
-        warmup: arg("--warmup").and_then(|s| s.parse().ok()).unwrap_or(70.0),
-        seat_port: arg("--seat-port").and_then(|s| s.parse().ok()).unwrap_or(recreation_towers::seat::PORT),
-        first_instance: arg("--first-instance").and_then(|s| s.parse().ok()).unwrap_or(30),
-        people: [person("--blue"), person("--red")],
-        nobody: [nobody("--blue"), nobody("--red")],
-        on_leave_computer: arg("--on-leave").is_none_or(|v| v != "wait"),
+        speedup: cli::value(&args, "--speedup").unwrap_or(1.0),
+        timeout: cli::value(&args, "--timeout").unwrap_or(3600),
+        warmup: cli::value(&args, "--warmup").unwrap_or(70.0),
+        seat_port: cli::value(&args, "--seat-port").unwrap_or(recreation_towers::seat::PORT),
+        first_instance: cli::value(&args, "--first-instance").unwrap_or(30),
+        people: [blue.0, red.0],
+        nobody: [blue.1, red.1],
+        on_leave_computer,
         stop_with_stdin: args.iter().any(|a| a == "--stop-with-stdin"),
+        record: cli::value(&args, "--record"),
         advisors: ["--blue-advisor", "--red-advisor"].map(|flag| {
             arg(flag).map_or(AdvisorChoice::Lookahead, |v| {
                 v.parse().unwrap_or_else(|e| {
@@ -207,6 +245,43 @@ fn main() {
     let rules = Rules::default().without_batteries();
     let world = Arc::new(Mutex::new(World::new(rules, a.warmup)));
     let n = 2 * rules.drones;
+    let instances = std::env::temp_dir().join("sim001-towers");
+    if let Some(dir) = &a.record {
+        match world::Recording::create(dir) {
+            Ok(r) => world.lock().unwrap().recording = Some(r),
+            Err(e) => {
+                eprintln!("--record {}: {e}", dir.display());
+                std::process::exit(2);
+            }
+        }
+        // The game's record, as the arena writes it: the replay page, the video and the report
+        // read it (tools in cognition_towers: towers replay, towers video, towers report).
+        {
+            let mut w = world.lock().unwrap();
+            let side = |k: usize| {
+                let who = if a.people[k] {
+                    "a person"
+                } else if a.nobody[k] {
+                    "nobody"
+                } else {
+                    "the computer commander"
+                };
+                format!("{who} (SITL)")
+            };
+            let header = recreation_towers::record::Header::of(&w.game, 0, [side(0), side(1)]);
+            match recreation_towers::record::Recorder::to_file(&dir.join("game.jsonl"), &w.game, header) {
+                Ok(r) => w.record = Some(r),
+                Err(e) => {
+                    eprintln!("--record {}: {e}", dir.display());
+                    std::process::exit(2);
+                }
+            }
+        }
+        // Each drone's ArduPilot log of this game is the only one in its instance's logs.
+        for k in 1..=n {
+            clear_logs(&instances.join(format!("instance{k}")));
+        }
+    }
 
     // A sim or another game may hold the ports of the instances: take the next free block.
     let socks = loop {
@@ -293,14 +368,7 @@ fn main() {
             eprintln!("can't take a seat port from {} up", a.seat_port);
             std::process::exit(2);
         });
-    let fleet = match start_fleet(
-        &root,
-        &std::env::temp_dir().join("sim001-towers"),
-        &rules,
-        a.first_instance,
-        n as u16,
-        a.speedup,
-    ) {
+    let fleet = match start_fleet(&root, &instances, &rules, a.first_instance, n as u16, a.speedup) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
@@ -451,9 +519,15 @@ fn main() {
             println!("RESULT air_carried={}", air.iter().map(|c| c.counts.carried()).sum::<u64>());
             println!("RESULT air_dropped={}", air.iter().map(|c| c.counts.dropped()).sum::<u64>());
             println!("RESULT sensed={}", air.iter().map(|c| c.counts.sensed()).sum::<u64>());
+            if let Some(r) = &mut w.recording {
+                r.flush();
+            }
             drop(w);
             std::thread::sleep(Duration::from_millis(500));
             drop(fleet);
+            if let Some(dir) = &a.record {
+                keep_logs(&instances, n, dir);
+            }
             return;
         }
         if stop.load(Ordering::SeqCst) {
@@ -470,6 +544,40 @@ fn main() {
             drop(w);
             drop(fleet);
             std::process::exit(1);
+        }
+    }
+}
+
+/// Deletes the ArduPilot logs in an instance's directory (`logs/*.BIN`, `LASTLOG.TXT`).
+fn clear_logs(instance: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(instance.join("logs")) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".BIN") || name == "LASTLOG.TXT" {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Copies each drone's ArduPilot log of the game into the recorder's directory, as
+/// `drone<i>.BIN` (drone `i` is instance `i + 1`).
+fn keep_logs(instances: &std::path::Path, n: usize, dir: &std::path::Path) {
+    for k in 1..=n {
+        let logs = instances.join(format!("instance{k}")).join("logs");
+        let newest = std::fs::read_dir(&logs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".BIN"))
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+        match newest {
+            Some(e) => {
+                if let Err(err) = std::fs::copy(e.path(), dir.join(format!("drone{}.BIN", k - 1))) {
+                    eprintln!("record: {}: {err}", e.path().display());
+                }
+            }
+            None => eprintln!("record: no ArduPilot log in {}", logs.display()),
         }
     }
 }

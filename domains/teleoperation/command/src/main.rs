@@ -28,10 +28,10 @@ use recreation_towers_ground::advisors::AdvisorChoice;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-actions!(sim001_command, [Quit]);
+actions!(towers_app, [Quit]);
 
 const HELP: &str = "\
-sim001_command [options]
+towers_app [options]
   --serve            start a game server (towers_server, with six ArduPlane SITL drones) and take your seat
   --team blue|red    the team you command or watch (default blue)
   --watch            watch the team's map, with no orders
@@ -52,13 +52,9 @@ sim001_command [options]
 
 fn main() {
     suite_budget::begin();
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(HELP);
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if flag("-h") || flag("--help") {
-        println!("{HELP}");
-        return;
-    }
     let team = if arg("--team").is_some_and(|t| t.eq_ignore_ascii_case("red")) { Team::Red } else { Team::Blue };
     let join = if flag("--watch") { Join::Watch(team) } else { Join::Command(team) };
     let expect = flag("--expect");

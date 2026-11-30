@@ -10,7 +10,7 @@
 //! loop, in contact or not. What it returns is the order the drone flies. A unit can read
 //! nothing else: [`OnBoard`] has no way to another drone, or to the team's map.
 
-use crate::{EdgeObs, Game, Instruction, Order, Phase, Queued, Team, TeamView, edge};
+use crate::{EdgeObs, Game, Instruction, Order, Phase, Posture, Queued, Team, TeamView, edge};
 use std::cell::OnceCell;
 
 /// What a command gives a drone: the order, and the queue for when it is out of contact.
@@ -19,16 +19,18 @@ pub struct Directive {
     pub drone: usize,
     pub order: Order,
     pub queue: Vec<Queued>,
+    /// Loud or quiet from now on (v4); `None` leaves it as it is.
+    pub posture: Option<Posture>,
 }
 
 impl Directive {
     /// An order with no queue: out of contact, the drone flies home when its link is lost.
     pub fn new(drone: usize, order: Order) -> Directive {
-        Directive { drone, order, queue: vec![] }
+        Directive { drone, order, queue: vec![], posture: None }
     }
 
     pub fn with_queue(drone: usize, order: Order, queue: Vec<Queued>) -> Directive {
-        Directive { drone, order, queue }
+        Directive { drone, order, queue, posture: None }
     }
 }
 
@@ -43,6 +45,11 @@ pub trait Command {
     fn advised_by(&mut self, _advisor: Box<dyn crate::Advise>, _delay: f32) -> bool {
         false
     }
+
+    /// The team's board (`plans/advisors.md`), for a recording of the game; none by default.
+    fn board(&self) -> Option<&crate::Board> {
+        None
+    }
 }
 
 impl<C: Command + ?Sized> Command for &mut C {
@@ -53,6 +60,10 @@ impl<C: Command + ?Sized> Command for &mut C {
     fn advised_by(&mut self, advisor: Box<dyn crate::Advise>, delay: f32) -> bool {
         (**self).advised_by(advisor, delay)
     }
+
+    fn board(&self) -> Option<&crate::Board> {
+        (**self).board()
+    }
 }
 
 impl<C: Command + ?Sized> Command for Box<C> {
@@ -62,6 +73,10 @@ impl<C: Command + ?Sized> Command for Box<C> {
 
     fn advised_by(&mut self, advisor: Box<dyn crate::Advise>, delay: f32) -> bool {
         (**self).advised_by(advisor, delay)
+    }
+
+    fn board(&self) -> Option<&crate::Board> {
+        (**self).board()
     }
 }
 
@@ -74,6 +89,10 @@ impl Command for crate::Commander {
     fn advised_by(&mut self, advisor: Box<dyn crate::Advise>, delay: f32) -> bool {
         self.add_advisor(advisor, delay);
         true
+    }
+
+    fn board(&self) -> Option<&crate::Board> {
+        Some(crate::Commander::board(self))
     }
 }
 

@@ -13,8 +13,10 @@
 
 pub mod contest;
 pub mod entry;
+pub mod exploit;
 pub mod judge;
 pub mod league;
+pub mod nash;
 pub mod strategy;
 
 pub use entry::Entry;

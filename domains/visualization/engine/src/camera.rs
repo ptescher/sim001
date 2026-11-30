@@ -194,6 +194,13 @@ pub fn scene_look() -> impl Bundle {
         // white as on a sensor, and a touch of saturation and midtone contrast, as a camera adds.
         Tonemapping::AgX,
         picture_profile(),
+        // The winter sun's shadows reach kilometres: filtered with one hardware sample, every
+        // pixel of the valley's floor reads them (they are a mountain's, soft enough).
+        if crate::field::long_shadows() {
+            bevy::light::ShadowFilteringMethod::Hardware2x2
+        } else {
+            bevy::light::ShadowFilteringMethod::default()
+        },
         // Aerial perspective: far ridges fade into a pale blue haze. Solari does not apply it:
         // ray-traced cameras get `haze::Haze` instead (see `add_raytracing`).
         DistanceFog {

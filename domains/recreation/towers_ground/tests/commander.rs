@@ -143,11 +143,12 @@ fn a_commander_with_an_advisor_that_never_answers_still_orders_every_game_second
 fn a_proposal_that_arrives_from_a_station_advisor_is_taken_by_the_commander() {
     let east = Game::new(Rules::default()).tower("east");
     // The advisor sends the first drone to the east tower, good for ever. The commander's own
-    // order for the first drone is the west tower.
+    // order for the first drone is the west tower. It gains enough to be taken.
+    let gain = recreation_towers::ADVICE_MARGIN + 4.0;
     let advisor = script(
         "advisor-proposes",
         &format!(
-            "read s; echo '\"ok\"'\nwhile read l; do echo '[{{\"drone\":0,\"order\":{{\"Take\":{east}}},\"queue\":[],\"gain\":9.0,\"made\":0.0,\"until\":1000.0,\"why\":\"test\"}}]'; done"
+            "read s; echo '\"ok\"'\nwhile read l; do echo '[{{\"drone\":0,\"order\":{{\"Take\":{east}}},\"queue\":[],\"gain\":{gain},\"made\":0.0,\"until\":1000.0,\"why\":\"test\"}}]'; done"
         ),
     );
     let mut fake = Fake::start(AdvisorChoice::Command(advisor));

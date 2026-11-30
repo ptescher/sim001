@@ -24,17 +24,25 @@ pub const TILE_BAYS: f32 = 2.0;
 pub struct House {
     pub walls: Mesh,
     pub roof: Mesh,
+    /// The roof's edges, under the fascia: along the eaves and up the verges to the ridge (or round
+    /// a flat roof). Where a string of lights hangs.
+    pub edges: Vec<(Vec3, Vec3)>,
 }
 
-/// A building that fills a box of `size` centred on the origin.
+/// A building that fills a box of `size` centred on the origin, its gable at [`PITCH`].
 pub fn house(size: Vec3) -> House {
+    house_with(size, PITCH)
+}
+
+/// The same with its gable at `pitch` degrees (a chalet's is steep, about 40 to 46).
+pub fn house_with(size: Vec3, pitch: f32) -> House {
     let (top, foot) = (size.y / 2.0, -size.y / 2.0);
     // Work along the ridge (a) and across it (c); `at` puts a point back in the box's frame.
     let along_x = size.x >= size.z;
     let (la, lc) = if along_x { (size.x / 2.0, size.z / 2.0) } else { (size.z / 2.0, size.x / 2.0) };
     let at = |a: f32, y: f32, c: f32| if along_x { Vec3::new(a, y, c) } else { Vec3::new(c, y, a) };
     let flat = 2.0 * lc > FLAT_ABOVE;
-    let slope = PITCH.to_radians().tan();
+    let slope = pitch.to_radians().tan();
     let rise = if flat { 0.3 } else { (lc * slope).min(size.y - MIN_EAVES.min(size.y)).max(0.0) };
     let eaves = top - rise;
 
@@ -72,6 +80,20 @@ pub fn house(size: Vec3) -> House {
         let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
         let i: Vec<u32> = pts.iter().zip(uvs).map(|(p, u)| r.vert(*p, u)).collect();
         r.quad(i[0], i[1], i[2], i[3], out);
+    };
+    let edges = if flat {
+        let y = top - thick;
+        let c = [at(-ra, y, -rc), at(ra, y, -rc), at(ra, y, rc), at(-ra, y, rc)];
+        (0..4).map(|i| (c[i], c[(i + 1) % 4])).collect()
+    } else {
+        let mut e = vec![];
+        for s in [-1.0f32, 1.0] {
+            e.push((at(-ra, low - thick, s * rc), at(ra, low - thick, s * rc)));
+            for end in [-1.0f32, 1.0] {
+                e.push((at(end * ra, low - thick, s * rc), at(end * ra, ridge - thick, 0.0)));
+            }
+        }
+        e
     };
     if flat {
         let (y1, y0) = (top, top - thick);
@@ -112,7 +134,7 @@ pub fn house(size: Vec3) -> House {
             }
         }
     }
-    House { walls: w.build(), roof: r.build() }
+    House { walls: w.build(), roof: r.build(), edges }
 }
 
 /// The wall's albedo at `along` metres along the wall and `up` metres above its foot: plaster,
@@ -120,8 +142,7 @@ pub fn house(size: Vec3) -> House {
 pub fn wall_albedo(along: f32, up: f32) -> [f32; 3] {
     let plaster = 0.82 * (0.93 + 0.07 * crate::terrain::fbm(along * 1.7, up * 1.7, 3));
     let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let (half_w, sill, head) = (0.65, 0.9, 2.2);
-    let frame = 0.08;
+    let Window { half_w, sill, head, frame } = PLASTER_WINDOW;
     let v = if bx.abs() < half_w && (sill..head).contains(&sy) {
         if bx.abs() > half_w - frame || sy < sill + frame || sy > head - frame { 0.85 } else { 0.05 }
     } else if up < 0.4 {
@@ -133,10 +154,78 @@ pub fn wall_albedo(along: f32, up: f32) -> [f32; 3] {
     if v < 0.1 { [v * 0.9, v, v * 1.15] } else { [v, v * 0.98, v * 0.93] }
 }
 
+/// A window in every bay of every storey: half its width, its sill and head above the storey's
+/// floor, and its frame (m).
+#[derive(Clone, Copy)]
+pub struct Window {
+    pub half_w: f32,
+    pub sill: f32,
+    pub head: f32,
+    pub frame: f32,
+}
+
+pub const PLASTER_WINDOW: Window = Window { half_w: 0.65, sill: 0.9, head: 2.2, frame: 0.08 };
+pub const TIMBER_WINDOW: Window = Window { half_w: 0.55, sill: 0.9, head: 2.1, frame: 0.07 };
+
+/// How brightly the room behind the glass is lit, 0 to 1, at `along` and `up` on a wall with
+/// windows `w` (0 off the glass). Of the texture's four windows one is dark and the others are lit
+/// more or less: rooms with the lamps on, and one without.
+pub fn window_light(along: f32, up: f32, w: Window) -> f32 {
+    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
+    let inner = w.half_w - w.frame;
+    if bx.abs() >= inner || sy <= w.sill + w.frame || sy >= w.head - w.frame {
+        return 0.0;
+    }
+    let (bay, storey) = ((along / BAY).floor() as i32, (up / STOREY).floor() as i32);
+    let room = [1.0, 0.55, 0.8, 0.0][(bay + 2 * storey).rem_euclid(4) as usize];
+    // A lamp hangs in the middle of the room: the glass is brighter there.
+    let falloff = 1.0 - 0.35 * (bx / inner).powi(2) - 0.25 * ((sy - w.sill) / (w.head - w.sill) - 0.6).powi(2);
+    room * falloff
+}
+
+/// The windows' light, laid like [`wall_texture`] (for a material's emissive texture, tinted by
+/// its emissive colour).
+pub fn window_light_texture(w: Window) -> Image {
+    let (tw, th) = (TILE_BAYS * BAY, 2.0 * STOREY);
+    crate::mesh_util::texture(256, |u, v| [window_light(u * tw, (1.0 - v) * th, w); 3])
+}
+
 /// The wall texture: `TILE_BAYS` bays by two storeys, repeated along every wall.
 pub fn wall_texture() -> Image {
     let (tw, th) = (TILE_BAYS * BAY, 2.0 * STOREY);
     crate::mesh_util::texture(256, |u, v| wall_albedo(u * tw, (1.0 - v) * th))
+}
+
+/// A chalet's wall at `along` metres along it and `up` above its foot: a whitewashed ground floor,
+/// larch boards above with dark seams and grain, and windows with light frames between green
+/// shutters. (A material's base colour tints it, darker or lighter wood.)
+pub fn timber_albedo(along: f32, up: f32) -> [f32; 3] {
+    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
+    let Window { half_w, sill, head, frame } = TIMBER_WINDOW;
+    let window = bx.abs() < half_w && (sill..head).contains(&sy);
+    let shutter = !window && bx.abs() < half_w + 0.45 && (sill..head).contains(&sy);
+    if window {
+        let edge = bx.abs() > half_w - frame || sy < sill + frame || sy > head - frame;
+        return if edge { [0.80, 0.78, 0.72] } else { [0.04, 0.045, 0.06] };
+    }
+    if shutter {
+        return [0.07, 0.17, 0.09];
+    }
+    if up < STOREY * 0.95 {
+        let w = 0.78 * (0.94 + 0.06 * crate::terrain::fbm(along * 2.1, up * 2.1, 3));
+        return [w, w * 0.98, w * 0.94];
+    }
+    let board = (up / 0.24).fract();
+    let seam = if board < 0.07 { 0.55 } else { 1.0 };
+    let grain = 0.86 + 0.2 * crate::terrain::fbm(along * 0.9, up * 9.0, 3);
+    let v = seam * grain;
+    [0.30 * v, 0.17 * v, 0.08 * v]
+}
+
+/// The timber wall texture, laid like [`wall_texture`].
+pub fn timber_texture() -> Image {
+    let (tw, th) = (TILE_BAYS * BAY, 2.0 * STOREY);
+    crate::mesh_util::texture(256, |u, v| timber_albedo(u * tw, (1.0 - v) * th))
 }
 
 #[cfg(test)]

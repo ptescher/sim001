@@ -5,6 +5,7 @@
 //! normals follow the ground so the grass shades like the turf it stands on.
 
 use crate::camera::{MainCamera, ParkedFrom};
+use crate::cards::{CardMaterial, card};
 use crate::foliage::Canvas;
 use crate::meadow::{self, Flower, Parts};
 use crate::terrain;
@@ -17,7 +18,11 @@ use bevy::prelude::*;
 use std::f32::consts::TAU;
 
 const TILE: f32 = 6.0;
-pub const RADIUS: f32 = 38.0;
+/// The painted grass reaches this far (m); `SIM001_GRASS_RADIUS` changes it, for timing.
+pub fn radius() -> f32 {
+    static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *R.get_or_init(|| std::env::var("SIM001_GRASS_RADIUS").ok().and_then(|v| v.parse().ok()).unwrap_or(38.0))
+}
 const MAX_AGL: f32 = 70.0;
 const SPAWNS_PER_FRAME: usize = 8;
 /// Panels in the atlas: grass, then one for each flower.
@@ -27,7 +32,8 @@ const NEAR_BUILDS_PER_FRAME: usize = 2;
 
 #[derive(Resource)]
 pub struct GrassAssets {
-    material: Handle<StandardMaterial>,
+    /// The painted cards: lit once (`cards`).
+    material: Handle<CardMaterial>,
     /// For the solid blades and flowers: their colours are in their vertices.
     solid_material: Handle<StandardMaterial>,
     tiles: HashMap<(i32, i32), Tile>,
@@ -314,8 +320,9 @@ pub fn setup_grass(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cards: ResMut<Assets<CardMaterial>>,
 ) {
-    let material = materials.add(StandardMaterial {
+    let material = cards.add(card(StandardMaterial {
         base_color_texture: Some(images.add(atlas())),
         alpha_mode: AlphaMode::Mask(0.5),
         double_sided: false,
@@ -324,7 +331,7 @@ pub fn setup_grass(
         perceptual_roughness: 1.0,
         reflectance: 0.05,
         ..default()
-    });
+    }));
     let solid_material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         double_sided: true,
@@ -354,9 +361,9 @@ pub fn stream_grass(
     let grass = &mut *grass;
     let eye = Vec2::new(p.x, p.z);
     let (solid_range, card_range) = meadow::near_ranges();
-    let everywhere = VisibilityRange::abrupt(0.0, RADIUS);
+    let everywhere = VisibilityRange::abrupt(0.0, radius());
     // Drop tiles that are out of range (or everything when flying high).
-    let keep_r = RADIUS + TILE * 1.5;
+    let keep_r = radius() + TILE * 1.5;
     grass.tiles.retain(|&(ix, iz), tile| {
         let c = Vec2::new((ix as f32 + 0.5) * TILE, (iz as f32 + 0.5) * TILE);
         let keep = agl < MAX_AGL + 10.0 && c.distance(eye) < keep_r;
@@ -379,13 +386,13 @@ pub fn stream_grass(
     }
     // Spawn the nearest missing tiles first, a few per frame.
     let (cx, cz) = ((p.x / TILE).floor() as i32, (p.z / TILE).floor() as i32);
-    let n = (RADIUS / TILE).ceil() as i32;
+    let n = (radius() / TILE).ceil() as i32;
     let mut wanted = Vec::new();
     for iz in cz - n..=cz + n {
         for ix in cx - n..=cx + n {
             let c = Vec2::new((ix as f32 + 0.5) * TILE, (iz as f32 + 0.5) * TILE);
             let d = c.distance(eye);
-            if d < RADIUS && !grass.tiles.contains_key(&(ix, iz)) {
+            if d < radius() && !grass.tiles.contains_key(&(ix, iz)) {
                 wanted.push((d, ix, iz));
             }
         }

@@ -180,6 +180,8 @@ fn order(o: Option<Order>, view: &TeamView) -> String {
         Some(Order::Circle(p, r)) => format!("circle {:.0},{:.0} at {r:.0} m", p.x, p.y),
         Some(Order::Hold) => "hold".into(),
         Some(Order::Home) => "home".into(),
+        Some(Order::Land) => "land for a battery swap".into(),
+        Some(Order::Intercept(k)) => format!("intercept enemy drone {k}"),
     }
 }
 
@@ -248,14 +250,16 @@ pub fn picture(view: &TeamView, hand: &Hand) -> String {
 
 /// The question: the picture, what is asked, and the shape of the answer.
 pub fn prompt(view: &TeamView, hand: &Hand, valid_for: f32) -> String {
+    let margin = recreation_towers::ADVICE_MARGIN;
     format!(
         "You help the commander of a team in Towers, a game of two teams of drones. A team scores \
          points each second for each tower it holds (the spire more). Drones take a tower by \
          circling it low; a tower flips when more of your drones than theirs circle it. Do not use \
          tools.\n\n{}\nPropose at most {MOST} orders that would win the team more points over the next \
          {valid_for:.0} s than its commander's present orders. Only propose for a drone that can be \
-         given an order, and only to take a tower.\n\nAnswer with only a JSON list, nothing else, for \
-         example [{{\"drone\": 2, \"tower\": \"centre\", \"gain\": 6, \"why\": \"the centre is \
+         given an order, and only to take a tower. The commander takes a proposal only if it gains \
+         more than {margin:.0} points.\n\nAnswer with only a JSON list, nothing else, for \
+         example [{{\"drone\": 2, \"tower\": \"centre\", \"gain\": 45, \"why\": \"the centre is \
          undefended\"}}]. drone is the number above, tower is a tower's name above, gain is the \
          points you expect to win, why is one short sentence. Answer [] if the orders are good.",
         picture(view, hand)

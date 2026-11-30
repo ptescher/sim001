@@ -56,6 +56,8 @@ fn main() -> Result<(), String> {
                         Some(Order::Circle(_, r)) => format!("circle a point {r:.0} m out"),
                         Some(Order::Hold) => "hold".into(),
                         Some(Order::Home) => "home".into(),
+                        Some(Order::Land) => "land".into(),
+                        Some(Order::Intercept(k)) => format!("intercept {k}"),
                     };
                     json!({
                         "x": d.at.y, "y": d.at.x, "alt": d.alt,
@@ -90,7 +92,7 @@ fn main() -> Result<(), String> {
         "circle": g.rules.circle_radius,
         "win": g.rules.win_score,
         "duration": g.rules.duration,
-        "lake": { "x": g.map.lake.at.y, "y": g.map.lake.at.x, "r": g.map.lake.radius },
+        "lakes": g.map.lakes.iter().map(|l| json!({ "x": l.at.y, "y": l.at.x, "r": l.radius })).collect::<Vec<_>>(),
         "lanes": g.map.lanes.iter().map(|l| l.points.iter().map(|p| json!([p.y, p.x])).collect::<Vec<_>>()).collect::<Vec<_>>(),
         "bases": g.map.bases.iter().map(|p| json!([p.y, p.x])).collect::<Vec<_>>(),
         "towers": g.towers.iter().map(|t| json!({

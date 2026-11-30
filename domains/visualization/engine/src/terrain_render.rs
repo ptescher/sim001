@@ -124,7 +124,7 @@ fn coarse_fields(x: f32, z: f32, h: f32, n: Vec3) -> [f32; NF] {
     f[F_MOSS] = if f[F_FOREST] > 0.0 { smoothstep(0.55, 0.75, fbm(x / 6.0 + 9.0, z / 6.0, 3)) } else { 0.0 };
     f[F_DRIFT] = smoothstep(0.50, 0.75, fbm(x / 18.0 + 3.0, z / 18.0 - 8.0, 3));
     f[F_KIND] = fbm(x / 40.0 - 2.0, z / 40.0 + 5.0, 2);
-    f[F_LAKE] = if Vec2::new(x, z).distance(terrain::lake_center()) < terrain::lake_radius() * 2.0 {
+    f[F_LAKE] = if terrain::lakes().iter().any(|&(c, r)| Vec2::new(x, z).distance(c) < r * 2.0) {
         terrain::lake_factor(x, z)
     } else {
         9.0
@@ -303,6 +303,15 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     let lum = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     c = mix([lum, lum, lum], [c[0] * 1.25, c[1], c[2] * 0.9], 0.88);
 
+    // The village's asphalt streets and paved square, with gravel at their edges.
+    let paved = visualization_world::village::paved(x, z);
+    if paved > 0.0 {
+        let tar = scale([0.055, 0.053, 0.050], 0.9 + 0.2 * blade.abs());
+        let gravel = scale([0.15, 0.13, 0.10], 0.85 + 0.3 * blade.abs());
+        c = mix(c, gravel, smoothstep(0.0, 0.4, paved));
+        c = mix(c, tar, smoothstep(0.5, 1.0, paved));
+    }
+
     // Rock on steep slopes and high ground, with strata; snow above, not on cliffs.
     if f[F_ROCK] > 0.0 {
         let g = gully(x, z, Vec2::new(f[F_DOWN_X], f[F_DOWN_Z]));
@@ -313,7 +322,23 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     if f[F_SNOW] > 0.0 {
         c = mix(c, [0.78, 0.80, 0.84], f[F_SNOW]);
     }
+    if crate::environment::winter() {
+        c = winter(c, x, z, f, paved, blade);
+    }
     c
+}
+
+/// The ground under snow: everywhere but the cliffs, thinner and greyer under the crowns (where
+/// needles have dropped on it), drifted in the open, and plowed to grey on the village's streets.
+fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, blade: f32) -> [f32; 3] {
+    let cliff = smoothstep(0.45, 0.62, f[F_SLOPE]) * f[F_ROCK];
+    let drift = 0.94 + 0.06 * fbm(x / 9.0 + 4.0, z / 9.0 - 1.0, 3) + 0.02 * blade;
+    let snow = scale([0.80, 0.82, 0.86], drift);
+    let under = f[F_CANOPY];
+    let snow = mix(snow, [0.50, 0.50, 0.50], under * 0.35);
+    let cover = (1.0 - cliff) * (1.0 - 0.35 * under);
+    let c = mix(c, snow, cover);
+    mix(c, scale([0.34, 0.33, 0.32], 0.9 + 0.2 * blade.abs()), paved * 0.85)
 }
 
 /// Linear albedo of the ground at (x, z), given height and surface normal.
@@ -602,6 +627,57 @@ fn chunk_mesh(x0: f32, z0: f32, size: f32, cells: usize, neighbours: [usize; 4])
         .expect("terrain tangents")
 }
 
+/// The coarse terrain the winter sun casts its long shadows from (`field::SUN_ONLY`): the whole
+/// ground on a grid of this many metres, sunk this far below it so that it never shadows the ground
+/// it stands for (the real ground then casts no shadow of its own).
+const SUN_TERRAIN_CELL: f32 = 10.0;
+const SUN_TERRAIN_SINK: f32 = 1.5;
+
+/// The coarse terrain for the sun's shadow maps (background thread): a few hundred thousand
+/// triangles for the whole valley, where the drawn terrain has millions.
+pub fn sun_terrain() -> Mesh {
+    let half = terrain::half_size();
+    let cells = (2.0 * half / SUN_TERRAIN_CELL).ceil() as usize;
+    let n = cells + 1;
+    let step = 2.0 * half / cells as f32;
+    let mut heights = vec![0f32; n * n];
+    let rows_per = n.div_ceil(worker_threads());
+    std::thread::scope(|s| {
+        for (t, rows) in heights.chunks_mut(rows_per * n).enumerate() {
+            s.spawn(move || {
+                for (k, h) in rows.iter_mut().enumerate() {
+                    let (i, j) = (k % n, t * rows_per + k / n);
+                    let (x, z) = (-half + i as f32 * step, -half + j as f32 * step);
+                    *h = terrain::ground_height(x, z) - SUN_TERRAIN_SINK;
+                }
+            });
+        }
+    });
+    let at = |i: usize, j: usize| heights[j.min(n - 1) * n + i.min(n - 1)];
+    let mut pos = Vec::with_capacity(n * n);
+    let mut nrm = Vec::with_capacity(n * n);
+    for j in 0..n {
+        for i in 0..n {
+            pos.push([-half + i as f32 * step, at(i, j), -half + j as f32 * step]);
+            let hx = at(i + 1, j) - at(i.saturating_sub(1), j);
+            let hz = at(i, j + 1) - at(i, j.saturating_sub(1));
+            nrm.push(Vec3::new(-hx, 2.0 * step, -hz).normalize().to_array());
+        }
+    }
+    let mut idx: Vec<u32> = Vec::with_capacity(cells * cells * 6);
+    for j in 0..cells {
+        for i in 0..cells {
+            let a = (j * n + i) as u32;
+            let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
+            idx.extend([a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
+        .with_inserted_indices(Indices::U32(idx))
+}
+
 /// CPU work for the whole terrain (background thread): chunk meshes and baked textures.
 /// `progress(done, total)` is called after each chunk.
 pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
@@ -690,7 +766,11 @@ pub fn spawn_terrain_chunks(
             reflectance: 0.25,
             ..default()
         });
-        commands.spawn(rt(meshes.add(mesh), mat, Transform::IDENTITY));
+        let ground = commands.spawn(rt(meshes.add(mesh), mat, Transform::IDENTITY)).id();
+        // The winter sun's shadows are cast by the coarse terrain (`sun_terrain`).
+        if crate::field::long_shadows() {
+            commands.entity(ground).insert(bevy::light::NotShadowCaster);
+        }
     }
 }
 
@@ -726,7 +806,11 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
             None => none,
         };
     }
-    if terrain::is_runway(x, z) {
+    if terrain::is_runway(x, z) || crate::environment::winter() {
+        return none;
+    }
+    // None on the village's streets and square, or inside its houses.
+    if visualization_world::village::paved(x, z) > 0.3 || visualization_world::village::indoors(x, z) {
         return none;
     }
     let h = terrain::ground_height(x, z);

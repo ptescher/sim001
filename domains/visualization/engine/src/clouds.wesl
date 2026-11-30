@@ -21,6 +21,9 @@ struct Clouds {
     shadow_floor: f32,
     frame: u32,
     view_size: vec2<f32>,
+    drift_prev: vec2<f32>,
+    clip_from_world_prev: mat4x4<f32>,
+    history: u32,
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -32,6 +35,12 @@ struct Clouds {
 // The march's half-size result: cloud light with its opacity in alpha, and how far away it is.
 @group(0) @binding(6) var low_light: texture_2d<f32>;
 @group(0) @binding(7) var low_distance: texture_2d<f32>;
+// The resolve's inputs: this frame's march (a quarter of the half-size pixels), and the
+// half-size clouds of the frame before.
+@group(0) @binding(8) var fresh_light: texture_2d<f32>;
+@group(0) @binding(9) var fresh_distance: texture_2d<f32>;
+@group(0) @binding(10) var prev_light: texture_2d<f32>;
+@group(0) @binding(11) var prev_distance: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 // Primary steps through the layer, and steps towards the sun from each.
@@ -165,22 +174,56 @@ fn scene_distance(px: vec2<i32>, ndc_xy: vec2<f32>) -> f32 {
     return length(w.xyz / w.w - clouds.camera);
 }
 
-// Marches the cloud layer at half size. The depth limit is the furthest of the four pixels the
-// result will cover, so the composite can cut it back per pixel.
+// What the view's size is divided by for the clouds (each way): 2, or more for a view wider than
+// twice 960 pixels, so that they are never marched more than 960 across (`clouds.rs`'s `divisor`).
+fn divisor() -> i32 {
+    return max((i32(clouds.view_size.x) + 959) / 960, 2);
+}
+
+// The cloud picture's size (pixels): the view's, divided (the "half size", though it may be less).
+fn half_size() -> vec2<i32> {
+    let d = divisor();
+    return (vec2<i32>(clouds.view_size) + vec2<i32>(d - 1)) / d;
+}
+
+// Which pixel of each 2 by 2 block of the half size this frame marches: all four in turn, the
+// diagonals first.
+fn interleave(frame: u32) -> vec2<i32> {
+    switch frame % 4u {
+        case 0u: { return vec2<i32>(0, 0); }
+        case 1u: { return vec2<i32>(1, 1); }
+        case 2u: { return vec2<i32>(1, 0); }
+        default: { return vec2<i32>(0, 1); }
+    }
+}
+
+// The view's direction through the centre of half-size pixel `h`.
+fn half_dir(h: vec2<i32>) -> vec3<f32> {
+    let uv = (vec2<f32>(h) + 0.5) / vec2<f32>(half_size());
+    let near = clouds.world_from_clip * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+    return normalize(near.xyz / near.w - clouds.camera);
+}
+
+// Marches the cloud layer for one half-size pixel in four (`interleave`). The depth limit is the
+// furthest of the full-size pixels the half-size one covers, so the composite can cut it
+// back per pixel.
 @fragment
 fn march(in: FullscreenVertexOutput) -> MarchOut {
-    let base = vec2<i32>(in.position.xy) * 2;
+    let h = vec2<i32>(in.position.xy) * 2 + interleave(clouds.frame);
+    if any(h >= half_size()) {
+        return MarchOut(vec4<f32>(0.0), 0.0);
+    }
+    let d = divisor();
+    let base = h * d;
     let size = vec2<i32>(clouds.view_size);
-    let ndc_xy = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     var limit = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let q = min(base + vec2<i32>(k & 1, k >> 1), size - vec2<i32>(1));
+    for (var k = 0; k < d * d; k++) {
+        let q = min(base + vec2<i32>(k % d, k / d), size - vec2<i32>(1));
         let uv = (vec2<f32>(q) + 0.5) / vec2<f32>(size);
         limit = max(limit, scene_distance(q, vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0)));
     }
-    let near = clouds.world_from_clip * vec4<f32>(ndc_xy, 1.0, 1.0);
-    let dir = normalize(near.xyz / near.w - clouds.camera);
-    let px = in.position.xy;
+    let dir = half_dir(h);
+    let px = vec2<f32>(h);
     let span = slab(clouds.camera, dir);
     let t0 = span.x;
     let t1 = min(span.y, limit);
@@ -263,6 +306,55 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     let seen = exp(-air_depth(clouds.camera, dir * t_mean));
     let cloud = light * seen + clouds.haze_color * (1.0 - seen) * opacity;
     return MarchOut(vec4<f32>(cloud, opacity), t_mean);
+}
+
+// The half-size clouds: the pixel this frame marched, or the frame before's cloud where it is now
+// (by its distance, the camera's move and the wind's), kept within what the marched pixels round
+// it saw so that nothing lingers where a cloud has gone.
+@fragment
+fn resolve(in: FullscreenVertexOutput) -> MarchOut {
+    let h = vec2<i32>(in.position.xy);
+    let o = interleave(clouds.frame);
+    let fresh_size = vec2<i32>(textureDimensions(fresh_light));
+    let q = h / 2;
+    if all((h & vec2<i32>(1)) == o) {
+        return MarchOut(textureLoad(fresh_light, q, 0), textureLoad(fresh_distance, q, 0).x);
+    }
+    // The marched pixels, spread back over the half size.
+    let fuv = ((vec2<f32>(h - o)) * 0.5 + 0.5) / vec2<f32>(fresh_size);
+    let est = textureSampleLevel(fresh_light, screen_sampler, fuv, 0.0);
+    let est_t = textureSampleLevel(fresh_distance, screen_sampler, fuv, 0.0).x;
+    if clouds.history == 0u {
+        return MarchOut(est, est_t);
+    }
+    // Where this pixel's cloud was a frame ago.
+    let dir = half_dir(h);
+    var t = est_t;
+    if t <= 0.0 {
+        // No cloud nearby now: look where the layer is.
+        let span = slab(clouds.camera, dir);
+        t = select(10000.0, span.x, span.x < span.y);
+    }
+    let moved = clouds.drift - clouds.drift_prev;
+    let p = clouds.camera + dir * t - vec3<f32>(moved.x, 0.0, moved.y);
+    let c = clouds.clip_from_world_prev * vec4<f32>(p, 1.0);
+    let ndc = c.xy / c.w;
+    let prev_uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if c.w <= 0.0 || any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0)) {
+        return MarchOut(est, est_t);
+    }
+    let then = textureSampleLevel(prev_light, screen_sampler, prev_uv, 0.0);
+    let then_t = textureSampleLevel(prev_distance, screen_sampler, prev_uv, 0.0).x;
+    var lo = vec4<f32>(1e9);
+    var hi = vec4<f32>(-1e9);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let s = textureLoad(fresh_light, clamp(q + vec2<i32>(x, y), vec2<i32>(0), fresh_size - vec2<i32>(1)), 0);
+            lo = min(lo, s);
+            hi = max(hi, s);
+        }
+    }
+    return MarchOut(clamp(then, lo, hi), select(est_t, then_t, then_t > 0.0));
 }
 
 // Lays the half-size cloud over the picture, and darkens the ground under it.

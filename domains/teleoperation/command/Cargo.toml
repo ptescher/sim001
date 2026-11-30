@@ -5,6 +5,7 @@ edition = "2024"
 description = "The commander app of Towers: a person's seat on the game server, with the team's map, its fog, the towers, the drones and their orders. GPUI"
 
 [dependencies]
+sim001_cli.workspace = true
 gpui = "0.2.2"
 # The game: the seat protocol, the team's map, the rules.
 recreation_towers = { path = "../../recreation/towers" }
@@ -26,5 +27,5 @@ suite_budget = { path = "../../../tools/suite_budget" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [[bin]]
-name = "sim001_command"
+name = "towers_app"
 path = "src/main.rs"

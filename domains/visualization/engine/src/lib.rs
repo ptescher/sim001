@@ -15,9 +15,12 @@
 pub mod building;
 pub mod camera;
 pub mod capture;
+pub mod cards;
 pub mod cliff;
 pub mod clouds;
+pub mod impostor;
 
+pub mod festive;
 pub mod field;
 pub mod foam;
 pub mod foliage;
@@ -31,15 +34,18 @@ pub mod model;
 pub mod optics;
 pub mod pod;
 pub mod rocks;
+pub mod scatter;
 pub mod scenery;
 pub mod sensor;
+pub mod skylight;
 pub mod terrain_render;
 pub mod theme;
 pub mod treegen;
 pub mod upscale;
 pub mod vegetation;
+pub mod village;
 
-pub use visualization_world::{realsite, terrain};
+pub use visualization_world::{environment, realsite, terrain};
 
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
@@ -177,6 +183,10 @@ impl Plugin for EnginePlugin {
             );
         camera::camera_plugin(app);
         loading::loading_plugin(app);
+        skylight::skylight_plugin(app);
+        scatter::scatter_plugin(app);
+        cards::cards_plugin(app);
+        impostor::impostor_plugin(app);
     }
 }
 

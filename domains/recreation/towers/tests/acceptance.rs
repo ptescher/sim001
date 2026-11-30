@@ -10,8 +10,8 @@ use glam::Vec2;
 use recreation_towers::flight::{self, Plan};
 use recreation_towers::map::LaneName;
 use recreation_towers::{
-    Advice, AdviceKind, Advisor, Belief, Commander, Game, Instruction, Link, LinkFilter, Order, Outcome, Phase,
-    Proposal, Queued, Rules, Standing, Team, When,
+    Advice, AdviceKind, Advisor, Airframe, Belief, Class, Commander, Game, Instruction, Link, LinkFilter, Loadout,
+    Order, Outcome, Payload, Phase, Posture, Proposal, Queued, Rules, Standing, Team, When,
 };
 use std::path::Path;
 
@@ -44,6 +44,8 @@ struct World {
     belief_at: f32,
     /// The proposal that a step put in the commander's hand, in the spec's words.
     proposed: String,
+    /// The loadout that Blue chose, in the spec's words.
+    loadout: (String, Loadout),
 }
 
 impl World {
@@ -61,6 +63,7 @@ impl World {
             belief: Belief::new(rules, Team::Blue),
             belief_at: 0.0,
             proposed: "none".into(),
+            loadout: ("today's squad".into(), Loadout::squad(&rules)),
         }
     }
 
@@ -76,6 +79,8 @@ impl World {
             Some(Order::Take(t)) => format!("take the {} tower", self.game.towers[t].name),
             Some(Order::Hold) => "hold".into(),
             Some(Order::Home) => "go home".into(),
+            Some(Order::Land) => "land".into(),
+            Some(Order::Intercept(_)) => "intercept".into(),
             Some(Order::Goto(_)) => "go to a point".into(),
             Some(Order::Circle(..)) => "circle a point".into(),
         }
@@ -197,8 +202,12 @@ impl World {
     /// above the trees (`Some(false)`), or on the ground (`None`); and sends home the others that
     /// were there so.
     fn in_circle(&mut self, team: Team, tower: &str, n: usize, low: Option<bool>) {
+        self.in_circle_by(World::order(team), team, tower, n, low)
+    }
+
+    /// The same, with the drones going in this order.
+    fn in_circle_by(&mut self, order: [usize; 3], team: Team, tower: &str, n: usize, low: Option<bool>) {
         let centre = self.tower(tower).at;
-        let order = World::order(team);
         let ks: Vec<usize> = match low {
             Some(true) => order.to_vec(),
             Some(false) => order.iter().skip(1).chain(order.iter().take(1)).copied().collect(),
@@ -280,11 +289,29 @@ impl World {
 
     /// Where the middle of the west lane is nearest the lake.
     fn shore(&self) -> Vec2 {
-        let (lane, lake) = (self.lane(LaneName::West), self.game.map.lake.at);
+        let (lane, lake) = (self.lane(LaneName::West), self.game.map.lakes[0].at);
         (0..lane.length() as usize)
             .map(|m| lane.at(m as f32))
             .min_by(|a, b| a.distance(lake).total_cmp(&b.distance(lake)))
             .unwrap()
+    }
+
+    /// Arranged, the weather has been so all along: Blue forgets the scout it saw a moment ago,
+    /// and looks again.
+    fn weather_all_along(&mut self) {
+        let i = self.scout();
+        self.game.maps[Team::Blue.index()].drones[i] = None;
+        self.game.look();
+    }
+
+    /// The nearest point of the forest to `p` (not a lane, a clearing or the lake).
+    fn forest_near(&self, p: Vec2) -> Vec2 {
+        let m = &self.game.map;
+        (0..40)
+            .flat_map(|r| (0..16).map(move |a| (r as f32 * 5.0, a as f32 * std::f32::consts::TAU / 16.0)))
+            .map(|(r, a)| p + r * Vec2::new(a.cos(), a.sin()))
+            .find(|&q| !m.open(q))
+            .expect("forest within 200 m")
     }
 
     /// A point 100 m from the Red home tower, towards the middle of the field.
@@ -306,7 +333,13 @@ impl World {
             "in the west circle" => ("in the west circle", m.towers[1] + Vec2::new(40.0, 0.0), Some(LOW)),
             other => match away_from(m, other) {
                 Some((name, at)) => (name, at, Some(ALT)),
-                None => ("at its base", m.bases[0], None),
+                None => {
+                    // On the ground where it starts the game.
+                    self.home(i);
+                    self.game.look();
+                    self.blue_place = Some(("at its base", self.game.drones[i].at));
+                    return;
+                }
             },
         };
         self.put(i, at, alt);
@@ -317,6 +350,11 @@ impl World {
     fn place_second(&mut self, v: &Value) {
         let i = self.game.drone(Team::Blue, 1);
         let words = v.as_str().unwrap_or_default();
+        if words == "high over the west tower" {
+            let at = self.game.map.towers[1] + Vec2::new(0.0, 40.0);
+            self.put(i, at, Some(ALT));
+            return;
+        }
         match away_from(&self.game.map, words) {
             Some((_, at)) => self.put(i, at, Some(ALT)),
             None => self.home(i),
@@ -339,7 +377,25 @@ impl World {
                 self.lane(LaneName::Mid).at(330.0),
                 Some(LOW),
             ),
-            "low over the lake" => (new("low over the lake"), self.game.map.lake.at, Some(LOW)),
+            "low over the lake" => (new("low over the lake"), self.game.map.lakes[0].at, Some(LOW)),
+            "5 m from the first Blue drone" => {
+                let b = self.game.drones[blue];
+                (new("5 m from the first Blue drone"), b.at + Vec2::new(5.0, 0.0), Some(b.alt))
+            }
+            // The two drones over the nearest forest: the scout low under the trees, the Blue drone
+            // just above them.
+            "low under the trees, 7 m below the first Blue drone" => {
+                let at = self.forest_near(self.game.drones[blue].at);
+                self.put(blue, at, Some(LOW + 7.0));
+                (new("low under the trees, 7 m below the first Blue drone"), at, Some(LOW))
+            }
+            // 268 m from the Blue home tower and from the centre tower: past what either sees, within
+            // what both find.
+            "high between the Blue home tower and the centre tower" => (
+                new("high between the Blue home tower and the centre tower"),
+                (self.game.map.towers[0] + self.game.map.towers[2]) / 2.0 + Vec2::new(0.0, 160.0),
+                Some(ALT),
+            ),
             "50 m from the first Blue drone" => {
                 (new("50 m from the first Blue drone"), self.shadow() + Vec2::new(0.0, 50.0), Some(ALT))
             }
@@ -545,6 +601,10 @@ fn bindings() -> Bindings<World> {
         .observe("the points in the route of the first Blue drone", |_| 0.0)
         .arrange("the points in the route of the first Blue drone", |_, _| {})
         .observe("the Red scout on the Blue map", |w| w.scout_seen())
+        .observe("the Red scout on the Red map", |w| {
+            let k = w.scout() % w.game.rules.drones;
+            if w.game.view(Team::Red).drones[k].spotted { "spotted" } else { "not spotted" }
+        })
         .observe("the age of the Red scout on the Blue map", |w| {
             w.game.maps[Team::Blue.index()].drones[w.scout()].map_or(0.0, |s| tenth(w.game.time - s.time))
         })
@@ -566,6 +626,9 @@ fn bindings() -> Bindings<World> {
         .on("the game runs for 15 seconds", |w| w.run(15.0))
         .on("the game runs for 20 seconds", |w| w.run(20.0))
         .on("the game runs for 45 seconds", |w| w.run(45.0))
+        .on("the game runs for 30 seconds", |w| w.run(30.0))
+        .on("the game runs for 40 seconds", |w| w.run(40.0))
+        .on("the game runs for 90 seconds", |w| w.run(90.0))
         .on("the game runs for 25 seconds", |w| w.run(25.0))
         .on("the game runs for 1 minute", |w| w.run(60.0))
         .on("the Red scout flies into the fog for 10 seconds", |w| {
@@ -618,10 +681,12 @@ fn bindings() -> Bindings<World> {
         .arrange("the proposal in the hand of the Blue commander", |w, v| {
             w.proposed = v.as_str().unwrap_or("none").to_string();
             match v.as_str() {
-                Some("the Red home tower for 8 points") => w.propose(8.0, 60.0, 0.0),
-                Some("the Red home tower for 4 points") => w.propose(4.0, 60.0, 0.0),
-                Some("the Red home tower for 8 points, good for 5 seconds") => w.propose(8.0, 5.0, 0.0),
-                Some("the Red home tower for 8 points, from the map of 3 seconds before") => w.propose(8.0, 60.0, 3.0),
+                Some("the Red home tower for 48 points") => w.propose(48.0, 60.0, 0.0),
+                Some("the Red home tower for 30 points") => w.propose(30.0, 60.0, 0.0),
+                Some("the Red home tower for 48 points, good for 5 seconds") => w.propose(48.0, 5.0, 0.0),
+                Some("the Red home tower for 48 points, from the map of 3 seconds before") => {
+                    w.propose(48.0, 60.0, 3.0)
+                }
                 _ => {}
             }
         })
@@ -693,6 +758,9 @@ fn bindings() -> Bindings<World> {
                 return "at its base".to_string();
             }
             let m = &w.game.map;
+            if d.at.distance(m.towers[1] + Vec2::new(0.0, 40.0)) < 1.0 && d.alt >= w.game.rules.treetop {
+                return "high over the west tower".to_string();
+            }
             let d_red = (d.at - m.towers[4]).length().round();
             format!("{d_red} m from the Red home tower")
         })
@@ -744,20 +812,24 @@ fn bindings() -> Bindings<World> {
             } else {
                 recreation_towers::map::LayoutKind::Valley
             };
-            let rules = Rules { layout, ..w.game.rules };
-            w.game = Game::new(rules);
-            w.game.look();
+            // A new game only for a new layout: what other Givens arranged stays.
+            if layout != w.game.rules.layout {
+                w.game = Game::new(Rules { layout, ..w.game.rules });
+                w.game.look();
+            }
         })
         .observe("the towers in the game", |w| w.game.towers.len() as f64)
         .observe("the Blue west outpost", |w| holder_name(w.tower("Blue west outpost").holder))
         .observe("the Blue drones in the Blue west outpost circle", |w| {
             w.count(Team::Blue, "Blue west outpost", Some(true))
         })
+        // The outpost's drones leave the first Blue drone for last: no step about an outpost puts
+        // it there, and a Given may put it somewhere else.
         .set("the Blue drones in the Blue west outpost circle", move |w, v| {
-            w.in_circle(Team::Blue, "Blue west outpost", count(v), Some(true))
+            w.in_circle_by([1, 2, 0], Team::Blue, "Blue west outpost", count(v), Some(true))
         })
         .arrange("the Blue drones in the Blue west outpost circle", move |w, v| {
-            w.in_circle(Team::Blue, "Blue west outpost", count(v), Some(true))
+            w.in_circle_by([1, 2, 0], Team::Blue, "Blue west outpost", count(v), Some(true))
         })
         .observe("the spread of the Blue belief of the Red scout", |w| w.believed().spread(SCOUT).round() as f64)
         .observe("the chance on the Blue belief of the Red scout near the first Blue drone", |w| {
@@ -787,6 +859,192 @@ fn bindings() -> Bindings<World> {
             Phase::Flying => "flying",
             Phase::Ground => "on the ground",
             Phase::Down => "down",
+        })
+        // The v4 rules: the battery swap, airframes and the loadout.
+        .observe("the battery swap", |w| if w.game.rules.swap_time > 0.0 { "on" } else { "off" })
+        .arrange("the battery swap", |w, v| {
+            let v4 = Rules::v4();
+            let on = v.as_str() == Some("on");
+            let before = w.game.rules;
+            let r = &mut w.game.rules;
+            (r.swap_time, r.base_recharge) =
+                if on { (v4.swap_time, v4.base_recharge) } else { (0.0, Rules::default().base_recharge) };
+            // The commander plays by the same rules: a new one only if they changed, so that what
+            // other Givens put in its hand stays.
+            if w.game.rules != before {
+                w.blue = Commander::new(w.game.rules);
+            }
+        })
+        .on("the first Blue drone circles over its base for 25 seconds", |w| w.run(25.0))
+        .on("the first Blue drone lands at its base", |w| {
+            let i = w.game.drone(Team::Blue, 0);
+            let base = w.game.map.bases[0];
+            w.put(i, base, None);
+        })
+        .observe("the canopy", |w| if w.game.rules.canopy_range > 0.0 { "on" } else { "off" })
+        .arrange("the canopy", |w, v| {
+            let (v4, on) = (Rules::v4(), v.as_str() == Some("on"));
+            let r = &mut w.game.rules;
+            (r.canopy_range, r.relay_range) = if on { (v4.canopy_range, v4.relay_range) } else { (0.0, 0.0) };
+            w.game.look();
+        })
+        .observe("the payload of the second Blue drone", |w| match w.game.drones[w.game.drone(Team::Blue, 1)].payload {
+            Payload::Relay => "a relay",
+            _ => "a camera",
+        })
+        .arrange("the payload of the second Blue drone", |w, v| {
+            let i = w.game.drone(Team::Blue, 1);
+            w.game.drones[i].payload = if v.as_str() == Some("a relay") { Payload::Relay } else { Payload::Camera };
+            w.game.look();
+        })
+        .observe("the tags", |w| if w.game.rules.tag_range > 0.0 { "on" } else { "off" })
+        .arrange("the tags", |w, v| {
+            let (v4, on) = (Rules::v4(), v.as_str() == Some("on"));
+            let r = &mut w.game.rules;
+            (r.tag_range, r.tags, r.chase_speed) =
+                if on { (v4.tag_range, v4.tags, v4.chase_speed) } else { (0.0, 0, 0.0) };
+        })
+        .observe("the payload of the first Blue drone", |w| {
+            payload_name(w.game.drones[w.game.drone(Team::Blue, 0)].payload)
+        })
+        .arrange("the payload of the first Blue drone", |w, v| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.drones[i].payload = payload(v);
+        })
+        .observe("the payload of the Red scout", |w| payload_name(w.game.drones[w.scout()].payload))
+        .arrange("the payload of the Red scout", |w, v| {
+            let i = w.scout();
+            w.game.drones[i].payload = payload(v);
+            w.game.look();
+        })
+        .on("the Red scout circles near the Blue home tower for 10 seconds", |w| w.run(10.0))
+        .observe("the cloud base", |w| match w.game.weather.cloud_base {
+            0.0 => "none".to_string(),
+            c => format!("{c:.0} m"),
+        })
+        .arrange("the cloud base", |w, v| {
+            w.game.weather.cloud_base = if v.as_str() == Some("40 m") { 40.0 } else { 0.0 };
+            w.weather_all_along();
+        })
+        .observe("the visibility", |w| match w.game.weather.visibility {
+            0.0 => "unlimited".to_string(),
+            m => format!("{m:.0} m"),
+        })
+        .arrange("the visibility", |w, v| {
+            w.game.weather.visibility = if v.as_str() == Some("80 m") { 80.0 } else { 0.0 };
+            w.weather_all_along();
+        })
+        .observe("the jammers", |w| if w.game.rules.jam_bubble > 0.0 { "on" } else { "off" })
+        .arrange("the jammers", |w, v| {
+            let (v4, on) = (Rules::v4(), v.as_str() == Some("on"));
+            let r = &mut w.game.rules;
+            (r.jam_bubble, r.jam_found, r.jam_drain) =
+                if on { (v4.jam_bubble, v4.jam_found, v4.jam_drain) } else { (0.0, 0.0, 0.0) };
+            w.game.look();
+        })
+        .on("the first Blue drone jams for 10 seconds", |w| w.run(10.0))
+        .observe("the tags left of the first Blue drone", |w| w.game.tags_left[w.game.drone(Team::Blue, 0)] as f64)
+        .arrange("the tags left of the first Blue drone", |w, v| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.tags_left[i] = v.as_f64().unwrap_or(0.0) as u32;
+        })
+        .observe("the condition of the Red scout", |w| match w.game.drones[w.scout()].phase {
+            Phase::Flying => "flying",
+            Phase::Ground => "on the ground",
+            Phase::Down => "down",
+        })
+        .observe("the payload of the first Blue drone on the Red map", |w| {
+            let k = 0;
+            let v = w.game.view(Team::Red);
+            match v.enemies.iter().find(|e| e.k == k).and_then(|e| e.payload) {
+                Some(Payload::Tagger) => "a tagger",
+                _ => "unknown",
+            }
+        })
+        .arrange("the payload of the first Blue drone on the Red map", |w, v| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.revealed[i] = v.as_str() == Some("a tagger");
+        })
+        // The two meet where the Givens put the first Blue drone: 5 m apart, or the Blue drone 7 m
+        // above a scout under the trees (already placed so).
+        .on("the first Blue drone closes on the Red scout", |w| {
+            let (blue, scout) = (w.game.drones[w.game.drone(Team::Blue, 0)], w.scout());
+            let under = w.scout_place.is_some_and(|(n, _)| n.starts_with("low under the trees"));
+            if !under {
+                w.put(scout, blue.at + Vec2::new(5.0, 0.0), Some(blue.alt));
+            }
+            w.run(1.0);
+        })
+        .on("the first Blue drone waits on the ground for its swap", |w| w.run(30.0))
+        // At 22 m/s, faster than a cruise: the referee knows only the drone's speed.
+        .on("the first Blue drone chases for 10 seconds", |w| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.drones[i].vel = Vec2::new(22.0, 0.0);
+            w.run(10.0);
+        })
+        .on("the first Blue drone circles the west tower for 20 seconds", |w| w.run(20.0))
+        .observe("the direction finding", |w| if w.game.rules.df_range > 0.0 { "on" } else { "off" })
+        .arrange("the direction finding", |w, v| {
+            w.game.rules.df_range = if v.as_str() == Some("on") { Rules::v4().df_range } else { 0.0 };
+            w.game.look();
+        })
+        .observe("the emission of the first Blue drone", |w| posture_name(w.game.posture[w.game.drone(Team::Blue, 0)]))
+        .arrange("the emission of the first Blue drone", |w, v| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.posture[i] = posture(v);
+            w.game.look();
+        })
+        .observe("the emission of the Red scout", |w| posture_name(w.game.posture[w.scout()]))
+        .arrange("the emission of the Red scout", |w, v| {
+            let i = w.scout();
+            w.game.posture[i] = posture(v);
+            // Arranged, it has been so all along: Blue has no record of a quiet scout that it never saw.
+            if w.game.posture[i] == Posture::Quiet {
+                w.game.maps[Team::Blue.index()].drones[i] = None;
+            }
+            w.game.look();
+        })
+        .observe("the bearings on the Red scout", |w| {
+            w.game.maps[Team::Blue.index()].bearings.iter().filter(|b| b.drone == w.scout()).count() as f64
+        })
+        .on("the first Blue drone flies quiet for 10 seconds", |w| w.run(10.0))
+        .on("the first Blue drone flies to the west circle", |w| {
+            let i = w.game.drone(Team::Blue, 0);
+            let at = w.game.map.towers[1] + Vec2::new(40.0, 0.0);
+            w.put(i, at, Some(LOW));
+            w.run(10.0);
+        })
+        .observe("the airframes", |w| if w.game.rules.finite_airframes { "finite" } else { "unlimited" })
+        .arrange("the airframes", |w, v| {
+            let v4 = Rules::v4();
+            let finite = v.as_str() == Some("finite");
+            let before = w.game.rules;
+            let r = &mut w.game.rules;
+            (r.finite_airframes, r.spare_time) = if finite { (true, v4.spare_time) } else { (false, 0.0) };
+            if w.game.rules != before {
+                w.blue = Commander::new(w.game.rules);
+            }
+        })
+        .observe("the spares of Blue", |w| w.game.spares[Team::Blue.index()].len() as f64)
+        .arrange("the spares of Blue", move |w, v| {
+            w.game.spares[Team::Blue.index()] = vec![Airframe::plain(Class::Standard); count(v)];
+        })
+        .observe("the loadout of Blue", |w| w.loadout.0.clone())
+        .arrange("the loadout of Blue", |w, v| {
+            let squad = Loadout::squad(&w.game.rules);
+            let words = v.as_str().unwrap_or_default().to_string();
+            let airframes = match words.as_str() {
+                "today's squad and a light spare" => {
+                    [squad.airframes.clone(), vec![Airframe::plain(Class::Light)]].concat()
+                }
+                "seven standard drones" => vec![Airframe::plain(Class::Standard); 7],
+                "five heavy drones" => vec![Airframe::plain(Class::Heavy); 5],
+                _ => squad.airframes,
+            };
+            w.loadout = (words, Loadout { airframes });
+        })
+        .observe("the cost of the Blue loadout", |w| {
+            if w.loadout.1.check(&Rules::v4()).is_ok() { "within the budget" } else { "over the budget" }
         })
         // Standing orders.
         .observe("the order that the first Blue drone flies", |w| w.say(w.told.order))
@@ -850,7 +1108,12 @@ fn bindings() -> Bindings<World> {
         .observe("the mountains at the west edge of the field", |w| w.mountains_at(Vec2::new(0.0, -600.0)))
         .observe("the mountains at the bases, the towers and the lake", |w| {
             let m = &w.game.map;
-            m.bases.iter().chain(&m.towers).chain([&m.lake.at]).map(|&p| w.mountains_at(p)).fold(0.0, f64::max)
+            m.bases
+                .iter()
+                .chain(&m.towers)
+                .chain(m.lakes.iter().map(|l| &l.at))
+                .map(|&p| w.mountains_at(p))
+                .fold(0.0, f64::max)
         })
         .observe("the way round the edge of the field from base to base", |w| {
             if w.game.map.edge_open(w.game.rules.ceiling) { "open" } else { "closed" }
@@ -868,6 +1131,40 @@ fn bindings() -> Bindings<World> {
             }
             Screenshot::svg(recreation_towers::svg::map_svg(&view, &w.game.rules))
         })
+}
+
+fn posture(v: &Value) -> Posture {
+    match v.as_str() {
+        Some("quiet") => Posture::Quiet,
+        Some("jamming") => Posture::Jam,
+        _ => Posture::Loud,
+    }
+}
+
+fn posture_name(p: Posture) -> &'static str {
+    match p {
+        Posture::Loud => "loud",
+        Posture::Quiet => "quiet",
+        Posture::Jam => "jamming",
+    }
+}
+
+fn payload(v: &Value) -> Payload {
+    match v.as_str() {
+        Some("a tagger") => Payload::Tagger,
+        Some("a jammer") => Payload::Jammer,
+        Some("a relay") => Payload::Relay,
+        _ => Payload::Camera,
+    }
+}
+
+fn payload_name(p: Payload) -> &'static str {
+    match p {
+        Payload::Camera => "a camera",
+        Payload::Tagger => "a tagger",
+        Payload::Jammer => "a jammer",
+        Payload::Relay => "a relay",
+    }
 }
 
 fn suite() -> Acceptance {
@@ -901,6 +1198,34 @@ fn every_test_of_the_section_passes_with_no_window() {
         .map(|(p, r)| format!("{:?} {}", r.status, p.title))
         .collect();
     assert!(not_passed.is_empty(), "{passed} passed; these did not:\n{}", not_passed.join("\n"));
+}
+
+/// Every expectation of the v4 rules is tested: the coverage planner skips one that it cannot
+/// make a clean plan for, and a skipped rule would not show as a failure.
+#[test]
+fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
+    const V4: &[&str] = &[
+        "19-logistics.expect",
+        "20-canopy.expect",
+        "21-emission.expect",
+        "22-fight.expect",
+        "23-jammer.expect",
+        "24-weather.expect",
+    ];
+    let a = suite();
+    let report = a.run(&mut bindings(), &RunOptions::default());
+    let by = expectation_story::coverage(&a.suite, &a.plans);
+    let mut untested = vec![];
+    for e in a.suite.expectations.iter().filter(|e| V4.iter().any(|f| e.span.file.ends_with(f))) {
+        let passed = by[e.id.0 as usize].iter().any(|&(p, _)| report.results[p].status == Status::Passed);
+        if !passed {
+            let tried: Vec<_> =
+                by[e.id.0 as usize].iter().map(|&(p, _)| format!("{:?}", report.results[p].status)).collect();
+            untested.push(format!("{} (plans: {})", e.name, tried.join(", ")));
+        }
+    }
+    println!("{}", report.failures(&a.suite, &a.plans));
+    assert!(untested.is_empty(), "not tested, or not passed:\n{}", untested.join("\n"));
 }
 
 /// The same, with pictures of Blue's map. With SIM001_DOCS=DIR the results and pictures go into
@@ -998,7 +1323,7 @@ mod advice {
     #[test]
     fn a_proposal_that_gains_enough_is_taken() {
         let mut w = World::new();
-        w.propose(8.0, 60.0, 0.0);
+        w.propose(48.0, 60.0, 0.0);
         w.blue_decides();
         assert_eq!(w.blue.order(0), red_home(&w));
     }
@@ -1006,7 +1331,7 @@ mod advice {
     #[test]
     fn a_proposal_that_gains_little_is_not_taken() {
         let mut w = World::new();
-        w.propose(4.0, 60.0, 0.0);
+        w.propose(30.0, 60.0, 0.0);
         w.blue_decides();
         assert_eq!(w.say(w.blue.order(0)), "take the west tower");
     }
@@ -1014,7 +1339,7 @@ mod advice {
     #[test]
     fn a_stale_proposal_is_not_taken() {
         let mut w = World::new();
-        w.propose(8.0, 5.0, 0.0);
+        w.propose(48.0, 5.0, 0.0);
         w.run(10.0);
         w.blue_decides();
         assert_ne!(w.blue.order(0), red_home(&w));
@@ -1027,19 +1352,24 @@ mod advice {
         w.blue_holds(2);
         w.hold("west", &Value::from("neutral"));
         w.hold("Red home", &Value::from("held by Blue"));
-        w.propose(8.0, 60.0, 3.0);
+        w.propose(48.0, 60.0, 3.0);
         w.blue_decides();
         assert_eq!(w.say(w.blue.order(0)), "take the west tower");
     }
 
     #[test]
     fn a_commander_with_no_advisor_does_not_think_ahead() {
-        assert_eq!(sits_at_west(false), Some(Order::Take(World::new().game.tower("west"))));
-        // The same fight, with the lookahead for an advisor, is not stayed in.
-        assert_ne!(sits_at_west(true), Some(Order::Take(World::new().game.tower("west"))));
+        let west = Some(Order::Take(World::new().game.tower("west")));
+        let (order, proposed) = sits_at_west(false);
+        assert_eq!(order, west);
+        assert!(proposed.is_empty(), "no advisor, no proposal: {proposed:?}");
+        // The same fight, with the lookahead for an advisor: it proposes a free tower for the
+        // first drone (and the commander takes it only if it gains enough).
+        let (_, proposed) = sits_at_west(true);
+        assert!(proposed.iter().any(|p| p.drone == 0 && Some(p.order) != west), "{proposed:?}");
     }
 
-    fn sits_at_west(lookahead: bool) -> Option<Order> {
+    fn sits_at_west(lookahead: bool) -> (Option<Order>, Vec<Proposal>) {
         let mut w = World::new();
         w.blue = Commander::new(w.game.rules).with_lookahead(lookahead);
         let west = w.game.tower("west");
@@ -1057,6 +1387,7 @@ mod advice {
         }
         w.blue_decides();
         assert_eq!(w.blue.advisors(), usize::from(lookahead));
-        w.blue.order(0)
+        let proposed = w.blue.board().entries().iter().filter_map(|e| e.as_proposal().cloned()).collect();
+        (w.blue.order(0), proposed)
     }
 }

@@ -1,6 +1,6 @@
 //! What a seat gets: its team's map of the game ([`TeamView`]), and the orders it gives.
 
-use crate::{DroneSighting, Game, Kind, Outcome, Phase, Team};
+use crate::{Bearing, Class, DroneSighting, Game, Kind, Outcome, Payload, Phase, Team, Weather};
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,12 @@ pub enum Order {
     Hold,
     /// Circle over its base.
     Home,
+    /// Land at its base and stay on the ground: with the battery swap (v4), a full battery after
+    /// [`crate::Rules::swap_time`]. A new order takes it up again.
+    Land,
+    /// Fly at the enemy drone (its number in its team) to tag it (v4): to where the team last saw
+    /// it, and at it once its own camera has it.
+    Intercept(usize),
 }
 
 /// A tower as the team knows it.
@@ -57,12 +63,23 @@ pub struct OwnDrone {
     /// order, and it sends no picture.
     #[serde(default = "in_contact")]
     pub linked: bool,
+    /// The team hears its telemetry (v4: a quiet drone is linked, it hears its orders, and the team
+    /// has only where it last heard from it).
+    #[serde(default = "in_contact")]
+    pub heard: bool,
     /// How long the team has not heard from it (s); 0 while it does.
     #[serde(default)]
     pub silent: f32,
     /// What is left of its battery (s), as the drone last said (0 if the drones have none).
     #[serde(default)]
     pub battery: f32,
+    /// What it carries (v4).
+    #[serde(default)]
+    pub payload: Payload,
+    /// The enemy sees it now: the game tells the team (`plans/game-tooling.md`, the owner's rule of
+    /// 2026-11-26), as it tells the team which enemy drones the team sees.
+    #[serde(default)]
+    pub spotted: bool,
 }
 
 fn in_contact() -> bool {
@@ -74,6 +91,12 @@ fn in_contact() -> bool {
 pub struct EnemyDrone {
     /// Its number in its team.
     pub k: usize,
+    /// What kind of drone it is (v4: a team that sees a drone sees its airframe).
+    #[serde(default)]
+    pub class: Option<Class>,
+    /// What it carries, once it has used it (v4: a tagger that has tagged).
+    #[serde(default)]
+    pub payload: Option<Payload>,
     pub at: Vec2,
     pub alt: f32,
     pub vel: Vec2,
@@ -97,6 +120,12 @@ pub struct TeamView {
     pub drones: Vec<OwnDrone>,
     /// Only the enemy drones the team has seen.
     pub enemies: Vec<EnemyDrone>,
+    /// The bearings the team's towers take now on loud enemy drones (v4).
+    #[serde(default)]
+    pub bearings: Vec<Bearing>,
+    /// The weather of the game, as both teams are told it (v4).
+    #[serde(default)]
+    pub weather: Weather,
 }
 
 /// The umpire's word: the clock, the scores and the outcome. The same for every seat. (In the
@@ -119,6 +148,9 @@ pub struct Sites {
     pub team: Team,
     pub towers: Vec<TowerView>,
     pub enemies: Vec<EnemyDrone>,
+    /// The team's drones (by their number in the team) that the enemy sees now: the game tells it.
+    #[serde(default)]
+    pub spotted: Vec<usize>,
 }
 
 impl Game {
@@ -130,7 +162,8 @@ impl Game {
     /// What the sites of `team` report.
     pub fn sites(&self, team: Team) -> Sites {
         let v = self.site_view(team);
-        Sites { team, towers: v.towers, enemies: v.enemies }
+        let spotted = v.drones.iter().filter(|d| d.spotted).map(|d| d.k).collect();
+        Sites { team, towers: v.towers, enemies: v.enemies, spotted }
     }
 
     /// What `team` knows.
@@ -167,10 +200,10 @@ impl Game {
             .map(|j| {
                 let i = self.drone(team, j);
                 let d = &self.drones[i];
-                let linked = !self.jammed[i];
-                // Out of contact, the team has only what the drone last sent.
+                let (linked, heard) = (!self.jammed[i], self.heard(i));
+                // Out of contact, or quiet, the team has only what the drone last sent.
                 let (at, alt, vel, phase) = match map.drones[i] {
-                    Some(s) if !linked => (s.at, s.alt, s.vel, s.phase),
+                    Some(s) if !heard => (s.at, s.alt, s.vel, s.phase),
                     _ => (d.at, d.alt, d.vel, d.phase),
                 };
                 OwnDrone {
@@ -182,8 +215,11 @@ impl Game {
                     order: None,
                     low: false,
                     linked,
+                    heard,
                     silent: self.silent[i],
                     battery: self.reported[i],
+                    payload: d.payload,
+                    spotted: self.maps[team.other().index()].drones.get(i).copied().flatten().is_some_and(|s| s.seen),
                 }
             })
             .collect();
@@ -196,6 +232,8 @@ impl Game {
             .filter_map(|(i, (_, s))| {
                 s.map(|s| EnemyDrone {
                     k: k(i),
+                    class: Some(self.drones[i].class),
+                    payload: self.revealed[i].then_some(self.drones[i].payload),
                     at: s.at,
                     alt: s.alt,
                     vel: s.vel,
@@ -213,6 +251,8 @@ impl Game {
             towers,
             drones,
             enemies,
+            bearings: map.bearings.clone(),
+            weather: self.weather,
         }
     }
 }

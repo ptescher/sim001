@@ -2947,6 +2947,7 @@ dependencies = [
  "recreation_towers",
  "serde",
  "serde_json",
+ "sim001_cli",
  "suite_budget",
 ]
 
@@ -2965,6 +2966,7 @@ dependencies = [
  "expectation_story",
  "glam",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -2978,8 +2980,10 @@ dependencies = [
  "fastrand 2.5.0",
  "glam",
  "recreation_towers",
+ "resvg",
  "serde",
  "serde_json",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -3040,6 +3044,9 @@ dependencies = [
 [[package]]
 name = "communication_remoteid"
 version = "0.1.0"
+dependencies = [
+ "remoteid",
+]
 
 [[package]]
 name = "communication_telemetry"
@@ -4459,6 +4466,16 @@ dependencies = [
 
 [[package]]
 name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
+name = "gif"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
@@ -5405,7 +5422,7 @@ dependencies = [
  "byteorder-lite",
  "color_quant",
  "exr",
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -5415,8 +5432,8 @@ dependencies = [
  "rayon",
  "rgb",
  "tiff 0.11.3",
- "zune-core",
- "zune-jpeg",
+ "zune-core 0.5.3",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -8072,6 +8089,7 @@ dependencies = [
  "recreation_towers",
  "serde",
  "serde_json",
+ "sim001_cli",
  "simulation_sitl",
 ]
 
@@ -8090,6 +8108,7 @@ dependencies = [
  "recreation_games",
  "recreation_towers",
  "recreation_towers_ground",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -8104,6 +8123,7 @@ dependencies = [
  "glam",
  "recreation_towers",
  "recreation_towers_ground",
+ "sim001_cli",
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
@@ -8213,6 +8233,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "remoteid"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "265f4316fa34247037d01a935a715e49397cbd3a2312dedc2e03e4ba31026d8b"
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8224,12 +8250,15 @@ version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
 dependencies = [
+ "gif 0.13.3",
+ "image-webp",
  "log",
  "pico-args",
  "rgb",
  "svgtypes",
  "tiny-skia",
  "usvg",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -8841,20 +8870,28 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
  "suite_budget",
+ "teleoperation_launcher",
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
 ]
 
 [[package]]
+name = "sim001_cli"
+version = "0.1.0"
+
+[[package]]
 name = "sim001_tasks"
 version = "0.1.0"
 dependencies = [
  "image",
+ "quick-xml",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -9469,6 +9506,7 @@ dependencies = [
  "image",
  "recreation_towers",
  "recreation_towers_ground",
+ "sim001_cli",
  "suite_budget",
  "teleoperation_battlefield",
  "teleoperation_shared",
@@ -9492,6 +9530,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "raw-window-handle",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_sitl",
  "suite_budget",
@@ -9524,6 +9563,7 @@ dependencies = [
  "expectation_harness",
  "expectation_model",
  "expectation_story",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -9538,6 +9578,7 @@ dependencies = [
  "illustration_theme",
  "image",
  "libc",
+ "sim001_cli",
  "suite_budget",
  "teleoperation_core",
 ]
@@ -9653,7 +9694,7 @@ dependencies = [
  "half",
  "quick-error",
  "weezl",
- "zune-jpeg",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -10335,6 +10376,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "serde_json",
+ "sim001_cli",
  "tiff 0.9.1",
  "ureq",
  "visualization_mappack",
@@ -10360,6 +10402,7 @@ name = "visualization_viewer"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "sim001_cli",
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
@@ -12209,6 +12252,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
+
+[[package]]
+name = "zune-core"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
@@ -12224,11 +12273,20 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
+dependencies = [
+ "zune-core 0.4.12",
+]
+
+[[package]]
+name = "zune-jpeg"
 version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
- "zune-core",
+ "zune-core 0.5.3",
 ]
 
 [[package]]

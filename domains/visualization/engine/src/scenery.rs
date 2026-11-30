@@ -42,7 +42,15 @@ pub fn spawn_scenery(
         waves.iter().map(|&(kx, ky, ph, amp)| amp * (TAU * (kx * u + ky * v) + ph).sin()).sum::<f32>() * 0.002
     }));
     let alpine = terrain::real().is_none();
-    let water_mat = materials.add(if alpine {
+    let water_mat = materials.add(if alpine && crate::environment::winter() {
+        // Frozen: pale, a little blue, dull where snow has blown across it.
+        StandardMaterial {
+            base_color: Color::linear_rgb(0.55, 0.62, 0.70),
+            perceptual_roughness: 0.35,
+            reflectance: 0.3,
+            ..default()
+        }
+    } else if alpine {
         // The lake: the bed's pebbles on their own UVs (metres / 4), dimmed with depth by the
         // vertex colours, and still ripples (moving them would drag the bed along).
         StandardMaterial {
@@ -83,11 +91,13 @@ pub fn spawn_scenery(
             rt(meshes.add(sea.build()), water_mat, Transform::from_xyz(0.0, terrain::water_level(), 0.0)),
         ));
     } else {
-        let water = meshes.add(lake_mesh());
-        commands.spawn((
-            Water(water_mat.clone()),
-            rt(water, water_mat, Transform::from_xyz(0.0, terrain::WATER_LEVEL, 0.0)),
-        ));
+        for (centre, radius) in terrain::lakes() {
+            let water = meshes.add(lake_mesh(centre, radius));
+            commands.spawn((
+                Water(water_mat.clone()),
+                rt(water, water_mat.clone(), Transform::from_xyz(0.0, terrain::WATER_LEVEL, 0.0)),
+            ));
+        }
     }
 }
 
@@ -154,11 +164,10 @@ fn pebble_texture() -> Image {
     })
 }
 
-/// The Alpine Valley's lake: a flat grid at the water level (the shore hides its edges), with
-/// the colour under the surface in its vertices.
-fn lake_mesh() -> Mesh {
-    let half = terrain::lake_radius() * 2.0;
-    let c = terrain::lake_center();
+/// A lake (the Alpine Valley's, or one of the Towers valley's two): a flat grid at the water level
+/// (the shore hides its edges), with the colour under the surface in its vertices.
+fn lake_mesh(c: Vec2, radius: f32) -> Mesh {
+    let half = radius * 2.0;
     let n = 160u32;
     let mut b = crate::mesh_util::GeoBuilder::default();
     let mut colours = Vec::new();

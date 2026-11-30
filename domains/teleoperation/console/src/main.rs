@@ -64,13 +64,9 @@ sim001_gcs [options]
 
 fn main() {
     suite_budget::begin();
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(HELP);
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if flag("-h") || flag("--help") {
-        println!("{HELP}");
-        return;
-    }
     // Which station this is, when the tests run several at once: it decides the ports.
     if let Some(n) = arg("--worker").and_then(|n| n.parse().ok()) {
         station::set_worker(n);

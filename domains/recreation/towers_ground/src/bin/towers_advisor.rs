@@ -12,12 +12,8 @@ use recreation_towers_ground::advisors::serve;
 use recreation_towers_ground::claude::ClaudeAdvisor;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("towers_advisor.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        eprintln!("usage: towers_advisor [--claude [--model NAME] [--every SECONDS]]");
-        return;
-    }
     let claude = args.iter().any(|a| a == "--claude");
     let (model, every) = (arg("--model"), arg("--every").and_then(|e| e.parse::<f32>().ok()));
     let stdin = std::io::stdin();

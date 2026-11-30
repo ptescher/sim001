@@ -5,6 +5,7 @@ edition = "2024"
 description = "Builds real-world map packs for sim001 from USGS 3DEP lidar, USGS NAIP imagery and OpenStreetMap"
 
 [dependencies]
+sim001_cli.workspace = true
 visualization_mappack = { path = "../mappack" }
 ureq = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

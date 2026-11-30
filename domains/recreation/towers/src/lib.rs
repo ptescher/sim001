@@ -22,20 +22,23 @@ mod edge;
 mod filter;
 pub mod flight;
 mod instruction;
+mod loadout;
 mod lookahead;
 pub mod map;
+pub mod record;
 pub mod seat;
 pub mod svg;
 mod view;
 
 pub use actors::{Autopilot, Command, Directive, OnBoard, Unit};
-pub use advice::{Advise, Hand, Lookahead, Proposal};
+pub use advice::{Advise, Aim, Board, Deep, Entry, EntryKind, FOLLOW, Hand, Intent, LEAVE, Lookahead, Proposal};
 pub use advisor::{Advice, AdviceKind, Advisor};
 pub use belief::Belief;
 pub use commander::{ADVICE_MARGIN, Commander, CommanderTuning};
 pub use edge::{EdgeObs, EnemySeen, TowerSeen};
 pub use filter::LinkFilter;
 pub use instruction::{Instruction, MAX_QUEUE, Queued, Standing, When, queue_of};
+pub use loadout::{Airframe, Loadout, MAX_AIRFRAMES, Payload};
 pub use lookahead::Model;
 pub use map::Map;
 pub use view::{EnemyDrone, Order, OwnDrone, Sites, TeamView, TowerView, Umpire};
@@ -128,6 +131,15 @@ impl Class {
         }
     }
 
+    /// What an airframe of this class costs from a [`Loadout`]'s budget.
+    pub fn cost(self) -> f32 {
+        match self {
+            Class::Light => 2.0,
+            Class::Standard => 3.0,
+            Class::Heavy => 4.0,
+        }
+    }
+
     /// A word for the commander's map.
     pub fn name(self) -> &'static str {
         match self {
@@ -213,6 +225,82 @@ pub struct Rules {
     /// Where the towers stand.
     #[serde(default)]
     pub layout: map::LayoutKind,
+    // The v4 rules (plans/towers-rules-v4.md): each is off at 0 or false, as in today's game.
+    /// A drone on the ground at its base this long (s) gets a full battery; 0 for no swap (a drone
+    /// on the ground there recharges at [`Rules::base_recharge`] as one over it does).
+    #[serde(default)]
+    pub swap_time: f32,
+    /// A drone that goes down is lost: the next spare of its team's [`Loadout`] takes its place
+    /// after [`Rules::spare_time`], and with no spare its place stays empty.
+    #[serde(default)]
+    pub finite_airframes: bool,
+    #[serde(default)]
+    pub spare_time: f32,
+    /// What a team's [`Loadout`] may cost; 0 for no limit.
+    #[serde(default)]
+    pub budget: f32,
+    /// A drone below the treetops is in contact on its own only this near (m) a radio of its team:
+    /// its base or a tower it holds; a friend above the trees in contact relays it this far. 0 for
+    /// no canopy (a low drone is in contact as a high one is).
+    #[serde(default)]
+    pub canopy_range: f32,
+    /// A friend with a relay carries the radio this far (m), in the forest and into a radio shadow.
+    #[serde(default)]
+    pub relay_range: f32,
+    /// A fort or the spire that a team holds takes a bearing on each loud enemy drone this near
+    /// (m); 0 for no direction finding.
+    #[serde(default)]
+    pub df_range: f32,
+    /// A drone with a tagger tags an enemy drone this near (m, in the air); 0 for no tags. It has
+    /// [`Rules::tags`] of them, and as many again at each battery swap.
+    #[serde(default)]
+    pub tag_range: f32,
+    #[serde(default)]
+    pub tags: u32,
+    /// A drone with a tagger that flies faster than this (m/s) chases, and uses twice the battery;
+    /// 0 for no such rule.
+    #[serde(default)]
+    pub chase_speed: f32,
+    /// To try (plans/towers-rules-v4-results.md, step 9): a tag downs the tagger too (a net).
+    #[serde(default)]
+    pub tag_net: bool,
+    /// A tagger that chases is found from this far (m) by one enemy fort or spire, as a jammer is;
+    /// 0 for not.
+    #[serde(default)]
+    pub chase_found: f32,
+    /// What a tagger costs from the budget; 0 for its default price (1).
+    #[serde(default)]
+    pub tagger_cost: f32,
+    /// A tagger tags only a drone it is behind: within this angle (degrees) of its tail; 0 for any.
+    #[serde(default)]
+    pub tag_cone: f32,
+    /// What a heavy drone costs from the budget; 0 for its default price (4).
+    #[serde(default)]
+    pub heavy_cost: f32,
+    /// A drone whose jammer is on cuts the radio of the enemy drones this near (m); 0 for no
+    /// jammers. A fort or the spire of the enemy finds it this far ([`Rules::jam_found`], m), and it
+    /// uses this much more battery each second ([`Rules::jam_drain`]).
+    #[serde(default)]
+    pub jam_bubble: f32,
+    #[serde(default)]
+    pub jam_found: f32,
+    #[serde(default)]
+    pub jam_drain: f32,
+    /// The weather changes from game to game (v4): a host draws a [`Weather`] for each.
+    #[serde(default)]
+    pub weather: bool,
+}
+
+/// The weather of a game (v4), as both commanders are told it before the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Weather {
+    /// A drone at or above this height (m) is in the cloud: it sees nothing and nothing sees it.
+    /// 0 for no low cloud.
+    pub cloud_base: f32,
+    /// No eye sees farther than this (m); 0 for no limit.
+    pub visibility: f32,
+    /// North, east (m/s).
+    pub wind: Vec2,
 }
 
 impl Default for Rules {
@@ -256,6 +344,25 @@ impl Default for Rules {
             drone_vision: 150.0,
             base_vision: 150.0,
             layout: map::LayoutKind::Valley,
+            swap_time: 0.0,
+            finite_airframes: false,
+            spare_time: 0.0,
+            budget: 0.0,
+            canopy_range: 0.0,
+            relay_range: 0.0,
+            df_range: 0.0,
+            tag_range: 0.0,
+            tags: 0,
+            chase_speed: 0.0,
+            tag_net: false,
+            chase_found: 0.0,
+            tagger_cost: 0.0,
+            tag_cone: 0.0,
+            heavy_cost: 0.0,
+            jam_bubble: 0.0,
+            jam_found: 0.0,
+            jam_drain: 0.0,
+            weather: false,
         }
     }
 }
@@ -279,6 +386,30 @@ impl Rules {
             mesh_range: 0.0,
             mesh_hops: 1,
             ..d.without_batteries()
+        }
+    }
+
+    /// The v4 rules (plans/towers-rules-v4.md), as far as they are built: the battery swap (and a
+    /// slow recharge over the base), finite airframes and a budget for the loadout.
+    pub fn v4() -> Rules {
+        Rules {
+            swap_time: 30.0,
+            base_recharge: 4.0,
+            finite_airframes: true,
+            spare_time: 30.0,
+            budget: 20.0,
+            canopy_range: 250.0,
+            relay_range: 300.0,
+            df_range: 400.0,
+            tag_range: 8.0,
+            tags: 2,
+            chase_speed: 20.0,
+            jam_bubble: 100.0,
+            jam_found: 800.0,
+            jam_drain: 0.5,
+            weather: true,
+            heavy_cost: 6.0,
+            ..Rules::default()
         }
     }
 
@@ -333,6 +464,13 @@ impl Rules {
     }
 }
 
+/// Where drone `k` of `team` stands at its base: in a line across the field, 10 m apart, Red's line
+/// Blue's turned half round the centre (so that Blue's first drone and Red's first stand on
+/// opposite flanks, each as near its own side's depot as the other is to its own).
+pub fn base_spot(rules: &Rules, team: Team, k: usize) -> Vec2 {
+    rules.base(team) + Vec2::new(0.0, team.sign() * 10.0 * (k as f32 - 2.0))
+}
+
 /// What a drone is doing, as far as the referee cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -355,6 +493,9 @@ pub struct Drone {
     /// North, east (m/s).
     pub vel: Vec2,
     pub phase: Phase,
+    /// What it carries besides its camera.
+    #[serde(default)]
+    pub payload: Payload,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -419,6 +560,31 @@ pub enum Link {
 pub struct TeamMap {
     pub towers: Vec<TowerSighting>,
     pub drones: Vec<Option<DroneSighting>>,
+    /// The bearings its towers take now (v4).
+    pub bearings: Vec<Bearing>,
+}
+
+/// Whether a drone sends (v4): a loud drone sends its telemetry and picture, and can be found by
+/// direction finding; a quiet one sends nothing, and still hears its orders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Posture {
+    #[default]
+    Loud,
+    Quiet,
+    /// Loud, and a drone with a jammer has it on (another drone is only loud).
+    Jam,
+}
+
+/// A direction from a tower to a loud enemy drone: where it is along a line, not where on it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bearing {
+    /// The tower that takes it (its index in the game), and where it stands.
+    pub tower: usize,
+    pub from: Vec2,
+    /// The enemy drone (its index in the game).
+    pub drone: usize,
+    /// Radians from north, clockwise.
+    pub angle: f32,
 }
 
 /// A game of Towers.
@@ -449,6 +615,18 @@ pub struct Game {
     pub reported: Vec<f32>,
     /// How long each drone with an empty battery has been down (s); `None` while it is not.
     pub down_for: Vec<Option<f32>>,
+    /// Each team's spare airframes, in the order they take a lost drone's place.
+    pub spares: [Vec<Airframe>; 2],
+    /// How long each drone has been on the ground at its base (s).
+    pub ground_for: Vec<f32>,
+    /// Whether each drone sends (v4).
+    pub posture: Vec<Posture>,
+    /// The tags each drone with a tagger has left (v4).
+    pub tags_left: Vec<u32>,
+    /// Each drone has shown its payload to the enemy, by using it.
+    pub revealed: Vec<bool>,
+    /// The weather (v4); the default is clear, as today's game.
+    pub weather: Weather,
 }
 
 impl Game {
@@ -471,14 +649,16 @@ impl Game {
                 (0..rules.drones).map(move |k| Drone {
                     team,
                     class: rules.class(k),
-                    at: rules.base(team) + Vec2::new(0.0, 10.0 * (k as f32 - 2.0)),
+                    at: base_spot(&rules, team, k),
                     alt: 0.0,
                     vel: Vec2::ZERO,
                     phase: Phase::Ground,
+                    payload: Payload::Camera,
                 })
             })
             .collect();
         let team_map = TeamMap {
+            bearings: vec![],
             towers: towers
                 .iter()
                 .map(|t| TowerSighting { control: t.control, holder: t.holder, time: 0.0, seen: false })
@@ -502,7 +682,31 @@ impl Game {
             reported: battery.clone(),
             battery,
             down_for: vec![None; n],
+            spares: [vec![], vec![]],
+            ground_for: vec![0.0; n],
+            posture: vec![Posture::Loud; n],
+            tags_left: vec![rules.tags; n],
+            revealed: vec![false; n],
+            weather: Weather::default(),
         }
+    }
+
+    /// The start with each team's loadout (Blue's, Red's): its first airframes fly, the rest are
+    /// its spares. A loadout that the rules do not allow is refused.
+    pub fn with_loadouts(rules: Rules, loadouts: [&Loadout; 2]) -> Result<Game, String> {
+        let mut g = Game::new(rules);
+        for team in Team::BOTH {
+            let loadout = loadouts[team.index()];
+            loadout.check(&rules).map_err(|e| format!("{team:?}'s loadout: {e}"))?;
+            for (k, a) in loadout.airframes.iter().take(rules.drones).enumerate() {
+                let i = g.drone(team, k);
+                (g.drones[i].class, g.drones[i].payload) = (a.class, a.payload);
+                g.battery[i] = rules.battery(a.class);
+                g.reported[i] = g.battery[i];
+            }
+            g.spares[team.index()] = loadout.airframes[rules.drones..].to_vec();
+        }
+        Ok(g)
     }
 
     /// What is left of drone `i`'s battery (s); `None` if the drones have none.
@@ -542,6 +746,7 @@ impl Game {
         self.time += dt;
         self.capture(dt);
         self.power(dt);
+        self.fight();
         self.jam(dt);
         self.score(dt);
         self.look();
@@ -563,38 +768,70 @@ impl Game {
     /// [`Rules::mesh_range`] of it, or of a chain of such friends at most [`Rules::mesh_hops`] long (a
     /// relayed drone relays for the next). A drone that is down is not.
     fn jam(&mut self, dt: f32) {
-        let shadow: Vec<bool> =
-            self.drones
-                .iter()
-                .map(|d| {
-                    d.phase != Phase::Down
-                        && self.towers.iter().any(|t| {
-                            t.holder == Some(d.team.other()) && t.at.distance(d.at) <= self.rules.shadow(t.kind)
-                        })
-                })
-                .collect();
+        let r = self.rules;
+        // A jammer that is on shows what it carries.
+        for i in 0..self.drones.len() {
+            if self.jams(i) {
+                self.revealed[i] = true;
+            }
+        }
+        let shadow: Vec<bool> = self
+            .drones
+            .iter()
+            .map(|d| {
+                d.phase != Phase::Down
+                    && (self
+                        .towers
+                        .iter()
+                        .any(|t| t.holder == Some(d.team.other()) && t.at.distance(d.at) <= r.shadow(t.kind))
+                        || (0..self.drones.len()).any(|j| {
+                            // An enemy jammer that is on is a shadow that moves with it.
+                            self.jams(j)
+                                && self.drones[j].team != d.team
+                                && self.drones[j].at.distance(d.at) <= r.jam_bubble
+                        }))
+            })
+            .collect();
+        // The canopy (v4): a drone below the treetops is in contact on its own only near a radio of
+        // its team, its base or a tower it holds.
+        let low = |d: &Drone| d.phase != Phase::Flying || d.alt < r.treetop;
+        let near_radio = |d: &Drone| {
+            d.at.distance(r.base(d.team)) <= r.canopy_range
+                || self.towers.iter().any(|t| t.holder == Some(d.team) && t.at.distance(d.at) <= r.canopy_range)
+        };
+        let canopy: Vec<bool> = self
+            .drones
+            .iter()
+            .map(|d| r.canopy_range > 0.0 && d.phase != Phase::Down && low(d) && !near_radio(d))
+            .collect();
+        // How far friend `f` relays drone `i`: a relay its own range; a friend above the trees, a
+        // drone that only the canopy cuts, as far as the canopy lets; the mesh otherwise.
+        let reach = |f: &Drone, i: usize| {
+            let mesh = r.mesh_range;
+            let over_trees = if canopy[i] && !shadow[i] && !low(f) { r.canopy_range } else { 0.0 };
+            let relay = if f.payload == Payload::Relay { r.relay_range } else { 0.0 };
+            mesh.max(over_trees).max(relay)
+        };
         // Hop by hop: a drone out of any shadow is in contact on its own (0 hops); each pass lets a
         // drone in a shadow join if a flying friend that joined the pass before is in range.
-        let mut hops: Vec<Option<u32>> = shadow.iter().map(|&s| (!s).then_some(0)).collect();
-        if self.rules.mesh_range > 0.0 {
-            for hop in 1..=self.rules.mesh_hops {
-                let joined: Vec<usize> = (0..self.drones.len())
-                    .filter(|&i| hops[i].is_none())
-                    .filter(|&i| {
-                        self.drones.iter().enumerate().any(|(j, f)| {
-                            f.team == self.drones[i].team
-                                && hops[j] == Some(hop - 1)
-                                && f.phase == Phase::Flying
-                                && f.at.distance(self.drones[i].at) <= self.rules.mesh_range
-                        })
+        let mut hops: Vec<Option<u32>> = shadow.iter().zip(&canopy).map(|(&s, &c)| (!s && !c).then_some(0)).collect();
+        for hop in 1..=r.mesh_hops.max(1) {
+            let joined: Vec<usize> = (0..self.drones.len())
+                .filter(|&i| hops[i].is_none())
+                .filter(|&i| {
+                    self.drones.iter().enumerate().any(|(j, f)| {
+                        f.team == self.drones[i].team
+                            && hops[j] == Some(hop - 1)
+                            && f.phase == Phase::Flying
+                            && f.at.distance(self.drones[i].at) <= reach(f, i)
                     })
-                    .collect();
-                if joined.is_empty() {
-                    break;
-                }
-                for i in joined {
-                    hops[i] = Some(hop);
-                }
+                })
+                .collect();
+            if joined.is_empty() {
+                break;
+            }
+            for i in joined {
+                hops[i] = Some(hop);
             }
         }
         for (i, hop) in hops.iter().enumerate() {
@@ -602,9 +839,15 @@ impl Game {
             self.jammed[i] = jammed;
             self.silent[i] = if jammed { self.silent[i] + dt } else { 0.0 };
         }
-        // A drone in contact tells its team how much battery it has.
-        for i in (0..self.drones.len()).filter(|&i| !self.jammed[i]) {
-            self.reported[i] = self.battery[i];
+        // A drone that is quiet goes loud at its bingo battery: its failsafe sends again, so that its
+        // commander can bring it home. One that its team hears tells it how much battery it has.
+        for i in 0..self.drones.len() {
+            if self.posture[i] == Posture::Quiet && self.charge(i).is_some_and(|b| b <= self.rules.bingo) {
+                self.posture[i] = Posture::Loud;
+            }
+            if self.heard(i) {
+                self.reported[i] = self.battery[i];
+            }
         }
     }
 
@@ -620,8 +863,16 @@ impl Game {
                 continue;
             }
             if let Some(down) = self.down_for[i] {
-                if down + dt >= r.respawn_time {
+                if !r.finite_airframes && down + dt >= r.respawn_time {
                     self.respawn(i);
+                } else if r.finite_airframes && down + dt >= r.spare_time {
+                    // The next spare takes its place; with none, its place stays empty.
+                    let spares = &mut self.spares[d.team.index()];
+                    if !spares.is_empty() {
+                        let a = spares.remove(0);
+                        (self.drones[i].class, self.drones[i].payload) = (a.class, a.payload);
+                        self.respawn(i);
+                    }
                 } else {
                     self.down_for[i] = Some(down + dt);
                 }
@@ -641,9 +892,23 @@ impl Game {
                         .map(|e| e.class.weight())
                         .sum()
                 });
-                change -= 1.0 + r.contest_drain * enemy;
+                // A tagger that chases (faster than the chase speed) uses twice the battery.
+                let chase = r.chase_speed > 0.0 && d.payload == Payload::Tagger && d.vel.length() > r.chase_speed;
+                let jam = if self.jams(i) { r.jam_drain } else { 0.0 };
+                change -= if chase { 2.0 } else { 1.0 } + jam + r.contest_drain * enemy;
             }
-            if d.at.distance(r.base(d.team)) <= r.pad_radius {
+            let at_base = d.at.distance(r.base(d.team)) <= r.pad_radius;
+            // The swap: on the ground at its base for the swap time, a drone gets a full battery.
+            let swapping = r.swap_time > 0.0 && at_base && d.phase == Phase::Ground;
+            self.ground_for[i] = if swapping { self.ground_for[i] + dt } else { 0.0 };
+            if swapping {
+                if reached(self.ground_for[i], r.swap_time) {
+                    self.battery[i] = full;
+                    self.tags_left[i] = r.tags;
+                }
+                continue;
+            }
+            if at_base {
                 change += r.base_recharge;
             } else if let Some(t) = circle
                 && t.kind == Kind::Depot
@@ -660,12 +925,55 @@ impl Game {
         }
     }
 
+    /// Tags (v4): each drone with a tagger and a tag left takes out the nearest enemy drone within
+    /// [`Rules::tag_range`] that it can reach: above the treetops, or over open ground. The tagged
+    /// drone is down; the tagger has shown what it carries.
+    fn fight(&mut self) {
+        let r = self.rules;
+        if r.tag_range <= 0.0 {
+            return;
+        }
+        for i in 0..self.drones.len() {
+            let t = self.drones[i];
+            if t.payload != Payload::Tagger || t.phase != Phase::Flying || self.tags_left[i] == 0 {
+                continue;
+            }
+            let reach = |e: &Drone| (e.at.distance_squared(t.at) + (e.alt - t.alt).powi(2)).sqrt();
+            let target = (0..self.drones.len())
+                .filter(|&j| {
+                    let e = &self.drones[j];
+                    e.team != t.team
+                        && e.phase == Phase::Flying
+                        && reach(e) <= r.tag_range
+                        && (e.alt >= r.treetop || self.map.open(e.at))
+                        && behind(t.at, e, r.tag_cone)
+                })
+                .min_by(|&a, &b| reach(&self.drones[a]).total_cmp(&reach(&self.drones[b])));
+            if let Some(j) = target {
+                // The tagged drone's last picture shows its team the tagger, if its team hears it.
+                if self.heard(j) {
+                    let s =
+                        DroneSighting { at: t.at, alt: t.alt, vel: t.vel, phase: t.phase, time: self.time, seen: true };
+                    self.maps[self.drones[j].team.index()].drones[i] = Some(s);
+                }
+                self.drones[j].phase = Phase::Down;
+                self.down_for[j] = Some(0.0);
+                self.tags_left[i] -= 1;
+                self.revealed[i] = true;
+                if r.tag_net {
+                    self.drones[i].phase = Phase::Down;
+                    self.down_for[i] = Some(0.0);
+                }
+            }
+        }
+    }
+
     /// Drone `i` is on the ground at its base again, with a full battery.
     fn respawn(&mut self, i: usize) {
         let team = self.drones[i].team;
         let k = i % self.rules.drones;
         self.drones[i] = Drone {
-            at: self.rules.base(team) + Vec2::new(0.0, 10.0 * (k as f32 - 2.0)),
+            at: base_spot(&self.rules, team, k),
             alt: 0.0,
             vel: Vec2::ZERO,
             phase: Phase::Ground,
@@ -673,11 +981,15 @@ impl Game {
         };
         self.battery[i] = self.rules.battery(self.drones[i].class);
         self.down_for[i] = None;
+        self.tags_left[i] = self.rules.tags;
     }
 
-    /// Is drone `d` in the circle of the tower at `at`?
+    /// Is drone `d` in the circle of the tower at `at`? A tagger counts for nothing in a circle.
     fn in_circle(&self, d: &Drone, at: Vec2) -> bool {
-        d.phase == Phase::Flying && d.at.distance(at) <= self.rules.circle_radius && d.alt < self.rules.circle_ceiling
+        d.phase == Phase::Flying
+            && d.payload != Payload::Tagger
+            && d.at.distance(at) <= self.rules.circle_radius
+            && d.alt < self.rules.circle_ceiling
     }
 
     fn capture(&mut self, dt: f32) {
@@ -747,23 +1059,25 @@ impl Game {
     /// The same, with or without the team's drones: its sites alone are its towers and its base.
     fn eyes_of(&self, team: Team, with_drones: bool) -> Vec<Eye> {
         let r = &self.rules;
-        // A drone out of contact sends no picture: it sees nothing for its team.
+        // A drone out of contact, or quiet, sends no picture: it sees nothing for its team.
         let drones = self
             .drones
             .iter()
             .enumerate()
-            .filter(|(i, d)| with_drones && d.team == team && d.phase != Phase::Down && !self.jammed[*i])
+            .filter(|(i, d)| with_drones && d.team == team && d.phase != Phase::Down && self.heard(*i))
             .map(|(_, d)| Eye {
                 at: d.at,
+                alt: d.alt,
                 range: r.drone_vision,
                 high: d.phase == Phase::Flying && d.alt >= r.treetop,
             });
         let towers = self.towers.iter().filter(|t| t.holder == Some(team)).map(|t| Eye {
             at: t.at,
+            alt: r.treetop,
             range: r.vision(t.kind),
             high: true,
         });
-        let base = Eye { at: r.base(team), range: r.base_vision, high: false };
+        let base = Eye { at: r.base(team), alt: 0.0, range: r.base_vision, high: false };
         drones.chain(towers).chain([base]).collect()
     }
 
@@ -771,10 +1085,27 @@ impl Game {
     /// trees from an eye that does not look from above: it is seen only along open ground.
     fn sees_drone(&self, eyes: &[Eye], at: Vec2, alt: f32, flying: bool) -> bool {
         let above = flying && alt >= self.rules.treetop;
+        // The weather (v4): nothing sees into or out of the cloud, and no eye sees past the visibility.
+        let cloud = self.weather.cloud_base;
+        if cloud > 0.0 && alt >= cloud {
+            return false;
+        }
         eyes.iter().any(|e| {
             let d = e.at.distance(at);
-            d <= e.range && (above || (e.high && d <= self.rules.look_down) || self.map.line_open(e.at, at))
+            d <= self.seen_within(e) && (above || (e.high && d <= self.rules.look_down) || self.map.line_open(e.at, at))
         })
+    }
+
+    /// How far an eye sees in the weather: nothing from in the cloud, and no farther than the visibility.
+    fn seen_within(&self, e: &Eye) -> f32 {
+        let w = self.weather;
+        if w.cloud_base > 0.0 && e.alt >= w.cloud_base {
+            0.0
+        } else if w.visibility > 0.0 {
+            e.range.min(w.visibility)
+        } else {
+            e.range
+        }
     }
 
     /// The enemy drones (their numbers in the game) that drone `i` sees with its sensor alone: in
@@ -787,6 +1118,7 @@ impl Game {
         }
         let eye = [Eye {
             at: d.at,
+            alt: d.alt,
             range: self.rules.drone_vision,
             high: d.phase == Phase::Flying && d.alt >= self.rules.treetop,
         }];
@@ -805,7 +1137,8 @@ impl Game {
         self.jam(0.0);
         for team in Team::BOTH {
             let eyes = self.eyes(team);
-            let sees_tower = |at: Vec2| eyes.iter().any(|e| e.at.distance(at) <= e.range);
+            let reach: Vec<(Vec2, f32)> = eyes.iter().map(|e| (e.at, self.seen_within(e))).collect();
+            let sees_tower = |at: Vec2| reach.iter().any(|&(p, r)| p.distance(at) <= r);
             let time = self.time;
             let seen: Vec<bool> = self
                 .drones
@@ -813,11 +1146,22 @@ impl Game {
                 .enumerate()
                 .map(|(i, d)| {
                     if d.team == team {
-                        // A team hears from its own drones while they are in contact.
-                        !self.jammed[i]
+                        // A team hears from its own drones while they are in contact and loud.
+                        self.heard(i)
                     } else {
                         d.phase != Phase::Down && self.sees_drone(&eyes, d.at, d.alt, d.phase == Phase::Flying)
                     }
+                })
+                .collect();
+            // Direction finding (v4): a bearing on each loud enemy drone, and two find it.
+            let bearings = self.bearings(team);
+            let seen: Vec<bool> = seen
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let found = bearings.iter().filter(|b| b.drone == i).count();
+                    let loud = self.jams(i) || (self.rules.chase_found > 0.0 && self.chases(i));
+                    s || found >= 2 || (found >= 1 && loud)
                 })
                 .collect();
             // The sites alone (towers and base): what a ground station is told besides its drones' reports.
@@ -839,6 +1183,7 @@ impl Game {
                 }
             }
             let map = &mut self.maps[team.index()];
+            map.bearings = bearings;
             for ((d, s), seen) in self.drones.iter().zip(map.drones.iter_mut()).zip(seen) {
                 if seen {
                     *s = Some(DroneSighting { at: d.at, alt: d.alt, vel: d.vel, phase: d.phase, time, seen: true });
@@ -857,12 +1202,79 @@ impl Game {
     }
 }
 
+impl Game {
+    /// Whether drone `i`'s team hears its telemetry: it is in contact, and loud.
+    pub fn heard(&self, i: usize) -> bool {
+        !self.jammed[i] && self.posture[i] != Posture::Quiet
+    }
+
+    /// Whether drone `i` is a tagger that chases (faster than [`Rules::chase_speed`]).
+    pub fn chases(&self, i: usize) -> bool {
+        let d = &self.drones[i];
+        self.rules.chase_speed > 0.0
+            && d.payload == Payload::Tagger
+            && d.phase == Phase::Flying
+            && d.vel.length() > self.rules.chase_speed
+    }
+
+    /// Whether drone `i` has a jammer, flies, and has it on.
+    pub fn jams(&self, i: usize) -> bool {
+        let d = &self.drones[i];
+        self.rules.jam_bubble > 0.0
+            && d.payload == Payload::Jammer
+            && self.posture[i] == Posture::Jam
+            && d.phase == Phase::Flying
+    }
+
+    /// The bearings `team`'s towers take now: from each fort or spire it holds, on each loud enemy
+    /// drone that flies within [`Rules::df_range`].
+    pub fn bearings(&self, team: Team) -> Vec<Bearing> {
+        if self.rules.df_range <= 0.0 && self.rules.jam_found <= 0.0 && self.rules.chase_found <= 0.0 {
+            return vec![];
+        }
+        let mut out = vec![];
+        for (t, tower) in self.towers.iter().enumerate() {
+            if tower.holder != Some(team) || !matches!(tower.kind, Kind::Fort | Kind::Spire) {
+                continue;
+            }
+            for (i, d) in self.drones.iter().enumerate() {
+                let loud = self.posture[i] != Posture::Quiet && d.phase == Phase::Flying;
+                // A jammer that is on is found from much farther.
+                let range = if self.jams(i) {
+                    self.rules.jam_found
+                } else if self.chases(i) && self.rules.chase_found > 0.0 {
+                    self.rules.chase_found.max(self.rules.df_range)
+                } else {
+                    self.rules.df_range
+                };
+                if d.team != team && loud && d.at.distance(tower.at) <= range {
+                    let to = d.at - tower.at;
+                    out.push(Bearing { tower: t, from: tower.at, drone: i, angle: to.y.atan2(to.x) });
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Something a team sees from.
 struct Eye {
     at: Vec2,
+    /// How high it looks from (m): a tower's top is at the treetops, a base on the ground.
+    alt: f32,
     range: f32,
     /// It looks from above the trees (a tower, a drone above the treetops).
     high: bool,
+}
+
+/// Whether a drone at `at` is behind `e`: within `cone` degrees of its tail (any place if 0, or if
+/// `e` is not moving).
+fn behind(at: Vec2, e: &Drone, cone: f32) -> bool {
+    if cone <= 0.0 || e.vel.length() < 1.0 {
+        return true;
+    }
+    let (tail, to) = (-e.vel.normalize(), (at - e.at).normalize_or_zero());
+    tail.dot(to) >= cone.to_radians().cos()
 }
 
 /// How near (in control, or in seconds of the clock) counts as there: the referee sums in floats.
@@ -871,7 +1283,12 @@ const ENDS: f32 = 1e-4;
 /// A drone that has been out of contact for `silent` s has lost its link at `timeout` s. The time is
 /// summed in floats, many small steps: a hair under the timeout counts.
 pub(crate) fn link_lost(silent: f32, timeout: f32) -> bool {
-    silent >= timeout * (1.0 - 1e-4)
+    reached(silent, timeout)
+}
+
+/// Whether a time summed in many small float steps has reached `limit`: a hair under counts.
+pub(crate) fn reached(elapsed: f32, limit: f32) -> bool {
+    elapsed >= limit * (1.0 - 1e-4)
 }
 
 #[cfg(test)]
@@ -1056,14 +1473,15 @@ mod tests {
 
     #[test]
     fn a_depot_the_team_holds_recharges_unless_the_circle_is_contested_and_a_fort_never_does() {
-        let (mut g, i) = charged(Vec2::new(45.0, -390.0) + Vec2::new(40.0, 0.0), 100.0);
+        let west_at = Game::new(Rules::default()).towers[1].at;
+        let (mut g, i) = charged(west_at + Vec2::new(40.0, 0.0), 100.0);
         let west = g.tower("west");
         g.towers[west].holder = Some(Team::Blue);
         g.towers[west].control = 1.0;
         run(&mut g, 10.0);
         assert!((g.battery[i] - 120.0).abs() < 0.01, "+3 -1: {}", g.battery[i]);
         // An enemy in the circle: contested, no recharge, and the drain is higher.
-        circle(&mut g, Team::Red, 0, Vec2::new(45.0, -390.0));
+        circle(&mut g, Team::Red, 0, west_at);
         g.battery[i] = 100.0;
         run(&mut g, 10.0);
         assert!((g.battery[i] - 75.0).abs() < 0.01, "{}", g.battery[i]);
@@ -1086,6 +1504,486 @@ mod tests {
         assert_eq!(d.alt, 0.0);
         assert!(d.at.distance(g.rules.base(Team::Blue)) < 30.0, "{:?}", d.at);
         assert_eq!(g.battery[i], 240.0);
+    }
+
+    /// A game by the v4 rules, with Blue's first drone at `at` (on the ground if `alt` is None).
+    fn v4_with(at: Vec2, alt: Option<f32>, battery: f32) -> (Game, usize) {
+        let mut g = Game::new(Rules::v4());
+        let i = g.drone(Team::Blue, 0);
+        g.drones[i] = Drone {
+            at,
+            alt: alt.unwrap_or(0.0),
+            phase: if alt.is_some() { Phase::Flying } else { Phase::Ground },
+            ..g.drones[i]
+        };
+        g.battery[i] = battery;
+        (g, i)
+    }
+
+    #[test]
+    fn the_v4_rules_swap_in_30_s_recharge_at_4_over_the_base_and_lose_airframes_from_a_budget_of_20() {
+        let r = Rules::v4();
+        assert_eq!(
+            (r.swap_time, r.base_recharge, r.finite_airframes, r.spare_time, r.budget),
+            (30.0, 4.0, true, 30.0, 20.0)
+        );
+        let d = Rules::default();
+        assert_eq!((d.swap_time, d.finite_airframes, d.budget), (0.0, false, 0.0), "today's game has none of it");
+    }
+
+    #[test]
+    fn a_drone_on_the_ground_at_its_base_for_the_swap_time_gets_a_full_battery_and_not_before() {
+        let base = Rules::v4().base(Team::Blue);
+        let (mut g, i) = v4_with(base, None, 50.0);
+        run(&mut g, 20.0);
+        assert_eq!(g.battery[i], 50.0, "no swap yet, and no slow recharge on the ground");
+        run(&mut g, 10.0);
+        assert_eq!(g.battery[i], 240.0);
+    }
+
+    #[test]
+    fn the_swap_starts_again_when_the_drone_leaves_the_ground() {
+        let base = Rules::v4().base(Team::Blue);
+        let (mut g, i) = v4_with(base, None, 50.0);
+        run(&mut g, 20.0);
+        g.drones[i].phase = Phase::Flying;
+        g.drones[i].alt = 20.0;
+        run(&mut g, 1.0);
+        g.drones[i].phase = Phase::Ground;
+        g.drones[i].alt = 0.0;
+        run(&mut g, 20.0);
+        assert!(g.battery[i] < 240.0, "20 s and 20 s are not one swap: {}", g.battery[i]);
+    }
+
+    #[test]
+    fn a_drone_circling_over_its_base_recharges_slowly_with_the_swap_on() {
+        let base = Rules::v4().base(Team::Blue);
+        let (mut g, i) = v4_with(base, Some(50.0), 100.0);
+        run(&mut g, 10.0);
+        assert!((g.battery[i] - 130.0).abs() < 0.01, "4 a second less 1 a second of flight: {}", g.battery[i]);
+    }
+
+    /// A game by the v4 rules with Blue's first drone at `at`, `alt` high, and the rest at their bases.
+    fn canopy(at: Vec2, alt: f32) -> (Game, usize) {
+        let mut g = Game::new(Rules::v4());
+        let i = g.drone(Team::Blue, 0);
+        g.drones[i] = Drone { at, alt, phase: Phase::Flying, ..g.drones[i] };
+        g.look();
+        (g, i)
+    }
+
+    #[test]
+    fn the_v4_rules_have_a_canopy_of_250_m_and_a_relay_of_300_m() {
+        assert_eq!((Rules::v4().canopy_range, Rules::v4().relay_range), (250.0, 300.0));
+        assert_eq!((Rules::default().canopy_range, Rules::default().relay_range), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_low_drone_far_from_any_radio_of_its_team_is_cut_and_a_high_one_is_not() {
+        let west = Game::new(Rules::v4()).towers[1].at;
+        let (g, i) = canopy(west, 17.0);
+        assert!(g.jammed[i], "low, {} m from the base", west.distance(g.rules.base(Team::Blue)));
+        let (g, i) = canopy(west, 50.0);
+        assert!(!g.jammed[i], "high");
+        let (mut g, i) = canopy(west, 17.0);
+        g.rules.canopy_range = 0.0;
+        g.look();
+        assert!(!g.jammed[i], "with no canopy");
+    }
+
+    #[test]
+    fn a_held_tower_and_the_base_are_radios_for_a_low_drone_within_the_canopy_range() {
+        let (mut g, i) = canopy(Game::new(Rules::v4()).towers[1].at + Vec2::new(0.0, 240.0), 17.0);
+        assert!(g.jammed[i]);
+        g.towers[1].holder = Some(Team::Blue);
+        g.look();
+        assert!(!g.jammed[i], "240 m from a tower Blue holds");
+        g.towers[1].holder = Some(Team::Red);
+        g.look();
+        assert!(g.jammed[i], "a tower Red holds is no radio of Blue's");
+        let base = g.rules.base(Team::Blue);
+        let (g, i) = canopy(base + Vec2::new(240.0, 0.0), 17.0);
+        assert!(!g.jammed[i], "240 m from its base");
+    }
+
+    #[test]
+    fn a_high_friend_in_contact_relays_a_low_drone_within_the_canopy_range_and_a_low_one_only_the_mesh() {
+        let west = Game::new(Rules::v4()).towers[1].at;
+        let (mut g, i) = canopy(west, 17.0);
+        let j = g.drone(Team::Blue, 1);
+        g.drones[j] = Drone { at: west + Vec2::new(0.0, 200.0), alt: 50.0, phase: Phase::Flying, ..g.drones[j] };
+        g.look();
+        assert!(!g.jammed[i], "a high friend 200 m away");
+        g.drones[j].alt = 17.0;
+        g.drones[j].at = west + Vec2::new(0.0, 60.0);
+        g.look();
+        assert!(g.jammed[i] && g.jammed[j], "a low friend that is cut itself relays nothing");
+    }
+
+    #[test]
+    fn a_relay_carries_the_radio_300_m_into_a_shadow() {
+        let mut g = Game::new(Rules::v4());
+        let red = g.towers[4].at;
+        let (i, j) = (g.drone(Team::Blue, 0), g.drone(Team::Blue, 1));
+        g.drones[i] = Drone { at: red + Vec2::new(-100.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+        g.drones[j] = Drone { at: red + Vec2::new(-380.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[j] };
+        g.look();
+        assert!(g.jammed[i], "a friend 280 m away is no relay");
+        g.drones[j].payload = Payload::Relay;
+        g.look();
+        assert!(!g.jammed[i], "a relay 280 m away is");
+    }
+
+    #[test]
+    fn a_quiet_drone_is_in_contact_but_its_team_neither_hears_it_nor_sees_through_it() {
+        let mut g = Game::new(Rules::v4());
+        let (i, scout) = (g.drone(Team::Blue, 0), g.drone(Team::Red, 0));
+        g.drones[i] = Drone { at: Vec2::new(-100.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+        g.step(0.1);
+        g.posture[i] = Posture::Quiet;
+        g.step(0.1);
+        g.drones[i].at = Vec2::new(0.0, 0.0);
+        g.drones[scout] = Drone { at: Vec2::new(50.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[scout] };
+        g.step(0.1);
+        assert!(!g.jammed[i], "it hears its orders");
+        let own = g.maps[0].drones[i].unwrap();
+        assert!(!own.seen && own.at != Vec2::ZERO, "its team has where it last heard from it: {own:?}");
+        assert!(g.maps[0].drones[scout].is_none_or(|s| !s.seen), "its camera adds nothing to the map");
+        let v = g.view(Team::Blue);
+        assert!(v.drones[0].linked && !v.drones[0].heard && v.drones[0].at != Vec2::ZERO);
+        g.posture[i] = Posture::Loud;
+        g.step(0.1);
+        assert!(g.maps[0].drones[i].unwrap().seen && g.maps[0].drones[scout].unwrap().seen);
+    }
+
+    #[test]
+    fn a_quiet_drone_reports_no_battery_and_goes_loud_at_its_bingo() {
+        let (mut g, i) = canopy(Vec2::new(-200.0, 0.0), 50.0);
+        g.battery[i] = 100.0;
+        g.reported[i] = 100.0;
+        g.posture[i] = Posture::Quiet;
+        run(&mut g, 10.0);
+        assert_eq!(g.reported[i], 100.0, "it sent nothing");
+        run(&mut g, 31.0);
+        assert_eq!(g.posture[i], Posture::Loud, "at {} s it goes loud", g.battery[i]);
+        assert!((g.reported[i] - g.battery[i]).abs() < 1e-3, "and reports again");
+    }
+
+    /// Blue's first drone, a tagger, high at `at`; the Red scout at `at + off`, `alt` high.
+    fn duel(at: Vec2, off: Vec2, alt: f32) -> (Game, usize, usize) {
+        let mut g = Game::new(Rules::v4());
+        let (i, j) = (g.drone(Team::Blue, 0), g.drone(Team::Red, 0));
+        g.drones[i] = Drone { at, alt: 24.0, phase: Phase::Flying, payload: Payload::Tagger, ..g.drones[i] };
+        g.drones[j] = Drone { at: at + off, alt, phase: Phase::Flying, ..g.drones[j] };
+        (g, i, j)
+    }
+
+    #[test]
+    fn the_v4_rules_tag_at_8_m_with_two_tags() {
+        assert_eq!((Rules::v4().tag_range, Rules::v4().tags), (8.0, 2));
+        assert_eq!(Rules::default().tag_range, 0.0);
+    }
+
+    #[test]
+    fn a_tagger_takes_out_an_enemy_within_range_above_the_trees_and_shows_what_it_is() {
+        let (mut g, i, j) = duel(Vec2::new(-200.0, 0.0), Vec2::new(5.0, 0.0), 28.0);
+        g.step(0.1);
+        assert_eq!(g.drones[j].phase, Phase::Down);
+        assert_eq!(g.tags_left[i], 1);
+        let v = g.view(Team::Red);
+        let me = v.enemies.iter().find(|e| e.k == 0).expect("Red saw it");
+        assert_eq!((me.class, me.payload), (Some(Class::Standard), Some(Payload::Tagger)));
+        let (mut far, _, j) = duel(Vec2::new(-200.0, 0.0), Vec2::new(9.0, 0.0), 24.0);
+        far.step(0.1);
+        assert_eq!(far.drones[j].phase, Phase::Flying, "9 m is too far");
+        let (mut empty, i, j) = duel(Vec2::new(-200.0, 0.0), Vec2::new(5.0, 0.0), 24.0);
+        empty.tags_left[i] = 0;
+        empty.step(0.1);
+        assert_eq!(empty.drones[j].phase, Phase::Flying, "no tags left");
+        assert!(empty.view(Team::Red).enemies.iter().all(|e| e.payload.is_none()), "it has not shown it");
+    }
+
+    #[test]
+    fn a_low_drone_is_safe_from_tags_under_the_trees_but_not_over_open_ground() {
+        let g = Game::new(Rules::v4());
+        let forest = (0..400).map(|k| Vec2::new(-300.0, -200.0 + k as f32)).find(|&p| !g.map.open(p)).unwrap();
+        let (mut under, _, j) = duel(forest, Vec2::ZERO, 17.0);
+        under.step(0.1);
+        assert_eq!(under.drones[j].phase, Phase::Flying, "under the trees");
+        let lane = g.map.lanes[0].at(150.0);
+        assert!(g.map.open(lane));
+        let (mut open, _, j) = duel(lane, Vec2::ZERO, 17.0);
+        open.step(0.1);
+        assert_eq!(open.drones[j].phase, Phase::Down, "low over a lane");
+    }
+
+    #[test]
+    fn a_tagger_counts_for_nothing_in_a_circle_and_a_swap_rearms_it() {
+        let mut g = Game::new(Rules::v4());
+        let i = g.drone(Team::Blue, 0);
+        let west = g.towers[1].at;
+        g.drones[i] = Drone {
+            at: west + Vec2::new(30.0, 0.0),
+            alt: 17.0,
+            phase: Phase::Flying,
+            payload: Payload::Tagger,
+            ..g.drones[i]
+        };
+        run(&mut g, 10.0);
+        assert_eq!((g.towers[1].control, g.towers[1].contested), (0.0, false));
+        let base = g.rules.base(Team::Blue);
+        g.drones[i] = Drone { at: base, alt: 0.0, phase: Phase::Ground, ..g.drones[i] };
+        g.tags_left[i] = 0;
+        run(&mut g, 30.0);
+        assert_eq!(g.tags_left[i], 2);
+    }
+
+    #[test]
+    fn a_tagger_faster_than_the_chase_speed_uses_twice_the_battery() {
+        assert_eq!(Rules::v4().chase_speed, 20.0);
+        let (mut g, i, _) = duel(Vec2::new(-200.0, 0.0), Vec2::new(300.0, 0.0), 50.0);
+        g.battery[i] = 100.0;
+        g.drones[i].vel = Vec2::new(22.0, 0.0);
+        run(&mut g, 10.0);
+        assert!((g.battery[i] - 80.0).abs() < 0.01, "{}", g.battery[i]);
+        g.drones[i].vel = Vec2::new(16.0, 0.0);
+        run(&mut g, 10.0);
+        assert!((g.battery[i] - 70.0).abs() < 0.01, "cruising: {}", g.battery[i]);
+    }
+
+    /// The Red scout with a jammer, `posture`, 50 m from Blue's first drone high at (-200, 0).
+    fn jamming(posture: Posture, payload: Payload) -> (Game, usize, usize) {
+        let mut g = Game::new(Rules::v4());
+        let (i, j) = (g.drone(Team::Blue, 0), g.drone(Team::Red, 0));
+        g.drones[i] = Drone { at: Vec2::new(-200.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+        g.drones[j] = Drone { at: Vec2::new(-150.0, 0.0), alt: 50.0, phase: Phase::Flying, payload, ..g.drones[j] };
+        g.posture[j] = posture;
+        g.look();
+        (g, i, j)
+    }
+
+    #[test]
+    fn the_v4_rules_jam_100_m_are_found_from_800_m_and_use_half_again_the_battery() {
+        let r = Rules::v4();
+        assert_eq!((r.jam_bubble, r.jam_found, r.jam_drain), (100.0, 800.0, 0.5));
+    }
+
+    #[test]
+    fn a_jammer_that_is_on_cuts_the_enemy_near_it_and_is_heard_by_its_own_team() {
+        let (g, i, j) = jamming(Posture::Jam, Payload::Jammer);
+        assert!(g.jammed[i], "the Blue drone 50 m away is cut");
+        assert!(g.heard(j), "a jamming drone is loud");
+        let (g, i, _) = jamming(Posture::Loud, Payload::Jammer);
+        assert!(!g.jammed[i], "a jammer that is off");
+        let (g, i, _) = jamming(Posture::Jam, Payload::Camera);
+        assert!(!g.jammed[i], "no jammer to switch on");
+    }
+
+    #[test]
+    fn one_tower_finds_a_jammer_that_is_on_from_800_m_and_it_shows_what_it_carries() {
+        let (mut g, _, j) = jamming(Posture::Jam, Payload::Jammer);
+        g.rules.df_range = 0.0;
+        let home = g.towers[0].at;
+        g.drones[j].at = home + Vec2::new(0.0, 700.0);
+        g.look();
+        let s = g.maps[0].drones[j].expect("found by the Blue home tower alone");
+        assert!(s.seen);
+        assert_eq!(g.view(Team::Blue).enemies.iter().find(|e| e.k == 0).and_then(|e| e.payload), Some(Payload::Jammer));
+    }
+
+    #[test]
+    fn a_jammer_that_is_on_uses_half_again_the_battery() {
+        let (mut g, _, j) = jamming(Posture::Jam, Payload::Jammer);
+        g.battery[j] = 100.0;
+        run(&mut g, 10.0);
+        assert!((g.battery[j] - 85.0).abs() < 0.01, "{}", g.battery[j]);
+    }
+
+    /// Blue sees the Red scout high, 100 m from the Blue home tower, in `weather`?
+    fn sees_scout(weather: Weather, alt: f32) -> bool {
+        let mut g = Game::new(Rules::v4());
+        g.weather = weather;
+        let j = g.drone(Team::Red, 0);
+        g.drones[j] = Drone { at: g.towers[0].at + Vec2::new(0.0, 100.0), alt, phase: Phase::Flying, ..g.drones[j] };
+        g.look();
+        g.maps[0].drones[j].is_some_and(|s| s.seen)
+    }
+
+    #[test]
+    fn a_drone_in_the_cloud_is_unseen_and_poor_visibility_shortens_every_eye() {
+        assert!(sees_scout(Weather::default(), 50.0), "a clear day");
+        assert!(!sees_scout(Weather { cloud_base: 40.0, ..Weather::default() }, 50.0), "in the cloud");
+        assert!(sees_scout(Weather { cloud_base: 60.0, ..Weather::default() }, 50.0), "under the cloud");
+        assert!(!sees_scout(Weather { visibility: 80.0, ..Weather::default() }, 50.0), "100 m in 80 m of visibility");
+        assert!(sees_scout(Weather { visibility: 120.0, ..Weather::default() }, 50.0));
+    }
+
+    #[test]
+    fn a_drone_in_the_cloud_sees_nothing() {
+        let mut g = Game::new(Rules::v4());
+        g.weather.cloud_base = 40.0;
+        let (i, j) = (g.drone(Team::Blue, 0), g.drone(Team::Red, 0));
+        g.drones[i] = Drone { at: Vec2::new(0.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+        g.drones[j] = Drone { at: Vec2::new(60.0, 0.0), alt: 30.0, phase: Phase::Flying, ..g.drones[j] };
+        g.look();
+        assert!(g.maps[0].drones[j].is_none_or(|s| !s.seen), "Blue's eye is in the cloud");
+        assert!(g.drone_senses(i).is_empty());
+    }
+
+    #[test]
+    fn with_a_net_the_tagger_goes_down_with_its_quarry() {
+        let (mut g, i, j) = duel(Vec2::new(-200.0, 0.0), Vec2::new(5.0, 0.0), 28.0);
+        g.rules.tag_net = true;
+        g.step(0.1);
+        assert_eq!((g.drones[i].phase, g.drones[j].phase), (Phase::Down, Phase::Down));
+    }
+
+    #[test]
+    fn a_chasing_tagger_is_found_by_one_tower_when_the_rule_says_so() {
+        let (mut g, i, _) = duel(Vec2::new(-200.0, 0.0), Vec2::new(300.0, 0.0), 50.0);
+        g.drones[i].vel = Vec2::new(22.0, 0.0);
+        g.rules.df_range = 0.0;
+        (g.towers[4].holder, g.towers[4].control) = (Some(Team::Red), -1.0);
+        g.drones[i].at = g.towers[4].at + Vec2::new(0.0, -700.0);
+        g.look();
+        assert!(g.maps[1].drones[i].is_none_or(|s| !s.seen), "not found without the rule");
+        g.rules.chase_found = 800.0;
+        g.look();
+        assert!(g.maps[1].drones[i].is_some_and(|s| s.seen), "found by one tower while it chases");
+        g.drones[i].vel = Vec2::new(16.0, 0.0);
+        g.maps[1].drones[i] = None;
+        g.look();
+        assert!(g.maps[1].drones[i].is_none(), "not while it cruises");
+    }
+
+    #[test]
+    fn a_heavy_drone_can_cost_more() {
+        let r = Rules::v4();
+        assert_eq!(r.heavy_cost, 6.0, "the v4 price: a weight of 2 for twice a standard drone");
+        assert_eq!(Airframe::plain(Class::Heavy).cost_in(&r), 6.0);
+        assert_eq!(Airframe::new(Class::Heavy, Payload::Jammer).cost_in(&r), 8.0);
+        assert_eq!(Airframe::plain(Class::Heavy).cost_in(&Rules::default()), 4.0, "today's price");
+    }
+
+    #[test]
+    fn a_tagger_can_cost_more() {
+        let r = Rules { tagger_cost: 3.0, ..Rules::v4() };
+        let a = Airframe::new(Class::Light, Payload::Tagger);
+        assert_eq!((a.cost(), a.cost_in(&r)), (3.0, 5.0));
+        let mut l = Loadout::squad(&r);
+        l.airframes[4] = a;
+        l.airframes.push(Airframe::plain(Class::Light));
+        assert!(l.check(&Rules::v4()).is_ok() && l.check(&r).is_err(), "20 at the price of 1, 22 at 3");
+    }
+
+    #[test]
+    fn with_a_cone_a_tag_is_only_from_behind() {
+        // The quarry flies east; the tagger 5 m behind it (west), or 5 m ahead of it (east).
+        let tag = |off: Vec2| {
+            let (mut g, _, j) = duel(Vec2::new(-200.0, 0.0), off, 24.0);
+            g.rules.tag_cone = 60.0;
+            g.drones[j].vel = Vec2::new(0.0, 16.0);
+            g.step(0.1);
+            g.drones[j].phase == Phase::Down
+        };
+        assert!(tag(Vec2::new(0.0, 5.0)), "from behind");
+        assert!(!tag(Vec2::new(0.0, -5.0)), "head on");
+        assert!(!tag(Vec2::new(5.0, 0.0)), "from the side");
+    }
+
+    #[test]
+    fn a_tagged_drone_is_a_lost_airframe() {
+        let (mut g, _, j) = duel(Vec2::new(-200.0, 0.0), Vec2::new(5.0, 0.0), 28.0);
+        g.spares[1] = vec![Airframe::plain(Class::Heavy)];
+        run(&mut g, 31.0);
+        assert_eq!((g.drones[j].phase, g.drones[j].class), (Phase::Ground, Class::Heavy), "the spare");
+    }
+
+    /// The Red scout high at `at`, Blue holding the centre if `centre`.
+    fn found(at: Vec2, centre: bool, posture: Posture) -> Game {
+        let mut g = Game::new(Rules::v4());
+        let scout = g.drone(Team::Red, 0);
+        g.drones[scout] = Drone { at, alt: 50.0, phase: Phase::Flying, ..g.drones[scout] };
+        g.posture[scout] = posture;
+        if centre {
+            (g.towers[2].holder, g.towers[2].control) = (Some(Team::Blue), 1.0);
+        }
+        g.look();
+        g
+    }
+
+    #[test]
+    fn a_held_fort_or_spire_takes_a_bearing_on_a_loud_enemy_within_400_m() {
+        assert_eq!(Rules::v4().df_range, 400.0);
+        let home = Game::new(Rules::v4()).towers[0].at;
+        let at = home + Vec2::new(0.0, 300.0);
+        let g = found(at, false, Posture::Loud);
+        let b: Vec<_> = g.maps[0].bearings.iter().filter(|b| b.drone == g.drone(Team::Red, 0)).collect();
+        assert_eq!(b.len(), 1, "the Blue home tower alone: {b:?}");
+        assert_eq!(b[0].tower, 0);
+        assert!((b[0].angle - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "due east: {}", b[0].angle);
+        assert!(g.maps[0].drones[g.drone(Team::Red, 0)].is_none(), "one bearing is no place");
+        let far = found(home + Vec2::new(0.0, 450.0), false, Posture::Loud);
+        assert!(far.maps[0].bearings.is_empty(), "too far");
+        let quiet = found(at, false, Posture::Quiet);
+        assert!(quiet.maps[0].bearings.is_empty(), "quiet");
+        let mut none = found(at, false, Posture::Loud);
+        none.rules.df_range = 0.0;
+        none.look();
+        assert!(none.maps[0].bearings.is_empty(), "no direction finding in today's game");
+    }
+
+    #[test]
+    fn two_bearings_on_a_drone_put_it_on_the_map_and_a_depot_takes_none() {
+        let t = Game::new(Rules::v4()).towers;
+        let at = (t[0].at + t[2].at) / 2.0 + Vec2::new(0.0, 160.0);
+        let g = found(at, true, Posture::Loud);
+        let scout = g.drone(Team::Red, 0);
+        assert_eq!(g.maps[0].bearings.iter().filter(|b| b.drone == scout).count(), 2);
+        let s = g.maps[0].drones[scout].expect("found");
+        assert!(s.seen && s.at == at);
+        let mut depot = Game::new(Rules::v4());
+        (depot.towers[1].holder, depot.towers[1].control) = (Some(Team::Blue), 1.0);
+        let i = depot.drone(Team::Red, 0);
+        depot.drones[i] =
+            Drone { at: t[1].at + Vec2::new(300.0, 0.0), alt: 50.0, phase: Phase::Flying, ..depot.drones[i] };
+        depot.look();
+        assert!(depot.maps[0].bearings.iter().all(|b| b.tower != 1), "a depot takes no bearing");
+    }
+
+    #[test]
+    fn a_lost_drone_is_replaced_by_the_next_spare_after_the_spare_time() {
+        let mid = Vec2::new(0.0, 100.0);
+        let (mut g, i) = v4_with(mid, Some(17.0), 1.0);
+        g.spares[0] = vec![Airframe::new(Class::Light, Payload::Tagger), Airframe::plain(Class::Heavy)];
+        run(&mut g, 2.0);
+        assert_eq!(g.drones[i].phase, Phase::Down);
+        run(&mut g, 30.0);
+        assert_eq!(g.drones[i].phase, Phase::Ground);
+        assert_eq!((g.drones[i].class, g.drones[i].payload), (Class::Light, Payload::Tagger));
+        assert_eq!(g.battery[i], 150.0, "a light drone's full battery");
+        assert_eq!(g.spares[0], vec![Airframe::plain(Class::Heavy)]);
+    }
+
+    #[test]
+    fn a_lost_drone_with_no_spare_stays_down() {
+        let (mut g, i) = v4_with(Vec2::new(0.0, 100.0), Some(17.0), 1.0);
+        run(&mut g, 300.0);
+        assert_eq!(g.drones[i].phase, Phase::Down);
+    }
+
+    #[test]
+    fn a_game_starts_with_each_teams_loadout_and_refuses_one_the_rules_do_not_allow() {
+        let r = Rules::v4();
+        let mut blue = Loadout::squad(&r);
+        blue.airframes[4] = Airframe::new(Class::Light, Payload::Tagger);
+        blue.airframes.push(Airframe::plain(Class::Light));
+        let red = Loadout::squad(&r);
+        let g = Game::with_loadouts(r, [&blue, &red]).unwrap();
+        assert_eq!(g.drones[4].payload, Payload::Tagger);
+        assert_eq!(g.spares, [vec![Airframe::plain(Class::Light)], vec![]]);
+        let over = Loadout { airframes: vec![Airframe::plain(Class::Heavy); 6] };
+        assert!(Game::with_loadouts(r, [&over, &red]).is_err(), "24 is over 20");
     }
 
     #[test]

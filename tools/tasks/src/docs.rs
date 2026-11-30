@@ -32,14 +32,16 @@ pub const SUITE_SECS: u64 = 120;
 /// for a slower box.
 /// Revisit this when the games get cheaper, or the plan can use fewer of them.
 pub const LEAGUE_SECS: u64 = 900;
-/// What each run of the sim gets (`SIM001_SUITE_BUDGET`): it plays 24 tests in a window, ~135 s
-/// alone, and the hover tutorial of the VTOL and the Seeker 3 takes ~70 s of that on its own.
-pub const SIM_SECS: u64 = 240;
+/// What each run of the sim gets (`SIM001_SUITE_BUDGET`): it plays 28 tests in a window, ~140 s
+/// alone, and the hover tutorial of the VTOL and the Seeker 3 takes ~70 s of that on its own. In
+/// a docs run on a busy machine (2026-11-21) the plain sim's tests ran slower and one failed and
+/// was tried again, and 240 s ran out with seven tests left. 450 s leaves room for that.
+pub const SIM_SECS: u64 = 450;
 /// What the Towers commander app gets: each test of it is on a game server of its own, and the
 /// 3D view of a game takes about 2.5 minutes to load the valley, which the test of the cameras
-/// waits for. The suite takes ~460 s (22 tests, the advisor's among them); 750 s leaves room for a
-/// slower box.
-pub const COMMAND_SECS: u64 = 750;
+/// waits for, as do the portrait's and the moving valley's (~115 s each). The suite took ~700 s
+/// in a docs run (2026-11-21, 24 tests); 1000 s leaves room for a slower box.
+pub const COMMAND_SECS: u64 = 1000;
 /// What the console's suite gets (`tasks console`, which is a task of its own): its tests fly a
 /// plane against a real ArduPilot, and a fresh plane takes a minute. The tutorials that fly take 5
 /// to 10 minutes each, twice when they fail (the runner tries a failed test once more), and the
@@ -121,9 +123,14 @@ pub fn steps(root: &Path) -> Vec<Step> {
     test_build.extend(["--test", "acceptance"]);
     out.push(cargo("build the tests", root, &test_build, 3600));
     out.push(cargo("build the sim", root, &["build", "--release"], 3600));
-    for (name, dir) in [("build the launcher", "launcher"), ("build the Towers commander app", "command")] {
-        out.push(cargo(name, &root.join("domains/teleoperation").join(dir), &["build", "--release"], 3600));
-    }
+    // The launcher is the root's own program; the commander app is its package's.
+    out.push(cargo("build the launcher", root, &["build", "--release", "--bin", "sim001_launcher"], 3600));
+    out.push(cargo(
+        "build the Towers commander app",
+        &root.join("domains/teleoperation/command"),
+        &["build", "--release"],
+        3600,
+    ));
 
     out.push(acceptance("the domains with no window", root, &docs_env, WINDOWLESS, SUITE_SECS));
     // The league plays its games in the fast arena: it is the one suite with a budget of its own.
@@ -156,8 +163,13 @@ pub fn steps(root: &Path) -> Vec<Step> {
     // The sim with a flight controller: it flies from its sticks while ArduPilot steps the physics beside it.
     out.push(sim_step("the sim with a flight controller", &["--aircraft", "t1s-vtol", "--direct"]));
 
-    let app = |name: &'static str, dir: &str, extra: &[&str], secs: u64| {
-        let mut args = s(&["run", "--release", "--"]);
+    // `dir` is where `cargo run` runs; `bin` picks the program there, if it is not the only one.
+    let app = |name: &'static str, dir: &Path, bin: Option<&str>, extra: &[&str], secs: u64| {
+        let mut args = s(&["run", "--release"]);
+        if let Some(b) = bin {
+            args.extend(s(&["--bin", b]));
+        }
+        args.push("--".into());
         args.extend(s(extra));
         args.extend(s(&["--expect", "--docs", &docs_arg]));
         suite_for(
@@ -165,7 +177,7 @@ pub fn steps(root: &Path) -> Vec<Step> {
                 name,
                 program: "cargo".into(),
                 args,
-                dir: root.join("domains/teleoperation").join(dir),
+                dir: dir.to_path_buf(),
                 env: vec![],
                 limit: Duration::ZERO,
                 may_fail: true,
@@ -174,9 +186,9 @@ pub fn steps(root: &Path) -> Vec<Step> {
         )
     };
     // The launcher's window, with a stand-in for each program it starts.
-    out.push(app("the launcher", "launcher", &[], SUITE_SECS));
+    out.push(app("the launcher", root, Some("sim001_launcher"), &[], SUITE_SECS));
     // The commander app of Towers, each test on a fresh game of its own server.
-    out.push(app("the Towers commander app", "command", &[], COMMAND_SECS));
+    out.push(app("the Towers commander app", &root.join("domains/teleoperation/command"), None, &[], COMMAND_SECS));
     out.push(the_manual(root, &docs_arg));
     out
 }

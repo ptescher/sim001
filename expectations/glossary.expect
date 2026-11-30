@@ -388,6 +388,22 @@ Term: Captain
   The computer in the seat of a team in [[Towers]]: `recreation_towers::Commander`. It reads
   the map of its team and gives each drone an order. The [[league]] makes better captains.
 
+Term: Formation
+  In the [[table of a game]], one way to play [[Towers]]: a fixed post for each drone (all five at
+  the centre, two on each flank, a raid on the enemy home), or a [[captain]] that reacts.
+
+Term: Table of a game
+  Each [[formation]] against each other formation, on both sides of each seed: a cell is the mean
+  score of the row over the column. `cognition_league nash` makes it.
+
+Term: Equilibrium
+  The mix of [[formation]]s that no formation can beat on average: a Nash equilibrium of the
+  [[table of a game]]. A wide equilibrium, with many formations in it, means that no one plan wins.
+
+Term: Cycle share
+  How much of the [[table of a game]] is cycles (A beats B, B beats C, C beats A) and not a
+  ranking: 0 % is a pure ranking, 100 % is pure rock, paper, scissors.
+
 Term: Commander
   In [[Towers]], what gives the orders of a team: one for each team. It sees only the map of its
   team, and gives a drone an order and its [[queue]]. It is a computer ([[captain]]) or a person at
@@ -406,7 +422,7 @@ Term: Advisor
 Term: Proposal
   In [[Towers]], what an [[advisor]] sends to a [[commander]]: one order for a drone, the
   [[queue]] that goes with it, the points that the advisor expects to gain by it, and the time
-  after which it is stale. A computer commander takes a proposal that gains more than 5 points
+  after which it is stale. A computer commander takes a proposal that gains more than 40 points
   and is not stale. A person takes a proposal with a click on its line in the ADVISOR panel, or
   with the key Y.
 
@@ -482,6 +498,43 @@ Term: Depot
 Term: Outpost
   In [[Towers]], a small tower on a lane of the chain, between a home tower and the centre or a
   flank tower. It gives one point each second. It blocks the radio of the enemy 50 m round it.
+
+Term: v4 rules
+  In [[Towers]], the rules that make the game a test of many decisions (`Rules::v4()`): a
+  [[loadout]], the [[battery swap]], finite airframes, the canopy and the radio, loud and quiet
+  drones, taggers, jammers and the weather. Today's game has them off.
+
+Term: Jammer
+  In [[Towers]] with the [[v4 rules]], a payload of a standard or a heavy drone. When it is on, the
+  enemy drones within 100 m of it are out of contact. One enemy tower finds it from 800 m.
+
+Term: Tagger
+  In [[Towers]] with the [[v4 rules]], a payload of a light or a standard drone: it tags an enemy
+  drone within 8 m, and the tagged drone is down. It has two tags, and two more at each
+  [[battery swap]].
+
+Term: Loud
+  In [[Towers]] with the [[v4 rules]], a drone that sends its telemetry and its picture to its
+  team. The enemy can take a [[bearing]] on it.
+
+Term: Quiet
+  In [[Towers]] with the [[v4 rules]], a drone that sends nothing. It still hears its orders.
+
+Term: Bearing
+  In [[Towers]] with the [[v4 rules]], the direction from a tower to a [[loud]] enemy drone. Two
+  bearings on one drone show where it is.
+
+Term: Relay
+  In [[Towers]] with the [[v4 rules]], a payload of a standard or a heavy drone: it carries the
+  radio of its friends 300 m, in the forest and in a [[radio shadow]].
+
+Term: Battery swap
+  In [[Towers]] with the [[v4 rules]], a drone that is on the ground at its base for 30 s gets a
+  full [[battery]].
+
+Term: Loadout
+  In [[Towers]] with the [[v4 rules]], the airframes and payloads that a team chooses before the
+  game, from a budget. The first five fly, and the rest are spares. The enemy does not see it.
 
 Term: Battery
   In [[Towers]], the seconds that a drone can still fly. A flying drone uses 1 s each second, and

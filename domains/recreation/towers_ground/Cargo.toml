@@ -17,6 +17,7 @@ name = "towers_commander"
 path = "src/bin/towers_commander.rs"
 
 [dependencies]
+sim001_cli.workspace = true
 recreation_towers = { path = "../towers" }
 simulation_sitl = { path = "../../simulation/sitl" }
 cognition_agent = { path = "../../cognition/agent" }

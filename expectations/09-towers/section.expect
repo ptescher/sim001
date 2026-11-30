@@ -11,8 +11,10 @@ Section: Towers
   the start, each team holds its home tower. The centre tower and the two flank towers are
   neutral.
 
-  The field is in a valley with a forest and a lake. Three [[lane]]s cut through the forest
-  from one home tower to the other. A drone can fly high over the forest, or [[low]] along the
+  The field is in a valley with a forest and two lakes. Three [[lane]]s cut through the forest
+  from one home tower to the other. Red's half of the valley is Blue's turned half round the
+  centre: the towers, the lanes, the lakes, the forest and the mountains. Neither side has the
+  better ground. A drone can fly high over the forest, or [[low]] along the
   lanes, where the trees hide it.
 
   You do not fly the drones with sticks. You command your team from the commander app: you
@@ -98,7 +100,7 @@ Vocabulary:
   State: the Blue drones in the Blue west outpost circle are 0..1
     Set: send a Blue drone to the Blue west outpost until it circles it
   # What Blue knows: the map of the Blue team.
-  State: the Red scout is at its base | near a Blue drone | far from anything Blue | near the Blue home tower | low in the east lane, near the first Blue drone | high over the east lane, near the first Blue drone | low in the mid lane, ahead of the first Blue drone | low over the lake | 50 m from the first Blue drone
+  State: the Red scout is at its base | near a Blue drone | far from anything Blue | near the Blue home tower | low in the east lane, near the first Blue drone | high over the east lane, near the first Blue drone | low in the mid lane, ahead of the first Blue drone | low over the lake | 50 m from the first Blue drone | high between the Blue home tower and the centre tower | 5 m from the first Blue drone | low under the trees, 7 m below the first Blue drone
     Shows: 50 m from the first Blue drone: the Red scout flies 50 m high, 50 m east of the place where the first Blue drone is near the Red home tower
     Shows: at its base: the Red scout is on the ground at the Red base
     Shows: near a Blue drone: the Red scout flies 100 m from a Blue drone, over the middle of the field
@@ -138,6 +140,9 @@ Vocabulary:
     Shows: seen: the Blue map shows the Red scout where it is now
     Shows: last seen: the Blue map shows the Red scout dim, where Blue last saw it, with the time since then
     Shows: unknown: the Blue map does not show the Red scout
+  State: the Red scout on the Red map is spotted | not spotted
+    Shows: spotted: the Red map marks the Red scout: Blue sees it
+    Shows: not spotted: the Red map does not mark the Red scout
   State: the age of the Red scout on the Blue map is 0..600 s
     Shows: the Blue map shows the Red scout with the age {value} s
   State: the east tower on the Blue map is held by Blue | held by Red | neutral
@@ -148,10 +153,16 @@ Vocabulary:
     Say: wait 3 seconds
   Event: the game runs for 10 seconds
     Say: wait 10 seconds
+  Event: the game runs for 90 seconds
+    Say: wait 90 seconds
   Event: the game runs for 110 seconds
     Say: wait 110 seconds
   Event: the game runs for 15 seconds
     Say: wait 15 seconds
+  Event: the game runs for 30 seconds
+    Say: wait 30 seconds
+  Event: the game runs for 40 seconds
+    Say: wait 40 seconds
   Event: the game runs for 45 seconds
     Say: wait 45 seconds
   Event: the game runs for 20 seconds
@@ -191,7 +202,7 @@ Vocabulary:
   Event: the first Blue drone flies into the radio shadow for 10 seconds
     Say: order the first Blue drone to fly to a point 100 m from the Red home tower, and wait 10 seconds
   # The mesh: a second Blue drone that relays the radio.
-  State: the second Blue drone is at its base | 130 m from the Red home tower | 210 m from the Red home tower | 230 m from the Red home tower
+  State: the second Blue drone is at its base | 130 m from the Red home tower | 210 m from the Red home tower | 230 m from the Red home tower | high over the west tower
     Shows: 130 m from the Red home tower: the second Blue drone flies 50 m high, 130 m east of the Red home tower
     Shows: 210 m from the Red home tower: the second Blue drone flies 50 m high, 210 m east of the Red home tower, outside the radio shadow
     Shows: 230 m from the Red home tower: the second Blue drone flies 50 m high, 230 m east of the Red home tower
@@ -211,6 +222,84 @@ Vocabulary:
     Shows: the Blue map shows the battery that B1 last reported, {value} s, with its age
   State: the condition of the first Blue drone is flying | down | on the ground
     Shows: down: B1 is out of the game, and the card of B1 shows DOWN
+  # The v4 rules: the canopy and the radio.
+  State: the canopy is off | on
+    Set: {value}
+    Shows: on: a drone below the treetops is in contact only within 250 m of its base, a tower of its team, or a friend above the trees
+  State: the payload of the second Blue drone is a camera | a relay
+    Set: give the second Blue drone {value} in the loadout
+    Shows: a relay: the card of B2 shows RELAY
+  # The v4 rules: loud and quiet drones, and direction finding.
+  State: the direction finding is off | on
+    Set: {value}
+    Shows: on: a fort or the spire that a team holds takes a bearing on each loud enemy drone within 400 m
+  State: the emission of the first Blue drone is loud | quiet | jamming
+    Set: select B1 and press {value}
+    Shows: quiet: the card of B1 shows QUIET. B1 hears orders, and sends no telemetry and no picture
+  State: the emission of the Red scout is loud | quiet | jamming
+    Shows: quiet: Red's scout sends nothing
+  State: the bearings on the Red scout are 0..5
+    Shows: the Blue map shows {value} lines from Blue's towers towards the Red scout
+  Event: the first Blue drone flies quiet for 10 seconds
+    Say: wait 10 seconds while B1 flies quiet
+  Event: the first Blue drone flies to the west circle
+    Say: send B1 to the west tower, and wait until it circles the tower low
+  # The v4 rules: the weather.
+  Event: the Red scout circles near the Blue home tower for 10 seconds
+    Say: wait 10 seconds while the Red scout circles 100 m from the Blue home tower
+  State: the cloud base is none | 40 m
+    Set: {value}
+    Shows: 40 m: the forecast in the Blue panel says CLOUD 40 M
+  State: the visibility is unlimited | 80 m
+    Set: {value}
+    Shows: 80 m: the forecast in the Blue panel says VIS 80 M
+  # The v4 rules: jammers.
+  State: the jammers are off | on
+    Set: {value}
+    Shows: on: a drone with a jammer that is on cuts the radio of the enemy drones within 100 m
+  State: the payload of the Red scout is a camera | a jammer
+    Shows: a jammer: the Red scout carries a jammer
+  Event: the first Blue drone jams for 10 seconds
+    Say: select B1, press JAM, and wait 10 seconds
+  # The v4 rules: tags.
+  State: the tags are off | on
+    Set: {value}
+    Shows: on: a drone with a tagger takes out an enemy drone within 8 m of it
+  State: the payload of the first Blue drone is a camera | a tagger | a jammer
+    Set: give the first Blue drone {value} in the loadout
+    Shows: a tagger: the card of B1 shows TAGGER and the tags it has left
+  State: the tags left of the first Blue drone are 0..2
+    Shows: the card of B1 shows TAGS {value}
+  State: the condition of the Red scout is flying | down | on the ground
+    Shows: down: the Red scout is out of the game
+  State: the payload of the first Blue drone on the Red map is unknown | a tagger
+    Shows: a tagger: the Red map marks B1 as a tagger
+  Event: the first Blue drone chases for 10 seconds
+    Say: select B1, press INTERCEPT, click an enemy drone and wait 10 seconds
+  Event: the first Blue drone closes on the Red scout
+    Say: send B1 at the Red scout
+  Event: the first Blue drone waits on the ground for its swap
+    Say: wait 30 seconds while the ground crew swaps the battery of B1
+  Event: the first Blue drone circles the west tower for 20 seconds
+    Say: wait 20 seconds while B1 circles the west tower low
+  # The v4 rules: the battery swap, airframes and the loadout.
+  Event: the first Blue drone circles over its base for 25 seconds
+    Say: select B1 and press HOME. Wait 25 seconds while B1 circles over its base
+  Event: the first Blue drone lands at its base
+    Say: select B1 and press LAND. B1 flies to its base and lands
+  State: the battery swap is off | on
+    Set: {value}
+    Shows: on: a drone on the ground at its base gets a full battery after 30 s. Over its base, it recharges 4 s each second
+  State: the airframes are unlimited | finite
+    Set: {value}
+    Shows: finite: a drone that goes down is lost. A spare takes its place after 30 s
+  State: the spares of Blue are 0..10
+    Shows: the Blue panel shows SPARES {value}
+  State: the loadout of Blue is today's squad | today's squad and a light spare | seven standard drones | five heavy drones
+    Set: choose {value} before the game
+    Shows: today's squad: three standard drones, a heavy drone and a light drone
+  State: the cost of the Blue loadout is within the budget | over the budget
+    Shows: over the budget: the game refuses the loadout and says what it costs
   # Standing orders: what a drone out of contact does.
   State: the order that the first Blue drone flies is none | take the west tower | take the east tower | take the centre tower | hold | go home
     Shows: the order {value} is the order that B1 flies now. In the app, the card of B1 shows it
@@ -272,11 +361,11 @@ Vocabulary:
     Shows: the team is behind: the app shows an ADVISOR line with the score and the time left
     Shows: none: the ADVISOR line says nothing new
   # The advisors of the computer commander (recreation_towers::advice): proposals that it takes or not.
-  State: the proposal in the hand of the Blue commander is none | the Red home tower for 8 points | the Red home tower for 4 points | the Red home tower for 8 points, good for 5 seconds | the Red home tower for 8 points, from the map of 3 seconds before
-    Shows: the Red home tower for 8 points: an advisor proposes that the first Blue drone takes the Red home tower, for a gain of 8 points
-    Shows: the Red home tower for 4 points: an advisor proposes the same, for a gain of 4 points
-    Shows: the Red home tower for 8 points, good for 5 seconds: an advisor proposes the same, for a gain of 8 points, good for 5 seconds
-    Shows: the Red home tower for 8 points, from the map of 3 seconds before: an advisor proposes the same, for a gain of 8 points, from the map as it was 3 seconds before
+  State: the proposal in the hand of the Blue commander is none | the Red home tower for 48 points | the Red home tower for 30 points | the Red home tower for 48 points, good for 5 seconds | the Red home tower for 48 points, from the map of 3 seconds before
+    Shows: the Red home tower for 48 points: an advisor proposes that the first Blue drone takes the Red home tower, for a gain of 48 points
+    Shows: the Red home tower for 30 points: an advisor proposes the same, for a gain of 30 points
+    Shows: the Red home tower for 48 points, good for 5 seconds: an advisor proposes the same, for a gain of 48 points, good for 5 seconds
+    Shows: the Red home tower for 48 points, from the map of 3 seconds before: an advisor proposes the same, for a gain of 48 points, from the map as it was 3 seconds before
   Event: the computer commander of Blue weighs the proposal
     Say: wait for the next decision of the computer commander, which weighs the proposal in its hand
   Event: the computer commander of Blue weighs the proposal 10 seconds later
@@ -328,6 +417,8 @@ Vocabulary:
     Say: press CIRCLE, or C. Press the mouse on the point, drag out 120 m, and let go
   Event: the commander adds a point to the route of the selected drone
     Say: hold Shift and right-click a point of the battlefield
+  Event: the commander adds two points to the route of the selected drone
+    Say: hold Shift and right-click a point of the battlefield, then another point
   # The battlefield: the 3D view of the valley, from the commander's camera (02-battlefield).
   State: the battlefield picture in the app is live | missing
     Shows: live: the battlefield shows the valley in 3D, with the forest, the lanes, the lake and the mountains
@@ -472,3 +563,17 @@ Vocabulary:
     And the east tower on the Blue map is neutral
     And the Red scout is at its base
     And the points in the route of the first Blue drone are 0
+    And the battery swap is off
+    And the airframes are unlimited
+    And the canopy is off
+    And the payload of the second Blue drone is a camera
+    And the direction finding is off
+    And the emission of the first Blue drone is loud
+    And the emission of the Red scout is loud
+    And the tags are off
+    And the jammers are off
+    And the cloud base is none
+    And the visibility is unlimited
+    And the payload of the Red scout is a camera
+    And the payload of the first Blue drone is a camera
+    And the payload of the first Blue drone on the Red map is unknown

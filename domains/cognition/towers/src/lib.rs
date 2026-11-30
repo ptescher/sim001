@@ -12,13 +12,15 @@
 mod autonomy;
 mod edge;
 mod formation;
+mod tactics;
 
 pub use autonomy::{
     After, Autonomy, Chain, Comparison, Failsafe, Persist, Prepared, Surface, Timed, compare, compare_captains,
     compare_with,
 };
 pub use edge::{Edge, EdgeUnit, Edged, FinishThenReturn, Keep, Outnumbered, compare_edge};
-pub use formation::{Formation, Post};
+pub use formation::{Formation, Genome, Loaded, Make, Post, formations, mixes, set_rule};
+pub use tactics::Tactician;
 
 use glam::Vec2;
 // Where a drone circles and how high: the game's own numbers, as the server flies them.
@@ -43,6 +45,8 @@ const TAKEOFF_APART: f32 = 2.0;
 /// A T1-S in AGENT mode: about this airspeed (m/s), a bank of at most 50°, and a climb or sink of
 /// at most this (m/s).
 const CRUISE: f32 = 16.0;
+/// A hunter's speed when it intercepts (m/s): faster than any drone cruises.
+const SPRINT: f32 = 22.0;
 const BANK: f32 = 50.0 * std::f32::consts::PI / 180.0;
 const VERTICAL: f32 = 3.0;
 const G: f32 = 9.81;
@@ -56,6 +60,18 @@ const DELAY: (f32, f32) = (0.3, 2.0);
 pub trait Captain {
     /// The orders for the team's drones: `(drone, order)` for each.
     fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String>;
+
+    /// The team's loadout for a game by `rules`, chosen before it starts: the rules' squad unless
+    /// the captain says otherwise.
+    fn loadout(&mut self, rules: &Rules) -> recreation_towers::Loadout {
+        recreation_towers::Loadout::squad(rules)
+    }
+
+    /// Which of the drones given `orders` just now go loud or quiet with them (v4): `(drone, posture)`.
+    /// None, unless the captain says so.
+    fn posture(&mut self, _view: &TeamView, _orders: &[(usize, Order)]) -> Vec<(usize, recreation_towers::Posture)> {
+        vec![]
+    }
 
     /// The standing orders that go with `orders`, given just now: `(drone, standing order)`.
     fn standing(&mut self, _view: &TeamView, _orders: &[(usize, Order)]) -> Vec<(usize, Standing)> {
@@ -79,9 +95,22 @@ pub trait Captain {
     fn advised_by(&mut self, _advisor: Box<dyn Advise>, _delay: f32) -> bool {
         false
     }
+
+    /// The team's board, for a record of the game (see [`Command::board`]); none by default.
+    fn board(&self) -> Option<&recreation_towers::Board> {
+        None
+    }
 }
 
 impl<C: Captain + ?Sized> Captain for &mut C {
+    fn loadout(&mut self, rules: &Rules) -> recreation_towers::Loadout {
+        (**self).loadout(rules)
+    }
+
+    fn posture(&mut self, view: &TeamView, orders: &[(usize, Order)]) -> Vec<(usize, recreation_towers::Posture)> {
+        (**self).posture(view, orders)
+    }
+
     fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String> {
         (**self).decide(view)
     }
@@ -101,6 +130,10 @@ impl<C: Captain + ?Sized> Captain for &mut C {
     fn advised_by(&mut self, advisor: Box<dyn Advise>, delay: f32) -> bool {
         (**self).advised_by(advisor, delay)
     }
+
+    fn board(&self) -> Option<&recreation_towers::Board> {
+        (**self).board()
+    }
 }
 
 impl Captain for recreation_towers::Commander {
@@ -117,6 +150,10 @@ impl Captain for recreation_towers::Commander {
         self.add_advisor(advisor, delay);
         true
     }
+
+    fn board(&self) -> Option<&recreation_towers::Board> {
+        Some(recreation_towers::Commander::board(self))
+    }
 }
 
 /// A captain as a [`Command`]: its orders go out with the queues it prepares for them.
@@ -126,17 +163,23 @@ impl<C: Captain> Command for Directing<C> {
     fn decide(&mut self, view: &TeamView) -> Result<Vec<Directive>, String> {
         let orders = self.0.decide(view)?;
         let queues = self.0.queue(view, &orders);
+        let postures = self.0.posture(view, &orders);
         Ok(orders
             .into_iter()
             .map(|(k, order)| {
                 let queue = queues.iter().find(|(j, _)| *j == k).map(|(_, q)| q.clone()).unwrap_or_default();
-                Directive { drone: k, order, queue }
+                let posture = postures.iter().find(|(j, _)| *j == k).map(|&(_, p)| p);
+                Directive { drone: k, order, queue, posture }
             })
             .collect())
     }
 
     fn advised_by(&mut self, advisor: Box<dyn Advise>, delay: f32) -> bool {
         self.0.advised_by(advisor, delay)
+    }
+
+    fn board(&self) -> Option<&recreation_towers::Board> {
+        self.0.board()
     }
 }
 
@@ -204,6 +247,8 @@ pub struct Flyer {
     /// Radians from north, clockwise.
     pub heading: f32,
     pub speed: f32,
+    /// Its airspeed now (m/s): its cruise, or a sprint when it intercepts.
+    pub pace: f32,
     pub flying: bool,
     pub order: Option<Order>,
     /// Where it circles on Hold: where it was when it got the order.
@@ -211,14 +256,30 @@ pub struct Flyer {
 }
 
 impl Flyer {
+    /// Where the enemy drone `k` (by its number in its team) will be in a moment, and how high: by
+    /// its own camera if it sees it, else where its team last saw it. `None` if it is down or never seen.
+    fn quarry(&self, game: &Game, k: usize) -> Option<(Vec2, f32)> {
+        let (me, j) = (game.drone(self.team, self.k), game.drone(self.team.other(), k));
+        let e = &game.drones[j];
+        if e.phase == Phase::Down {
+            return None;
+        }
+        if game.drone_senses(me).contains(&j) {
+            return Some((e.at + e.vel * 0.5, e.alt));
+        }
+        game.maps[self.team.index()].drones[j].map(|s| (s.at, s.alt))
+    }
+
     /// The point it circles for its order, and the radius.
     fn circle(&self, game: &Game) -> (Vec2, f32) {
         match self.order {
             Some(Order::Take(t)) => (game.towers[t].at, ORBIT_RADIUS),
             Some(Order::Goto(p)) => (p, ORBIT_RADIUS),
             Some(Order::Circle(p, r)) => (p, r),
-            Some(Order::Home) => (game.rules.base(self.team), ORBIT_RADIUS),
+            Some(Order::Home | Order::Land) => (game.rules.base(self.team), ORBIT_RADIUS),
             Some(Order::Hold) => (self.hold, ORBIT_RADIUS),
+            // With no track of its quarry, a hunter circles where it is.
+            Some(Order::Intercept(_)) => (self.hold, ORBIT_RADIUS),
             // As the server: a drone its seat has not ordered yet circles over its base.
             None => (game.rules.base(self.team), ORBIT_RADIUS),
         }
@@ -227,8 +288,10 @@ impl Flyer {
     /// One step: climbs out, then flies round its circle (a vector field, as the executor's
     /// orbit), its turn limited by the bank, carried by the wind.
     pub fn step(&mut self, game: &Game, wind: Vec2, takeoff_at: f32, dt: f32) {
+        let landing = self.order == Some(Order::Land);
         if !self.flying {
-            if game.time < takeoff_at {
+            // A drone told to land stays on the ground until it gets another order.
+            if game.time < takeoff_at || landing {
                 return;
             }
             self.alt += CLIMB_RATE * dt;
@@ -238,9 +301,33 @@ impl Flyer {
             }
             return;
         }
+        self.pace = self.speed;
+        if let Some(Order::Intercept(k)) = self.order
+            && let Some((at, alt)) = self.quarry(game, k)
+        {
+            // Straight at where the quarry will be a moment from now, as fast as it can, and to its height.
+            let to = at - self.at;
+            let want = to.y.atan2(to.x);
+            let err =
+                (want - self.heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            self.pace = SPRINT;
+            let max_rate = G * BANK.tan() / self.pace;
+            self.heading += (2.0 * err).clamp(-max_rate, max_rate) * dt;
+            self.at += (Vec2::new(self.heading.cos(), self.heading.sin()) * self.pace + wind) * dt;
+            self.alt += (alt - self.alt).clamp(-2.0 * VERTICAL * dt, 2.0 * VERTICAL * dt);
+            return;
+        }
         let (centre, radius) = self.circle(game);
         let r = self.at - centre;
         let d = r.length();
+        // On its base's circle, a drone told to land comes straight down (a VTOL in QLAND).
+        if landing && d <= radius + 10.0 {
+            self.alt = (self.alt - VERTICAL * dt).max(0.0);
+            if self.alt == 0.0 {
+                self.flying = false;
+            }
+            return;
+        }
         let phi = if d > 1.0 { r.y.atan2(r.x) } else { self.heading - std::f32::consts::FRAC_PI_2 };
         // Clockwise round the circle, bending towards it from outside or inside.
         let want = phi + std::f32::consts::FRAC_PI_2 + (2.0 * (d - radius) / radius).atan();
@@ -299,8 +386,8 @@ pub struct Match<'u> {
     wind: Vec2,
     /// How long an order takes to reach its drone (s).
     delay: f32,
-    /// Orders on their way: (when the drone flies it, drone index, order).
-    pending: Vec<(f32, usize, Order, Vec<Queued>)>,
+    /// Orders on their way: when the drone flies it, the drone's index in the game, and what it is told.
+    pending: Vec<(f32, usize, Directive)>,
     /// What each drone was told: its order and its queue.
     told: Vec<Instruction>,
     next_decision: f32,
@@ -312,6 +399,8 @@ pub struct Match<'u> {
     took_off: Vec<bool>,
     /// The unit of each drone: its own brain, run on every step.
     units: Vec<Box<dyn Unit + 'u>>,
+    /// The record of the game, if it is being recorded (`plans/game-tooling.md`).
+    pub recorder: Option<recreation_towers::record::Recorder>,
 }
 
 impl<'u> Match<'u> {
@@ -328,9 +417,14 @@ impl<'u> Match<'u> {
 
     /// The same, with a unit for each drone, the drones of Blue first.
     pub fn with_units(rules: Rules, seed: u64, units: Vec<Box<dyn Unit + 'u>>) -> Match<'u> {
+        Match::of_game(Game::new(rules), seed, units)
+    }
+
+    /// The same, from a game at its start (with the teams' loadouts).
+    fn of_game(mut game: Game, seed: u64, units: Vec<Box<dyn Unit + 'u>>) -> Match<'u> {
+        let rules = game.rules;
         assert_eq!(units.len(), 2 * rules.drones, "a unit for each drone");
         let mut rng = fastrand::Rng::with_seed(seed);
-        let mut game = Game::new(rules);
         let wind = {
             let (speed, dir) = (rng.f32() * WIND_MAX, rng.f32() * std::f32::consts::TAU);
             Vec2::new(dir.cos(), dir.sin()) * speed
@@ -347,11 +441,23 @@ impl<'u> Match<'u> {
                 alt: 0.0,
                 heading: if d.team == Team::Blue { 0.0 } else { std::f32::consts::PI },
                 speed: CRUISE * (0.95 + 0.1 * rng.f32()),
+                pace: 0.0,
                 flying: false,
                 order: None,
                 hold: d.at,
             })
+            .map(|f| Flyer { pace: f.speed, ..f })
             .collect();
+        // The weather (v4), drawn after everything today's game draws, so that today's games stay
+        // as they were: wind up to twice today's, low cloud in half the games, poor visibility in half.
+        let mut wind = wind;
+        if rules.weather {
+            let (speed, dir) = (rng.f32() * 2.0 * WIND_MAX, rng.f32() * std::f32::consts::TAU);
+            wind = Vec2::new(dir.cos(), dir.sin()) * speed;
+            game.weather.cloud_base = if rng.bool() { 40.0 + 50.0 * rng.f32() } else { 0.0 };
+            game.weather.visibility = if rng.bool() { 100.0 + 150.0 * rng.f32() } else { 0.0 };
+        }
+        game.weather.wind = wind;
         game.look();
         Match {
             game,
@@ -367,7 +473,21 @@ impl<'u> Match<'u> {
             downs: [0; 2],
             took_off: vec![false; 2 * rules.drones],
             units,
+            recorder: None,
         }
+    }
+
+    /// The start of a game between two captains (Blue's, Red's), each with its loadout and its
+    /// units. A loadout the rules do not allow is refused.
+    pub fn of_loadouts(rules: Rules, seed: u64, captains: [&mut dyn Captain; 2]) -> Result<Match<'u>, String> {
+        let [blue, red] = captains;
+        let game = Game::with_loadouts(rules, [&blue.loadout(&rules), &red.loadout(&rules)])?;
+        let units = Team::BOTH
+            .into_iter()
+            .flat_map(|t| (0..rules.drones).map(move |k| (t, k)))
+            .map(|(t, k)| if t == Team::Blue { blue.unit(t, k) } else { red.unit(t, k) })
+            .collect();
+        Ok(Match::of_game(game, seed, units))
     }
 
     /// One step with captains: see [`Match::step_with`]. Each team's commander is its captain's
@@ -385,19 +505,27 @@ impl<'u> Match<'u> {
             self.next_decision += DECIDE_EVERY;
             for team in Team::BOTH {
                 let commander: &mut dyn Command = if team == Team::Blue { &mut *blue } else { &mut *red };
-                for d in commander.decide(&game.view(team))?.into_iter().filter(|d| d.drone < drones) {
-                    self.pending.push((game.time + self.delay, game.drone(team, d.drone), d.order, d.queue));
+                let directives = commander.decide(&game.view(team))?;
+                if let Some(rec) = &mut self.recorder {
+                    let orders: Vec<(usize, Order)> = directives.iter().map(|d| (d.drone, d.order)).collect();
+                    rec.orders(game.time, team, &orders);
+                }
+                for d in directives.into_iter().filter(|d| d.drone < drones) {
+                    self.pending.push((game.time + self.delay, game.drone(team, d.drone), d));
                 }
             }
         }
         // An order reaches a drone that is in contact when it arrives; one in a radio shadow
         // never hears it.
-        self.pending.retain(|(when, i, order, queue)| {
+        self.pending.retain(|(when, i, d)| {
             if game.time < *when {
                 return true;
             }
             if !game.jammed[*i] {
-                self.told[*i].give_queue(*order, queue.clone());
+                self.told[*i].give_queue(d.order, d.queue.clone());
+                if let Some(p) = d.posture {
+                    game.posture[*i] = p;
+                }
             }
             false
         });
@@ -435,12 +563,16 @@ impl<'u> Match<'u> {
             let d = &mut game.drones[i];
             d.at = f.at;
             d.alt = f.alt;
-            d.vel = Vec2::new(f.heading.cos(), f.heading.sin()) * f.speed + self.wind;
+            d.vel = Vec2::new(f.heading.cos(), f.heading.sin()) * f.pace + self.wind;
             d.phase = if f.flying { Phase::Flying } else { Phase::Ground };
         }
         game.step(DT);
         for (_, d) in game.drones.iter().enumerate().filter(|(i, _)| game.jammed[*i]) {
             self.dark[d.team.index()] += DT;
+        }
+        if let Some(rec) = &mut self.recorder {
+            let flown: Vec<Option<Order>> = flyers.iter().map(|f| f.order).collect();
+            rec.step(game, &flown, [blue.board(), red.board()]);
         }
         Ok(())
     }
@@ -484,14 +616,33 @@ pub fn play_with(
     red: &mut dyn Captain,
     seed: u64,
 ) -> Result<TowersResult, String> {
-    let units = Team::BOTH
-        .into_iter()
-        .flat_map(|t| (0..rules.drones).map(move |k| (t, k)))
-        .map(|(t, k)| if t == Team::Blue { blue.unit(t, k) } else { red.unit(t, k) })
-        .collect();
-    let mut m = Match::with_units(rules, seed, units);
+    let mut m = Match::of_loadouts(rules, seed, [&mut *blue, &mut *red])?;
     loop {
         if let Some(result) = m.result() {
+            return Ok(result);
+        }
+        m.step(blue, red)?;
+    }
+}
+
+/// Plays one game between two captains, as [`play_with`] does, and writes its record to `out`
+/// (`plans/game-tooling.md`); `sides` says who plays each side, for the record's header.
+pub fn play_recorded(
+    rules: Rules,
+    blue: &mut dyn Captain,
+    red: &mut dyn Captain,
+    seed: u64,
+    sides: [String; 2],
+    out: Box<dyn std::io::Write + Send>,
+) -> Result<TowersResult, String> {
+    let mut m = Match::of_loadouts(rules, seed, [&mut *blue, &mut *red])?;
+    let header = recreation_towers::record::Header::of(&m.game, seed, sides);
+    m.recorder = Some(recreation_towers::record::Recorder::new(out, &m.game, header));
+    loop {
+        if let Some(result) = m.result() {
+            if let Some(e) = m.recorder.as_ref().and_then(|r| r.error.clone()) {
+                return Err(format!("the record: {e}"));
+            }
             return Ok(result);
         }
         m.step(blue, red)?;
@@ -653,6 +804,43 @@ pub fn serve_with(
 mod tests {
     use super::*;
 
+    /// A writer that keeps what it is given.
+    #[derive(Clone, Default)]
+    struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_recorded_game_plays_as_an_unrecorded_one_and_its_record_ends_as_it_did() {
+        use recreation_towers::record::{self, Line};
+        let rules = Rules::default();
+        let advised = || recreation_towers::Commander::new(rules);
+        let plain = play_with(rules, &mut advised(), &mut advised(), 5).unwrap();
+        let kept = Kept::default();
+        let sides = ["commander".to_string(), "commander".to_string()];
+        let recorded = play_recorded(rules, &mut advised(), &mut advised(), 5, sides, Box::new(kept.clone())).unwrap();
+        assert_eq!(plain, recorded);
+        let lines = record::read(&String::from_utf8(kept.0.lock().unwrap().clone()).unwrap()).unwrap();
+        assert!(matches!(&lines[0], Line::Header(h) if h.seed == 5));
+        let Some(Line::End(end)) = lines.last() else { panic!("{:?}", lines.last()) };
+        assert_eq!(end.outcome, recorded.outcome);
+        let ticks = lines.iter().filter(|l| matches!(l, Line::Tick(_))).count();
+        assert!(ticks as f32 >= recorded.length / record::TICK_EVERY - 2.0, "{ticks} ticks in {} s", recorded.length);
+        assert!(lines.iter().any(|l| matches!(l, Line::Orders { .. })));
+        assert!(lines.iter().any(|l| matches!(l, Line::Spotted { .. })));
+        assert!(lines.iter().any(|l| matches!(l, Line::Taken { .. })));
+        // The default commander has the lookahead: its proposals are on the board in the record.
+        assert!(lines.iter().any(|l| matches!(l, Line::Board { .. })));
+    }
+
     fn default() -> Commander {
         Commander::new(Rules::default())
     }
@@ -667,6 +855,7 @@ mod tests {
             alt: 0.0,
             heading: 0.0,
             speed: CRUISE,
+            pace: CRUISE,
             flying: false,
             order: Some(Order::Take(game.tower("west"))),
             hold: Vec2::ZERO,
@@ -886,6 +1075,152 @@ mod tests {
         run(&mut m, 10.0, &mut Silent);
         assert!(m.flyers[i].flying, "it takes off again");
         assert_eq!(m.flyers[i].order, None, "and has to be told what to do");
+    }
+
+    #[test]
+    fn a_drone_told_to_land_lands_at_its_base_and_stays_until_a_new_order() {
+        let mut m = Match::new(1);
+        let i = put_blue(&mut m, false);
+        m.told[i].give(Order::Land, None);
+        run(&mut m, 60.0, &mut Silent);
+        let base = m.game.rules.base(Team::Blue);
+        assert_eq!(m.game.drones[i].phase, Phase::Ground, "{:?}", m.flyers[i]);
+        assert!(m.game.drones[i].at.distance(base) < m.game.rules.pad_radius, "on its base's pad");
+        run(&mut m, 30.0, &mut Silent);
+        assert_eq!(m.game.drones[i].phase, Phase::Ground, "it stays down");
+        let west = m.game.tower("west");
+        m.told[i].give(Order::Take(west), None);
+        run(&mut m, 10.0, &mut Silent);
+        assert!(m.flyers[i].flying, "a new order takes it up again");
+    }
+
+    #[test]
+    fn with_the_v4_rules_a_drone_that_lands_gets_a_full_battery() {
+        // Over its base: circling there for 50 s would add 3 s a second, from 30 s to 180 s.
+        let over = |order| {
+            let mut m = Match::with_rules(Rules::v4(), 1);
+            let i = put_blue(&mut m, false);
+            let at = m.game.rules.base(Team::Blue) + Vec2::new(0.0, 40.0);
+            (m.flyers[i].at, m.flyers[i].hold, m.game.drones[i].at) = (at, at, at);
+            m.game.battery[i] = 30.0;
+            m.told[i].give(order, None);
+            run(&mut m, 50.0, &mut Silent);
+            m.game.battery[i]
+        };
+        assert!(over(Order::Home) < 200.0, "circling: {}", over(Order::Home));
+        assert_eq!(over(Order::Land), 240.0);
+    }
+
+    /// A captain that brings a loadout of its own and sends nobody anywhere.
+    struct Brings(recreation_towers::Loadout);
+
+    impl Captain for Brings {
+        fn decide(&mut self, _: &TeamView) -> Result<Vec<(usize, Order)>, String> {
+            Ok(vec![])
+        }
+
+        fn loadout(&mut self, _: &Rules) -> recreation_towers::Loadout {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn each_captain_brings_its_loadout_and_one_over_the_budget_is_refused() {
+        use recreation_towers::{Airframe, Class, Loadout, Payload};
+        let rules = Rules { duration: 5.0, ..Rules::v4() };
+        let mut squad = Loadout::squad(&rules);
+        squad.airframes[4] = Airframe::new(Class::Light, Payload::Tagger);
+        let mut m = Match::of_loadouts(rules, 1, [&mut Brings(squad.clone()), &mut Silent]).unwrap();
+        assert_eq!(m.game.drones[4].payload, Payload::Tagger);
+        assert!(m.step(&mut Silent, &mut Silent).is_ok());
+        let over = Loadout { airframes: vec![Airframe::plain(Class::Heavy); 6] };
+        assert!(play_with(rules, &mut Brings(over), &mut Silent, 1).is_err());
+        assert!(play_with(rules, &mut Brings(squad), &mut Silent, 1).is_ok());
+    }
+
+    #[test]
+    fn a_spare_takes_off_in_place_of_a_lost_drone() {
+        use recreation_towers::{Airframe, Class};
+        let mut m = Match::with_rules(Rules::v4(), 1);
+        let i = put_blue(&mut m, false);
+        m.game.spares[0] = vec![Airframe::plain(Class::Light)];
+        m.game.battery[i] = 2.0;
+        m.told[i].give(Order::Hold, None);
+        run(&mut m, 3.0, &mut Silent);
+        assert_eq!(m.game.drones[i].phase, Phase::Down);
+        run(&mut m, 31.0, &mut Silent);
+        assert_eq!(m.game.drones[i].class, Class::Light);
+        assert!(m.game.drones[i].at.distance(m.game.rules.base(Team::Blue)) < 60.0, "at its base");
+        run(&mut m, 10.0, &mut Silent);
+        assert!(m.flyers[i].flying, "the spare takes off");
+    }
+
+    /// A captain that orders every drone to hold, quiet.
+    struct HushedHold;
+
+    impl Captain for HushedHold {
+        fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String> {
+            Ok(view.drones.iter().map(|d| (d.k, Order::Hold)).collect())
+        }
+
+        fn posture(&mut self, _: &TeamView, orders: &[(usize, Order)]) -> Vec<(usize, recreation_towers::Posture)> {
+            orders.iter().map(|&(k, _)| (k, recreation_towers::Posture::Quiet)).collect()
+        }
+    }
+
+    #[test]
+    fn a_drone_goes_quiet_when_its_order_says_so_and_one_in_a_shadow_does_not_hear_it() {
+        use recreation_towers::Posture;
+        let mut m = Match::with_rules(Rules::v4(), 1);
+        let (i, j) = (put_blue(&mut m, false), m.game.drone(Team::Blue, 1));
+        run(&mut m, 4.0, &mut HushedHold);
+        assert_eq!((m.game.posture[i], m.game.posture[j]), (Posture::Quiet, Posture::Quiet));
+        let mut m = Match::with_rules(Rules::v4(), 1);
+        let i = put_blue(&mut m, true);
+        run(&mut m, 4.0, &mut HushedHold);
+        assert_eq!(m.game.posture[i], Posture::Loud, "in the shadow it hears nothing");
+    }
+
+    #[test]
+    fn a_hunter_sent_to_intercept_an_enemy_drone_sprints_after_it_and_tags_it() {
+        use recreation_towers::{Airframe, Class, Loadout, Payload};
+        let rules = Rules::v4();
+        let mut blue = Loadout::squad(&rules);
+        blue.airframes[0] = Airframe::new(Class::Standard, Payload::Tagger);
+        let mut m = Match::of_loadouts(rules, 1, [&mut Brings(blue), &mut Silent]).unwrap();
+        let (hunter, red) = (m.game.drone(Team::Blue, 0), m.game.drone(Team::Red, 0));
+        let west = m.game.tower("west");
+        m.told[red].give(Order::Take(west), None);
+        run(&mut m, 40.0, &mut Silent);
+        // The hunter high, 60 m from the tower: its own camera has the quarry.
+        let at = m.game.towers[west].at + Vec2::new(0.0, 60.0);
+        let f = &mut m.flyers[hunter];
+        (f.at, f.alt, f.flying, f.hold) = (at, 50.0, true, at);
+        m.told[hunter].give(Order::Intercept(0), None);
+        let mut sprinted = false;
+        for _ in 0..1200 {
+            m.step(&mut Silent, &mut Silent).unwrap();
+            sprinted |= m.game.drones[hunter].vel.length() > rules.chase_speed;
+            if m.game.drones[red].phase == Phase::Down {
+                break;
+            }
+        }
+        assert!(sprinted, "it chases faster than it cruises");
+        assert_eq!(m.game.drones[red].phase, Phase::Down, "tagged within 2 minutes");
+    }
+
+    #[test]
+    fn with_the_weather_on_each_seed_draws_its_weather_and_today_has_none() {
+        let draws: Vec<_> =
+            (0..40).map(|s| Match::with_rules(Rules { weather: true, ..Rules::v4() }, s).game.weather).collect();
+        assert!(draws.iter().any(|w| w.cloud_base > 0.0) && draws.iter().any(|w| w.cloud_base == 0.0));
+        assert!(draws.iter().any(|w| w.visibility > 0.0) && draws.iter().any(|w| w.visibility == 0.0));
+        assert!(draws.iter().all(|w| w.wind.length() <= 10.0) && draws.iter().any(|w| w.wind.length() > 5.0));
+        let m = Match::with_rules(Rules { weather: true, ..Rules::v4() }, 3);
+        assert_eq!(m.game.weather.wind, m.wind, "the drones fly in the wind of the forecast");
+        assert_eq!(m.game.view(Team::Blue).weather, m.game.weather, "and both teams are told it");
+        let today = Match::new(3);
+        assert_eq!((today.game.weather.cloud_base, today.game.weather.visibility), (0.0, 0.0));
     }
 
     #[test]

@@ -18,7 +18,7 @@ photos (see [Looking like a photo](#looking-like-a-photo)).
 | `visualization_mappack` | [mappack/](mappack) | The map pack format: the config in `maps/<name>/map.txt` and what `mapbuild` writes to `build/`, read back by the world and the console. No dependencies |
 | `visualization_world` | [world/](world) | The place: ground heights, water, trees and buildings, for the procedural Alpine Valley or a real place from a map pack. The physics flies over it too, so it has no renderer in it (only `glam`) |
 | `visualization_mapbuild` | [mapbuild/](mapbuild) | `mapbuild`: builds a real place's map pack from USGS lidar and imagery and OSM. |
-| `visualization_engine` | [engine/](engine) | The Bevy view: terrain, forest, grass, water, clouds, sky and haze, the planes, the cameras (line of sight, chase, nose), the loading screen, and pictures from set views (`capture`). `EnginePlugin`, then fill in `Scene` before `EngineSet::Draw` |
+| `visualization_engine` | [engine/](engine) | The Bevy view: terrain, forest, grass, water, clouds, sky and haze, the winter village's holiday lights (`festive`), the planes, the cameras (line of sight, chase, nose), the loading screen, and pictures from set views (`capture`). `EnginePlugin`, then fill in `Scene` before `EngineSet::Draw` |
 | `visualization_telemetry` | [telemetry/](telemetry) | A real plane's MAVLink (`HOME_POSITION`, `GLOBAL_POSITION_INT`, `ATTITUDE`) turned into where the view draws it. No Bevy, so it runs in tests. The acceptance test of [Watching a real plane](../../expectations/05-visualization) runs here |
 | `visualization_viewer` | [viewer/](viewer) | `sim001_view`: the engine and the telemetry together, in a window |
 
@@ -54,6 +54,23 @@ the point it looks at, with a vertical field of view in degrees. Once the world 
 view is held for four seconds so the ray tracer settles, and the 3D view is saved at full
 resolution, with no HUD, as `shots/NAME.png`. The sim's `SIM001_VIEW` environment variable pins its
 camera the same way. `towers_view` takes the same options for the Towers valley (rasterized), with no game server running.
+
+## The benchmark
+
+```bash
+cargo run --release -p sim001_tasks -- bench          # each scene's five views: frame time
+cargo run --release -p sim001_tasks -- bench --gpu    # and the GPU's time, pass by pass (Instruments)
+```
+
+`tasks bench` holds each scene (`valley`, `village`, `winter`) at the same five views, 8 s each at
+full scale, and tabulates the mean frame time of each (`--scene`, `--view`, `--scale` and `--settle`
+narrow it). With `--gpu` the viewer runs under Instruments' Metal Application instrument and each
+view's GPU time is split by pass (the main pass, the prepass, the clouds, the shadows, ...); a scene
+takes about nine minutes that way, most of it Instruments saving the trace. The tables go to
+`target/bench/bench.md`. Environment variables reach the viewer, so an A/B is two runs, such as
+`SIM001_CARDS=cut` (the foliage cards' cut in the main pass, as Bevy draws them) or
+`SIM001_IMPOSTORS=0` (the reduced trees instead of pictures from 90 to 700 m) against none. A view
+held at 16.7 ms is paced by the display (60 Hz), not by the drawing: compare those by `--gpu`.
 
 ## Looking like a photo
 

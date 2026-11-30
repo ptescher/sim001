@@ -19,7 +19,7 @@ Numbers to tune, not measurements; they live in `recreation_towers::Rules`.
 | Field | A valley with a forest, flat ground in a circle 600 m round the centre (the AGENT fence is 620 m). North is up |
 | Teams | Blue (south base, 520 m south of the centre) and Red (north base, 520 m north) |
 | Drones | 5 a team, taking off from their base: three standard (T1-S VTOL), a heavy (HEEWING T2 Cruza) and a light (DeepSpace Seeker 3 quad). In a circle a light drone counts 0.5, a standard 1 and a heavy 2 |
-| Towers | Five: each team's home tower (430 m from the centre, towards its base, held by that team at the start), the centre, and the west and east flanks (about 360 m out, not mirror images: the lake and the lanes are not), neutral at the start |
+| Towers | Five: each team's home tower (430 m from the centre, towards its base, held by that team at the start), the centre, and the west and east flanks (about 330 m out), neutral at the start. The valley is point-symmetric: Red's half is Blue's turned half round the centre, the towers, lanes, two lakes, forest and mountains, and each team's drones line up at its base the same way turned (2026-11-27: before, with one lake and the flanks placed differently, a commander that thinks ahead won about 70 % with Red's side) |
 | In a tower's circle | Flying, within 60 m of the tower across, and at most 120 m up |
 | Capture | A tower's control goes from −1 (Red) to +1 (Blue). Each second it moves towards the team with more weight in the circle, by 1/20 for one drone's weight more. With the same weight of each team's drones in the circle (and at least one drone of each), it is contested and does not move. With none, it stays |
 | Holding | A team holds a tower when its control reaches its end (±1). It loses it when the control crosses 0. A tower between is neutral |
@@ -136,11 +136,11 @@ for 20 s. Rules: `expectations/09-towers/rules/13-advisor.expect`.
 | --- | --- | --- |
 | `recreation_towers` | `domains/recreation/towers` | The rules, the referee, vision and fog, the team view, orders, the seat protocol's messages and the scripted brain. Depends on `glam` and `serde`. No I/O |
 | `recreation_towers_server` | `domains/recreation/towers_server` | The game server (`towers_server`): SITL fleet, physics, referee, seats over TCP, orders to plans |
-| `teleoperation_command` | `domains/teleoperation/command` | The commander app (binary `sim001_command`): the field with its fog, the towers, the roster, select and order. GPUI, outside the workspace like the console, with a copy of its theme and drawing |
+| `teleoperation_command` | `domains/teleoperation/command` | The commander app (binary `towers_app`): the field with its fog, the towers, the roster, select and order. GPUI, outside the workspace like the console, with a copy of its theme and drawing |
 
 ## Phases
 
-Done: 1, 2 and 3. The commander app (`domains/teleoperation/command`, `sim001_command --serve`)
+Done: 1, 2 and 3. The commander app (`domains/teleoperation/command`, `towers_app --serve`)
 takes a person's seat; its tests click it on a fresh practice game of a real server each.
 Done: 1 and 2. A whole game between two computer commanders plays on six real ArduPlane SITL
 drones at about 6.5 times real time (a 4.5 minute game in about 45 s), and the server's

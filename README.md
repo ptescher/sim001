@@ -41,6 +41,32 @@ There are two planes (`--aircraft`):
 
 The launcher ([domains/teleoperation/launcher](domains/teleoperation/launcher/README.md)) sets up your controllers, opens the docs and starts the sim alone or the whole station, with or without ArduPilot. `tools/bundle.sh` packs it with the sim, the ground station, ArduPlane SITL, the maps and the manual into one app: `target/bundle/SIM001.app` on macOS (and a zip), a folder and tar.gz on Linux, a folder and zip on Windows (untested). Build it on the OS you want it for. `controls.cfg` and the flight logs go to the user's data folder (`~/Library/Application Support/SIM001` on macOS). The first run copies `controls.cfg.example` there (a TX15 in joystick mode); the radio wizard replaces it.
 
+## Programs
+
+Every program answers `--help` with its arguments, and refuses one it does not know. Each runs with
+`cargo run --release` and the package below (`-p ...`).
+
+| Program | Package | What it is |
+| --- | --- | --- |
+| **The sim and its station** | | |
+| `sim001_launcher` | the root (`cargo run --release`) | the launcher: controllers, the docs, the sim or the whole station (its code is `teleoperation_launcher`) |
+| `sim001` | the root, `--bin sim001` | the flight simulator |
+| `sim001_gcs` | `teleoperation_console` | the ground control station (`--station` starts everything) |
+| `sim001_view` | `visualization_viewer` | the sim's 3D view of a real plane, from its MAVLink telemetry |
+| **Towers** | | |
+| `towers_app` | `teleoperation_command` | the commander app: a person's seat in a game (`--serve` runs a game of your own) |
+| `towers_server` | `recreation_towers_server` | the game server: ten ArduPlane SITLs, the referee, the seats |
+| `towers_view` | `recreation_towers_view` | the 3D view of a game, and the drones' cameras |
+| `towers_commander`, `towers_pilot`, `towers_advisor` | `recreation_towers_ground`, `--bin ...` | a computer commander, pilot or advisor at a seat, as a program of its own |
+| `towers` | `cognition_towers`, `-- games\|replay\|report\|video` | many games in the arena, and replay pages, videos and reports from game records |
+| **Development** | | |
+| `cognition_league` | `cognition_league` | the league that makes the executor and Towers' captains better |
+| `cognition_runner` | `cognition_runner` | a game of tag between three SITL planes, with no window |
+| `mapbuild` | `visualization_mapbuild`, `-- NAME` | builds a real place's map pack |
+| `sim001_ios_expect` | `teleoperation_ios_driver` | the acceptance tests of the iOS station, in the Simulator |
+| `tasks` | `sim001_tasks`, `-- docs\|console\|pack-docs` | the project's chores: every acceptance runner, then the manual |
+| `expectation` | `expectation`, `-- check expectations` | the spec tool |
+
 ## Real places
 
 Besides the Alpine Valley, the sim flies real places built from USGS lidar elevation, NAIP aerial photos and OpenStreetMap. Trees and water are derived from the photos. The two built so far are **Cypress Island Airfield, WA** (`cypress`) and the **Park at the Berkeley Waterfront, CA** (`berkeley`):
