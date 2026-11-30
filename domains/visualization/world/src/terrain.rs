@@ -538,6 +538,21 @@ pub struct Building {
     /// Rotation about +Y.
     pub yaw: f32,
     pub roof: Roof,
+    /// How it is built, for the renderer.
+    pub look: Look,
+}
+
+/// How a building is built, for the renderer (the physics sees only its box).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    /// Plastered walls with a window in each bay.
+    #[default]
+    Plain,
+    /// A chalet: a stone ground floor and boarded timber above, shutters at the windows.
+    Chalet,
+    /// A lodge (a hotel, a block of flats): a stone ground floor, dark timber above, big windows,
+    /// and balconies along its long sides.
+    Lodge,
 }
 
 /// How a building is roofed, for the renderer (the physics sees only its box).
@@ -561,7 +576,13 @@ pub fn buildings() -> Vec<Building> {
     }
     let b = |x: f32, z: f32, sx: f32, sy: f32, sz: f32| {
         let h = ground_height(x, z);
-        Building { center: Vec3::new(x, h + sy * 0.5, z), size: Vec3::new(sx, sy, sz), yaw: 0.0, roof: Roof::Auto }
+        Building {
+            center: Vec3::new(x, h + sy * 0.5, z),
+            size: Vec3::new(sx, sy, sz),
+            yaw: 0.0,
+            roof: Roof::Auto,
+            look: Look::Plain,
+        }
     };
     let mut all = vec![
         b(38.0, 40.0, 14.0, 6.0, 10.0), // club hangar

@@ -8,7 +8,7 @@
 //! (`terrain::buildings`); the church's tower and spire and the lift are drawn by the engine's own
 //! village module, from [`Village`].
 
-use crate::terrain::{self, Building, Roof};
+use crate::terrain::{self, Building, Look, Roof};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::sync::OnceLock;
 
@@ -39,6 +39,18 @@ pub enum Kind {
     Tower,
     LiftStation,
     Pylon,
+}
+
+impl Kind {
+    /// How a building of this kind is built: the hotels and the shops on the square are lodges,
+    /// the houses chalets.
+    pub fn look(self) -> Look {
+        match self {
+            Kind::Hotel | Kind::Shop | Kind::LiftStation => Look::Lodge,
+            Kind::Chalet => Look::Chalet,
+            Kind::Church | Kind::Tower | Kind::Pylon => Look::Plain,
+        }
+    }
 }
 
 /// One structure: its box (centred, `size` across, turned by `yaw` about +Y) and its roof.
@@ -138,8 +150,15 @@ fn lay_out() -> Village {
         structures.push(standing(Kind::Shop, at, Vec3::new(13.0, 8.0, 10.0), street_yaw, Roof::Gable(32.0)));
     }
 
-    // Chalets along both streets, a garden apart, none on the square.
+    // Along both streets: lodges (hotels and flats, four storeys and more) near the square, and
+    // chalets beyond them, two rows deep, a garden apart. None on the square.
     let mut n = 0u32;
+    let clear_of = |structures: &[Structure], at: Vec2, size: Vec3| {
+        structures.iter().all(|s| {
+            let room = 0.5 * (size.x.max(size.z) + s.size.x.max(s.size.z)) * 0.85;
+            at.distance(s.center.xz()) > room.max(12.0)
+        })
+    };
     for (a, b) in [main, cross] {
         let dir = (b - a).normalize();
         let side_dir = Vec2::new(-dir.y, dir.x);
@@ -147,17 +166,28 @@ fn lay_out() -> Village {
         let mut t = 12.0;
         while t < len - 10.0 {
             for side in [-1.0f32, 1.0] {
-                n += 1;
-                let at = a + dir * t + side_dir * side * (15.0 + 4.0 * rnd(n, 3));
-                if at.distance(CENTRE) < 62.0 || structures.iter().any(|s| at.distance(s.center.xz()) < 18.0) {
-                    continue;
+                for row in [0, 1] {
+                    n += 1;
+                    let near = (a + dir * t).distance(CENTRE) < 150.0;
+                    let (kind, size, yaw, roof, offset) = if near && row == 0 {
+                        // A lodge's long side, and its balconies, face the street.
+                        let size = Vec3::new(18.0 + 6.0 * rnd(n, 4), 12.5 + 4.0 * rnd(n, 5), 12.0 + 2.0 * rnd(n, 6));
+                        (Kind::Hotel, size, yaw_of(dir), Roof::Gable(30.0 + 6.0 * rnd(n, 7)), 15.0 + 2.0 * rnd(n, 3))
+                    } else {
+                        let size = Vec3::new(10.0 + 4.0 * rnd(n, 4), 8.0 + 3.0 * rnd(n, 5), 9.0 + 3.0 * rnd(n, 6));
+                        // The gable faces the street, as chalets do.
+                        let offset = if row == 0 { 13.0 + 3.0 * rnd(n, 3) } else { 30.0 + 5.0 * rnd(n, 3) };
+                        let roof = Roof::Gable(40.0 + 6.0 * rnd(n, 7));
+                        (Kind::Chalet, size, yaw_of(dir) + std::f32::consts::FRAC_PI_2, roof, offset)
+                    };
+                    let at = a + dir * t + side_dir * side * offset;
+                    if at.distance(CENTRE) < 62.0 || !clear_of(&structures, at, size) {
+                        continue;
+                    }
+                    structures.push(standing(kind, at, size, yaw, roof));
                 }
-                let size = Vec3::new(10.0 + 4.0 * rnd(n, 4), 8.0 + 3.0 * rnd(n, 5), 9.0 + 3.0 * rnd(n, 6));
-                // The gable faces the street, as chalets do.
-                let yaw = yaw_of(dir) + std::f32::consts::FRAC_PI_2;
-                structures.push(standing(Kind::Chalet, at, size, yaw, Roof::Gable(40.0 + 6.0 * rnd(n, 7))));
             }
-            t += 20.0 + 6.0 * rnd(n, 8);
+            t += 16.0 + 5.0 * rnd(n, 8);
         }
     }
 
@@ -292,7 +322,10 @@ pub fn clearing(x: f32, z: f32) -> f32 {
 pub fn buildings() -> Vec<Building> {
     village()
         .map(|v| {
-            v.structures.iter().map(|s| Building { center: s.center, size: s.size, yaw: s.yaw, roof: s.roof }).collect()
+            v.structures
+                .iter()
+                .map(|s| Building { center: s.center, size: s.size, yaw: s.yaw, roof: s.roof, look: s.kind.look() })
+                .collect()
         })
         .unwrap_or_default()
 }
@@ -303,6 +336,21 @@ mod tests {
 
     fn layout() -> Village {
         lay_out()
+    }
+
+    /// Near its square the town is dense: lodges of four storeys and more line the streets, and
+    /// chalets stand two rows deep beyond them.
+    #[test]
+    fn lodges_line_the_streets_near_the_square() {
+        let v = layout();
+        let houses = v.structures.iter().filter(|s| matches!(s.kind, Kind::Chalet | Kind::Hotel | Kind::Shop)).count();
+        assert!(houses >= 70, "a town of {houses} houses");
+        let lodges: Vec<&Structure> = v
+            .structures
+            .iter()
+            .filter(|s| s.kind == Kind::Hotel && s.size.y >= 4.0 * 2.8 && s.center.xz().distance(CENTRE) < 160.0)
+            .collect();
+        assert!(lodges.len() >= 10, "{} lodges by the square", lodges.len());
     }
 
     /// The town stands on the valley floor, keeps off the runway and its approaches and the lake,

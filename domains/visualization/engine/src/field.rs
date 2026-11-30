@@ -120,11 +120,14 @@ pub fn spawn_world(
     let timber_tex = images.add(crate::building::timber_texture());
     // In the winter village the rooms are lit behind the windows (`festive`).
     let festive = crate::festive::festive();
-    let lit = |w: crate::building::Window, images: &mut Assets<Image>| {
-        festive.then(|| images.add(crate::building::window_light_texture(w)))
+    let lit = |w: crate::building::Window, look: crate::terrain::Look, images: &mut Assets<Image>| {
+        festive.then(|| images.add(crate::building::window_light_texture(w, look)))
     };
-    let (plaster_light, timber_light) =
-        (lit(crate::building::PLASTER_WINDOW, images), lit(crate::building::TIMBER_WINDOW, images));
+    let (plaster_light, timber_light, lodge_light) = (
+        lit(crate::building::PLASTER_WINDOW, crate::terrain::Look::Plain, images),
+        lit(crate::building::TIMBER_WINDOW, crate::terrain::Look::Chalet, images),
+        lit(crate::building::LODGE_WINDOW, crate::terrain::Look::Lodge, images),
+    );
     let room = crate::festive::WINDOW_LIGHT.map(|c| c * crate::festive::WINDOW_GLOW);
     let room = if festive { LinearRgba::rgb(room[0], room[1], room[2]) } else { LinearRgba::BLACK };
     // Matte roofs of clay tile, slate and old wood, and walls of white, cream and ochre plaster,
@@ -159,7 +162,7 @@ pub fn spawn_world(
         perceptual_roughness: 0.85,
         ..default()
     });
-    // Chalets (a gable of 38 to 47 deg; a church is steeper) have timber walls (`building::timber_texture`), the wood weathered
+    // Chalets have timber walls over stone (`building::timber_texture`), the wood weathered
     // lighter or darker.
     let timber: Vec<Handle<StandardMaterial>> = [[1.0, 1.0, 1.0], [0.80, 0.76, 0.72], [0.93, 0.90, 0.82]]
         .map(|c| {
@@ -173,14 +176,36 @@ pub fn spawn_world(
             })
         })
         .into();
+    // Lodges: stone, dark timber and big windows (`building::lodge_texture`), a little warmer or
+    // greyer; their balconies and railings are dark wood.
+    let lodge_tex = images.add(crate::building::lodge_texture());
+    let lodges: Vec<Handle<StandardMaterial>> = [[1.0f32, 1.0, 1.0], [0.85, 0.85, 0.9], [1.0, 0.92, 0.84]]
+        .map(|c| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(c[0], c[1], c[2]),
+                base_color_texture: Some(lodge_tex.clone()),
+                // Big windows: dimmer, so the light stays amber and does not wash to white.
+                emissive: room * 0.3,
+                emissive_texture: lodge_light.clone(),
+                perceptual_roughness: 0.85,
+                ..default()
+            })
+        })
+        .into();
+    let balcony = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.09, 0.065, 0.05),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
     // In winter every roof is under snow.
     let snow_roof = materials.add(StandardMaterial {
         base_color: Color::srgb(0.90, 0.92, 0.95),
         perceptual_roughness: 0.7,
         ..default()
     });
-    let mut houses: std::collections::HashMap<[i32; 4], (Handle<Mesh>, Handle<Mesh>, Vec<(Vec3, Vec3)>)> =
-        Default::default();
+    type HouseMeshes = (Handle<Mesh>, Handle<Mesh>, Option<Handle<Mesh>>, Vec<(Vec3, Vec3)>);
+    let mut houses: std::collections::HashMap<[i32; 5], HouseMeshes> = Default::default();
+    let winter = crate::environment::winter();
     let mut bulbs = crate::festive::Bulbs::default();
     for b in terrain::buildings() {
         // A tower or a pylon: the scene's own module draws it.
@@ -209,25 +234,32 @@ pub fn spawn_world(
                 (real_wall.clone(), mat)
             }
             None => {
-                let chalet = (38.0..=47.0).contains(&pitch);
-                let wall = if chalet { &timber[pick % timber.len()] } else { &walls[pick % walls.len()] };
+                let wall = match b.look {
+                    terrain::Look::Chalet => &timber[pick % timber.len()],
+                    terrain::Look::Lodge => &lodges[pick % lodges.len()],
+                    terrain::Look::Plain => &walls[pick % walls.len()],
+                };
                 let roof = if crate::environment::winter() { &snow_roof } else { &roofs[(pick / 3) % roofs.len()] };
                 (wall.clone(), roof.clone())
             }
         };
         let size = (b.size * 10.0).round().as_ivec3();
-        let key = [size.x, size.y, size.z, pitch.round() as i32];
-        let (walls, top, edges) = houses.entry(key).or_insert_with(|| {
-            let h = crate::building::house_with(size.as_vec3() / 10.0, pitch);
-            (meshes.add(h.walls), meshes.add(h.roof), h.edges)
+        let key = [size.x, size.y, size.z, pitch.round() as i32, b.look as i32];
+        let (walls, top, trim, edges) = houses.entry(key).or_insert_with(|| {
+            let h = crate::building::house_look(size.as_vec3() / 10.0, pitch, b.look, winter);
+            let trim = (b.look == terrain::Look::Lodge).then(|| meshes.add(h.trim));
+            (meshes.add(h.walls), meshes.add(h.roof), trim, h.edges)
         });
-        let (walls, top) = (walls.clone(), top.clone());
+        let (walls, top, trim) = (walls.clone(), top.clone(), trim.clone());
         let at = Transform::from_translation(b.center).with_rotation(rot);
         if festive {
             bulbs.house(edges, &at, pick);
         }
         commands.spawn(rt(walls, wall, at));
         commands.spawn(rt(top, roof, at));
+        if let Some(trim) = trim {
+            commands.spawn(rt(trim, balcony.clone(), at));
+        }
     }
 
     // ---- the village's tower and lift (its houses are buildings, above) ----
