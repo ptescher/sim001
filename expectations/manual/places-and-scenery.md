@@ -6,11 +6,11 @@ SIM001 flies in an alpine valley and in real places. This page tells you what yo
 
 This is the default place. It has mountains with granite faces and snow, a mirror lake, about 24,000 trees up to a treeline, meadows with grass and flowers, rocks, fair-weather clouds and haze on the far ridges. The windsock by the pilot box shows the wind.
 
-### The ski village and the winter village
+### The ski village, in summer and in winter
 
-The valley has two more scenes. The ski village is a small town on the valley floor, with a church on its square and a chairlift up the slope behind it. The winter village is the same town on a December afternoon: snow on the ground and the spruce, a frozen lake, the sun already behind the peaks, and the houses lit up for the holidays, with a tree in the square.
+North-east of the field, the valley has a small ski town: a church on its square, hotels, shops and chalets along two streets, and a chairlift up the slope behind it, with a piste beside it.
 
-In the launcher, pick SKI VILLAGE or WINTER VILLAGE under Place. From the command line, add `--scene village` or `--scene winter` to the sim or to `--station`.
+In winter it is a December afternoon: snow on the ground and the spruce, a frozen lake, the sun already behind the peaks, and the houses lit up for the holidays, with a tree in the square. In the launcher, pick ALPINE WINTER under Place. From the command line, add `--scene winter` to the sim or to `--station`.
 
 ## Real places
 

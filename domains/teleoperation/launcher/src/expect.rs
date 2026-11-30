@@ -184,8 +184,7 @@ impl Seen {
             }
             "the place choice" => Ok(Value::from(match (&self.map, self.scene) {
                 (Some(m), _) => m.to_uppercase(),
-                (None, "village") => "SKI VILLAGE".into(),
-                (None, "winter") => "WINTER VILLAGE".into(),
+                (None, "winter") => "ALPINE WINTER".into(),
                 (None, _) => "ALPINE VALLEY".into(),
             })),
             "the ray tracing choice" => s(if self.raytrace { "on" } else { "off" }),
@@ -228,9 +227,7 @@ impl Seen {
             } else if self.has("--map berkeley") {
                 "Berkeley"
             } else if self.has("--scene winter") {
-                "the winter village"
-            } else if self.has("--scene village") {
-                "the ski village"
+                "the Alpine Valley in winter"
             } else {
                 "the Alpine Valley"
             }),
@@ -343,8 +340,7 @@ impl LauncherDriver {
             }
             "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
             "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
-            "the place choice" if want == "SKI VILLAGE" => "scene-village".to_string(),
-            "the place choice" if want == "WINTER VILLAGE" => "scene-winter".to_string(),
+            "the place choice" if want == "ALPINE WINTER" => "scene-winter".to_string(),
             "the place choice" => format!("map-{}", want.to_lowercase()),
             "the ray tracing choice" => {
                 if self.seen()?.raytrace == (want == "on") {

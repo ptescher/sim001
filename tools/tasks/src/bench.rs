@@ -21,8 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// The views every scene is held at: `NAME=x,agl,z,tx,tagl,tz,fov` (`capture`). The overview,
-/// the street and the lift look at the village (where the valley has none, at its meadow); the
-/// field and the forest are the same in all three.
+/// the street and the lift look at the village; the field and the forest are the same in both.
 pub const VIEWS: [(&str, &str); 5] = [
     ("overview", "280,140,330,650,5,760,55"),
     ("street", "540,2,660,700,4,740,65"),
@@ -31,7 +30,7 @@ pub const VIEWS: [(&str, &str); 5] = [
     ("forest", "-300,3,300,-500,10,520,60"),
 ];
 
-pub const SCENES: [&str; 3] = ["valley", "village", "winter"];
+pub const SCENES: [&str; 2] = ["valley", "winter"];
 
 #[derive(Debug, Clone)]
 pub struct Options {

@@ -36,8 +36,8 @@ sim001_gcs [options]
   --no-build         with --station: don't rebuild the sim first
   --map NAME         fly a real place from maps/NAME (cypress, berkeley): with --station it builds
                      the map pack if needed and starts SITL at that place's home
-  --scene NAME       with --station: the Alpine Valley as it is (valley), with its ski village (village),
-                     or the village in winter (winter); the sim's --scene
+  --scene NAME       with --station: the Alpine Valley in summer (valley) or in winter (winter); the
+                     sim's --scene
   --aircraft ID      with --station: the plane to fly (default t1s-vtol: the plain t1s-ranger has no flight controller, so no console); a VTOL adds the Q modes
   --direct           with --station: start with the sticks flying through the sim's own modes
                      (ArduPilot keeps running and reporting, its outputs ignored; J toggles)

@@ -7,9 +7,9 @@ Feature: Launching
   of the game: you command Blue, and Red is the computer, or nobody for a practice game.
   DRONE CAMERAS turns the 3D view of the game, and the pictures from the drones, on or off.
   The launcher opens on the station with ArduPilot, in the Alpine Valley. Under Place, each
-  place has a picture. SKI VILLAGE is the same valley with its ski town and chairlift, and
-  WINTER VILLAGE is the town on a December afternoon: snow, the sun behind the peaks, and the
-  houses lit up for the holidays. The other places are real ones, from their map packs. A game
+  place has a picture. The Alpine Valley has a ski town with a chairlift up the slope behind it.
+  ALPINE WINTER is the same valley on a December afternoon: snow, the sun behind the peaks, and
+  the houses lit up for the holidays. The other places are real ones, from their map packs. A game
   of Towers is played in a valley of its own, so TOWERS shows a picture of it, and there is no
   place to pick.
 
@@ -82,17 +82,17 @@ Feature: Launching
     When the pilot launches
     Then the place of the started program is Cypress
 
-  Expectation: WINTER VILLAGE goes to the sim
+  Expectation: ALPINE WINTER goes to the sim
     Given the launch target is FLY
-    And the place choice is WINTER VILLAGE
+    And the place choice is ALPINE WINTER
     When the pilot launches
-    Then the place of the started program is the winter village
+    Then the place of the started program is the Alpine Valley in winter
 
-  Expectation: WINTER VILLAGE goes to the station
+  Expectation: ALPINE WINTER goes to the station
     Given the launch target is GROUND STATION
-    And the place choice is WINTER VILLAGE
+    And the place choice is ALPINE WINTER
     When the pilot launches
-    Then the place of the started program is the winter village
+    Then the place of the started program is the Alpine Valley in winter
 
   Expectation: TOWERS shows the valley of the game, with no place to pick
     Given the place pictures are the places

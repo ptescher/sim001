@@ -40,13 +40,13 @@ Vocabulary:
   State: the flight controller choice is WITH ARDUPILOT | WITHOUT ARDUPILOT
     Set: click {value}
     Shows: the {value} button is lit green
-  State: the place choice is ALPINE VALLEY | SKI VILLAGE | WINTER VILLAGE | CYPRESS | BERKELEY
+  State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
     Set: click the picture of {value} under Place
     Shows: the picture of {value} has a green frame
   # FLY and GROUND STATION offer a picture of each place; TOWERS shows its own valley, which is
   # the only place the game is played.
   State: the place pictures are the places | the valley of Towers
-    Shows: the places: under Place there is a picture of ALPINE VALLEY, SKI VILLAGE and WINTER VILLAGE, and of each real place
+    Shows: the places: under Place there is a picture of ALPINE VALLEY and ALPINE WINTER, and of each real place
     Shows: the valley of Towers: under Place there is one picture, THE VALLEY OF TOWERS
   State: the ray tracing choice is on | off
     Set: click RAY TRACING until it is {value}
@@ -83,10 +83,9 @@ Vocabulary:
   State: the drone cameras of the started game are on | off
     Shows: on: the command in the first line of the log has `--serve`, and not `--no-cameras`
     Shows: off: the command in the first line of the log has `--no-cameras`
-  State: the place of the started program is the Alpine Valley | the ski village | the winter village | Cypress | Berkeley
+  State: the place of the started program is the Alpine Valley | the Alpine Valley in winter | Cypress | Berkeley
     Shows: the Alpine Valley: the command in the first line of the log has no `--map` and no `--scene`
-    Shows: the ski village: the command in the first line of the log has `--scene village`
-    Shows: the winter village: the command in the first line of the log has `--scene winter`
+    Shows: the Alpine Valley in winter: the command in the first line of the log has `--scene winter`
     Shows: Cypress: the command in the first line of the log has `--map cypress`
     Shows: Berkeley: the command in the first line of the log has `--map berkeley`
   State: the ray tracing of the started program is on | off
