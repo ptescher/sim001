@@ -9,6 +9,10 @@ name = "sim001_view"
 path = "src/main.rs"
 
 [dependencies]
+sim001_cli.workspace = true
 visualization_engine = { path = "../engine" }
+# The ground station's battlefield (--battlefield).
+visualization_battlefield = { path = "../battlefield" }
+teleoperation_shared = { path = "../../teleoperation/shared" }
 visualization_telemetry = { path = "../telemetry" }
 bevy.workspace = true

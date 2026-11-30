@@ -6,14 +6,16 @@
 //!   cargo run --release -- --team red --watch        watch Red's map, with no orders
 //!   cargo run --release -- --serve --no-cameras      the same, with no 3D view and no pictures from the drones
 
+mod bench;
 mod cameras;
-mod draw;
 mod expect;
+mod field;
 mod ground;
+mod place;
 mod seat;
 mod server;
 mod snapshot;
-mod theme;
+mod station;
 mod ui;
 
 use gpui::{
@@ -22,38 +24,50 @@ use gpui::{
 };
 use recreation_towers::Team;
 use recreation_towers::seat::{Join, PORT};
+use recreation_towers_ground::advisors::AdvisorChoice;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-actions!(sim001_command, [Quit]);
+actions!(towers_app, [Quit]);
 
 const HELP: &str = "\
-sim001_command [options]
+towers_app [options]
   --serve            start a game server (towers_server, with six ArduPlane SITL drones) and take your seat
   --team blue|red    the team you command or watch (default blue)
   --watch            watch the team's map, with no orders
   --red X, --blue X  with --serve: who commands the other team: computer (default) or nobody
   --speedup N        with --serve: how fast the drones' time runs (default 1)
-  --no-cameras       no pictures from the drones' cameras (and with --serve, no 3D view of the game)
+  --no-cameras       no 3D battlefield and no pictures from the drones' cameras (with --serve, no 3D view)
   --cameras PORT     the port of the first drone's camera on the 3D view (default 5601)
   --connect ADDR     the game server (default 127.0.0.1:5955)
   --expect [SUITE]   run the acceptance tests in SUITE (default ../../../expectations) against this app,
                      each on a fresh game of its own server (needs the AGENT build of ArduPlane), and exit
+  --platform field   with --expect: read the suite as the field and run it on the bench (a ground radio and a
+                     flight controller: SIM001_FIELD_RADIO, SIM001_FIELD_FC); without them, nothing is supported yet
+  --advisor NAME     the advisor beside your commander: lookahead (the default), none (the default with --expect, which puts its own proposals in the panel), or a command that
+                     serves an advisor, such as towers_advisor --claude (costs money). Its proposals
+                     are in the ADVISOR panel; press Y or click one to give that order
   --only TEXT        with --expect: run only the tests whose title contains TEXT
   --docs DIR         with --expect: write the results and screenshots of the window to DIR (merged with the others')";
 
 fn main() {
     suite_budget::begin();
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(HELP);
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    if flag("-h") || flag("--help") {
-        println!("{HELP}");
-        return;
-    }
     let team = if arg("--team").is_some_and(|t| t.eq_ignore_ascii_case("red")) { Team::Red } else { Team::Blue };
     let join = if flag("--watch") { Join::Watch(team) } else { Join::Command(team) };
     let expect = flag("--expect");
+    if expect && arg("--platform").is_some_and(|p| p == "field") {
+        let suite = args
+            .iter()
+            .position(|a| a == "--expect")
+            .and_then(|i| args.get(i + 1))
+            .filter(|a| !a.starts_with("--"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| place::Place::from_env().expectations());
+        std::process::exit(bench::run(&suite, arg("--only").as_deref()));
+    }
     let serve = flag("--serve") || expect;
     // A server of its own takes a free port for its seats (the usual one may be in use), which
     // the app, the 3D view and any restarted game all use.
@@ -101,15 +115,33 @@ fn main() {
         println!("game server started ({}); its log is logs/towers/server.log", server_args.join(" "));
     }
     let seat = seat::Seat::connect(&addr, join);
+    // A seat that commands is the team's ground station: it flies the team's drones itself.
+    if matches!(join, Join::Command(_)) {
+        station::start(seat.clone(), addr.rsplit_once(':').map_or("127.0.0.1", |(h, _)| h).to_string(), None);
+        // Its advisors run beside it, and what they propose is listed in the ADVISOR panel.
+        let advisor = arg("--advisor")
+            .map_or(Ok(if expect { AdvisorChoice::None } else { AdvisorChoice::Lookahead }), |a| a.parse())
+            .unwrap_or_else(|e: String| {
+                eprintln!("--advisor: {e}");
+                std::process::exit(2);
+            });
+        recreation_towers_ground::advisors::attend(seat.clone(), advisor);
+    }
     // The pictures from the team's drones: the 3D view of the game is on the server's machine.
+    let host = addr.rsplit_once(':').map_or("127.0.0.1", |(h, _)| h).to_string();
+    let first_feed = arg("--cameras").and_then(|p| p.parse().ok()).unwrap_or(cameras::FIRST_PORT);
     let cameras = match join {
-        Join::Command(t) | Join::Watch(t) if cameras_on => cameras::Cameras::connect(
-            addr.rsplit_once(':').map_or("127.0.0.1", |(h, _)| h),
-            arg("--cameras").and_then(|p| p.parse().ok()).unwrap_or(cameras::FIRST_PORT),
-            t,
-            recreation_towers::Rules::default().drones,
-        ),
+        Join::Command(t) | Join::Watch(t) if cameras_on => {
+            cameras::Cameras::connect(&host, first_feed, t, recreation_towers::Rules::default().drones)
+        }
         _ => cameras::Cameras::none(),
+    };
+    // The battlefield: the valley in 3D from the commander's camera, rendered by the same 3D view.
+    let battlefield = match join {
+        Join::Command(t) | Join::Watch(t) if cameras_on => {
+            teleoperation_battlefield::Battlefield::connect(&host, first_feed, t.index())
+        }
+        _ => teleoperation_battlefield::Battlefield::none(),
     };
 
     let expect_config = expect.then(|| {
@@ -119,7 +151,7 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .filter(|a| !a.starts_with("--"))
             .map(PathBuf::from)
-            .unwrap_or_else(|| server::root().join("expectations"));
+            .unwrap_or_else(|| place::Place::from_env().expectations());
         expect::Config {
             suite,
             only: arg("--only"),
@@ -156,9 +188,11 @@ fn main() {
             focus: true,
             ..Default::default()
         };
-        let (seat, cameras, ground) = (seat.clone(), cameras.clone(), ground.clone());
+        let (seat, cameras, battlefield, ground) = (seat.clone(), cameras.clone(), battlefield.clone(), ground.clone());
         let window = cx
-            .open_window(options, |window, cx| cx.new(|cx| ui::CommanderView::new(seat, cameras, ground, window, cx)))
+            .open_window(options, |window, cx| {
+                cx.new(|cx| ui::CommanderView::new(seat, cameras, battlefield, ground, window, cx))
+            })
             .expect("open the window");
         if let Some(config) = expect_config {
             expect::start(cx, window, config);

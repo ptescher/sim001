@@ -5,6 +5,7 @@ edition = "2024"
 description = "Cognition domain: plays a game of tag between planes flown by real ArduPlane SITL instances, headless and faster than real time (the F1 level of plans/sim2real-tag.md)"
 
 [dependencies]
+sim001_cli.workspace = true
 simulation_aircraft = { path = "../../simulation/aircraft" }
 simulation_physics = { path = "../../simulation/physics" }
 simulation_sitl = { path = "../../simulation/sitl" }

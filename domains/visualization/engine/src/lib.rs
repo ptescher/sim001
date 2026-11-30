@@ -12,10 +12,15 @@
 // Bevy systems take many parameters and nested queries.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+pub mod building;
 pub mod camera;
 pub mod capture;
+pub mod cards;
+pub mod cliff;
 pub mod clouds;
+pub mod impostor;
 
+pub mod festive;
 pub mod field;
 pub mod foam;
 pub mod foliage;
@@ -29,14 +34,18 @@ pub mod model;
 pub mod optics;
 pub mod pod;
 pub mod rocks;
+pub mod scatter;
 pub mod scenery;
+pub mod sensor;
+pub mod skylight;
 pub mod terrain_render;
 pub mod theme;
 pub mod treegen;
 pub mod upscale;
 pub mod vegetation;
+pub mod village;
 
-pub use visualization_world::{realsite, terrain};
+pub use visualization_world::{environment, realsite, terrain};
 
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
@@ -141,7 +150,11 @@ impl Plugin for EnginePlugin {
         if self.raytracing {
             app.add_plugins((bevy::solari::SolariPlugins, haze::HazePlugin, upscale::TemporalUpscalePlugin));
         }
-        app.add_plugins((bevy::post_process::auto_exposure::AutoExposurePlugin, clouds::CloudsPlugin));
+        app.add_plugins((
+            bevy::post_process::auto_exposure::AutoExposurePlugin,
+            clouds::CloudsPlugin,
+            sensor::SensorPlugin,
+        ));
         app.world_mut()
             .resource_mut::<Assets<bevy::post_process::auto_exposure::AutoExposureCompensationCurve>>()
             .insert(&camera::METERING, camera::metering_curve())
@@ -160,7 +173,9 @@ impl Plugin for EnginePlugin {
                     model::sync_plane,
                     field::update_windsock,
                     scenery::animate_scenery,
+                    camera::unpark_main_camera,
                     camera::update_camera,
+                    camera::park_main_camera,
                     grass::stream_grass.run_if(in_state(loading::AppState::Running)),
                 )
                     .chain()
@@ -168,6 +183,10 @@ impl Plugin for EnginePlugin {
             );
         camera::camera_plugin(app);
         loading::loading_plugin(app);
+        skylight::skylight_plugin(app);
+        scatter::scatter_plugin(app);
+        cards::cards_plugin(app);
+        impostor::impostor_plugin(app);
     }
 }
 

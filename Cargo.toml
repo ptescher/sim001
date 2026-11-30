@@ -3,7 +3,7 @@
 # See domains/README.md. The sim (this package) predates the layout. Everything builds from this
 # one workspace: one Cargo.lock, one target/.
 [workspace]
-members = ["domains/*/*", "tools/tasks", "tools/expectation", "tools/suite_budget"]
+members = ["domains/*/*", "tools/tasks", "tools/expectation", "tools/suite_budget", "tools/cli"]
 exclude = ["domains/teleoperation/edgetx"]
 
 # The third-party crates more than one module uses, at one version (`name.workspace = true` in a
@@ -17,6 +17,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 mavlink = { version = "0.19", default-features = false, features = ["std", "dialect-common", "mav2-message-extensions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Each program's arguments checked against its usage (tools/cli).
+sim001_cli = { path = "tools/cli" }
 # Acceptance tests (`--expect`): see github.com/ptescher/expectation and expectations/.
 expectation_cli = { git = "https://github.com/ptescher/expectation" }
 expectation_harness = { git = "https://github.com/ptescher/expectation" }
@@ -26,27 +28,31 @@ expectation_story = { git = "https://github.com/ptescher/expectation" }
 
 [package]
 name = "sim001"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-# `cargo run` starts the launcher (src/bin/launcher.rs); the sim is `cargo run --bin sim001`.
-default-run = "sim001_launch"
+# `cargo run` starts the launcher (domains/teleoperation/launcher); the sim is `cargo run --bin sim001`.
+default-run = "sim001_launcher"
 
 [[bin]]
 name = "sim001"
 path = "src/main.rs"
 
 [[bin]]
-name = "sim001_launch"
+name = "sim001_launcher"
 path = "src/bin/launcher.rs"
 
 [dependencies]
 teleoperation_shared = { path = "domains/teleoperation/shared" }
+# The launcher, the root's own program (src/bin/launcher.rs).
+teleoperation_launcher = { path = "domains/teleoperation/launcher" }
 # The flight model and the planes it flies: see domains/simulation.
 simulation_aircraft = { path = "domains/simulation/aircraft" }
 simulation_physics = { path = "domains/simulation/physics" }
 simulation_sitl = { path = "domains/simulation/sitl" }
 # The 3D view and the place it shows: see domains/visualization.
 visualization_engine = { path = "domains/visualization/engine" }
+# The ground station's battlefield (--battlefield).
+visualization_battlefield = { path = "domains/visualization/battlefield" }
 # Games against computer pilots: see domains/recreation.
 recreation_games = { path = "domains/recreation/games" }
 # Map packs (real places): aerial photos and land cover.
@@ -65,6 +71,7 @@ expectation_harness.workspace = true
 expectation_model.workspace = true
 expectation_story.workspace = true
 suite_budget = { path = "tools/suite_budget" }
+sim001_cli.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

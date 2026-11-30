@@ -2,14 +2,13 @@
 # operator sees it. Modelled on Mission Planner's planning docs (ardupilot.org/planner):
 # where the console does something already, these say what it does; elsewhere they say what
 # it should do. The console's driver (domains/teleoperation/console/src/expect.rs, `--station --expect`) clicks the real
-# console; tests that need the mission file, the terrain check, the survey grid, measuring or
-# the sim's window aren't supported yet.
+# console; tests that need the sim's window (calibrating the radio with F2) aren't supported yet.
 
 Section: Ground control station
   The ground station flies the T1-S VTOL, the default plane of the sim, through [[ArduPilot]].
   (The plain T1-S Ranger has no flight controller, so it is flown from [[The simulator]].) You plan a
   [[mission]] on a map of the valley, and you write the mission to the plane. Then you arm
-  the plane, and you throw it. The ground station talks to ArduPlane with [[MAVLink]], as
+  the plane, and you launch it: you throw it, or it takes off vertically. The ground station talks to ArduPlane with [[MAVLink]], as
   Mission Planner and QGroundControl do.
 
   The console is one window with a set of screens. The [[tactical map]] (TACTICAL SITUATION)
@@ -22,6 +21,8 @@ Vocabulary:
   # The suite is about the desktop console, and the iOS app does the same job. Lines tagged
   # [iOS] are what differs there; see the expectation README, "Platforms" (https://github.com/ptescher/expectation).
   Platform: desktop | iOS
+    About: desktop: the app on a Mac, Linux or Windows computer
+    About: iOS: the ground station on an iPad or iPhone
   State: the link is connected | lost
   State: the vehicle is disarmed | armed
     Shows: armed: the ARMED annunciator lights up
@@ -73,6 +74,27 @@ Vocabulary:
     Shows: goes up by 1: the next item becomes the current item, which is magenta on the map
     Shows: stays the same: the current item does not change
 
+  State: the console view is the screens | the battlefield
+    Set: press VIEW until the console shows {value}
+    Shows: the screens: the console shows its screens, with the tactical map in the middle
+    Shows: the battlefield: the battlefield fills the console, with the bars at the top and the bottom
+  State: the battlefield picture in the console is live | missing
+    Shows: live: the battlefield shows the valley in 3D, with the plane in it
+    Shows: missing: the battlefield shows the plain ground
+  State: the point of the console's camera is the plane | home | another place
+    Shows: the plane: the plane is in the middle of the battlefield
+  State: the radius of the plane's GUIDED circle is 0..1000 m
+    Shows: the battlefield shows the GUIDED circle {value} m out, and the plane flies round it
+  Event: the operator draws a circle of 120 m on the battlefield
+    Say: press CIRCLE, or C. Press the mouse on the point, drag out 120 m, and let go
+  Event: the operator switches the view
+    Say: press VIEW
+  Event: the operator waits for the battlefield
+    Say: wait until the sim has loaded the valley
+  Event: the operator right-clicks the battlefield
+    Say: right-click a point of the battlefield
+  Event: the operator adds a waypoint on the battlefield
+    Say: hold Shift and right-click a point of the battlefield
   Event: the operator toggles the planning tool
     Say: press PLAN
   Event: the operator toggles the fly-to tool
@@ -110,17 +132,23 @@ Vocabulary:
   Event: the operator switches to AUTO anyway
     Say: press AUTO. The button shows AUTO: NO MISSION? for four seconds. In that time, press it again
   Event: the operator saves the plan to a file
+    Say: press SAVE. The console writes the plan to `mission.wpl`, in the format of Mission Planner's Save WP File
   Event: the operator loads the plan from the file
+    Say: press LOAD. The plan becomes the one in `mission.wpl`. With no file, nothing changes
   Event: the operator checks the heights against the terrain
+    Say: press CHECK HT. Each waypoint that is less than 30 m above the ground below it goes up to 30 m above it
   Event: the operator draws a survey grid
+    Say: press GRID, click the corners of the area on the map, and press FILL GRID. The lines of the grid run along the first side that you drew and are 40 m apart
   Event: the operator measures between two points
+    Say: press MEASURE and click the two points on the map
   Event: the pilot throws the plane in the sim
     Say: click the sim window. Then press Space to throw the plane
+  Event: the plane finishes its takeoff
   Event: the plane reaches a waypoint
   Event: the plane reaches the last item
 
   Phrase: the console is connected to a plane on the ground
-    Say: install Rust and Docker Desktop. Then run `cd domains/teleoperation/console && cargo run --release -- --station`. The first time, it builds ArduPlane [[SITL]], which takes approximately 15 minutes. After that, it starts in a few seconds. Three windows open: the console, the [[sensor feed]] and the sim. The console connects to the plane. The plane is on the ground and disarmed, in MANUAL, with home set and no plan. Wait until the ARM button shows ARM, not ARM: NOT READY
+    Say: in [[The launcher]], click GROUND STATION, then WITH ARDUPILOT, then LAUNCH. (From source, you can instead run `cd domains/teleoperation/console && cargo run --release -- --station`. [[Requirements and installation]] tells you what the first start builds.) Three windows open: the console, the [[sensor feed]] and the sim. The console connects to the plane. The plane is on the ground and disarmed, in MANUAL, with home set and no plan. Wait until the ARM button shows ARM, not ARM: NOT READY
     Given the link is connected
     And the game clock is off
     And the vehicle is disarmed
@@ -198,7 +226,7 @@ Vocabulary:
   Event: the pilot switches to cruise
     Say: press button 4 on the front of the radio, with the throttle stick up. The wing motors tilt forward and the plane flies on its wing
   Event: the pilot sends the plane home
-    Say: press button 6 on the front of the radio. The plane flies to home, and lands there
+    Say: switch ArduPilot to QRTL. On the radio, press button 6 on the front. On the keyboard, press N until the mode is QRTL. The plane flies to home, and lands there
 
   State: the radio line is USB | serial
     Shows: USB: the sim reads the TX15 as a USB game controller (HID)
@@ -238,7 +266,7 @@ Vocabulary:
     Say[iOS]: tap QLAND. The plane comes down straight and stops its motors
 
   Phrase: the console is connected to a VTOL on the ground
-    Say: the station flies the T1-S VTOL, the default plane, with its two tilt-rotors and its rear rotor. The console shows the Q modes (QHOVER, QLOITER, QLAND and QRTL) with the other modes. Wait until the ARM button shows ARM, not ARM: NOT READY
+    Say: the station flies the T1-S VTOL, the default plane, with its two tilt-rotors and its rear rotor. The console shows the Q modes (QHOVER, QLOITER, QLAND and QRTL) with the other modes
     Given the console is connected to a plane on the ground
     And the airframe is VTOL
 

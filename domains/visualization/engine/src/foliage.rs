@@ -83,6 +83,24 @@ impl Canvas {
     }
 
     /// RGBA8 sRGB image with mips that preserve alpha-test coverage (no thinning with distance).
+    /// Snow lying on what is drawn: clumps of it where a noise says, on `amount` of the needles.
+    pub(crate) fn snow(&mut self, amount: f32, seed: u32) {
+        let snow = [0.80, 0.82, 0.86];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let p = &mut self.px[y * self.w + x];
+                if p[3] < 0.05 {
+                    continue;
+                }
+                let n = crate::terrain::fbm(x as f32 / 22.0 + seed as f32 * 3.7, y as f32 / 22.0, 3);
+                let k = crate::terrain::smoothstep(1.0 - amount, 1.0 - amount + 0.12, n);
+                for i in 0..3 {
+                    p[i] += (snow[i] - p[i]) * k;
+                }
+            }
+        }
+    }
+
     pub(crate) fn into_image(mut self, cutoff: f32) -> Image {
         // Bleed average colour into transparent texels so filtering doesn't darken edges.
         let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
@@ -234,6 +252,10 @@ pub fn spruce_spray_texture(seed: u32) -> Image {
                 c.line(p, p + nd * nl, 1.8, 1.0, col, [col[0] * 1.2, col[1] * 1.2, col[2] * 1.15]);
             }
         }
+    }
+    // In winter the sprays carry snow.
+    if crate::environment::winter() {
+        c.snow(0.45, seed);
     }
     c.into_image(0.5)
 }

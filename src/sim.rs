@@ -37,7 +37,7 @@ impl FlightMode {
 }
 
 /// Pilot stick positions, normalized.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sticks {
     /// Right positive.
     pub roll: f32,
@@ -49,7 +49,7 @@ pub struct Sticks {
     pub throttle: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindSettings {
     pub speed: f32,
     /// Direction the wind blows FROM, radians clockwise from north.
@@ -57,7 +57,7 @@ pub struct WindSettings {
     pub turbulence: f32,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 struct PidState {
     roll_i: f32,
     pitch_i: f32,
@@ -177,6 +177,8 @@ pub struct SimCore {
     pub wind: WindSettings,
     pub paused: bool,
     pub last_cmd: ActuatorCommands,
+    /// Diagnostics: the phase last logged, and the clock of the physics trace.
+    diag: (Option<Phase>, f32),
     pub last_wind: Vec3,
     pub ap: ArduPilotLink,
     pid: PidState,
@@ -201,6 +203,28 @@ pub struct SimCore {
     hook_clock: f32,
     /// FBWA as the autopilots fly it: what the computer pilots' roll and pitch sticks ask for.
     pub fbwa: Fbwa,
+}
+
+/// The sim's domain state at a moment: what changes as it runs and is not a link to another
+/// program (ArduPilot) or code (the test hook). See `crate::replay`.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    state: FlightState,
+    sticks: Sticks,
+    mode: FlightMode,
+    high_rates: bool,
+    diff_thrust: bool,
+    wind: WindSettings,
+    paused: bool,
+    last_cmd: ActuatorCommands,
+    last_wind: Vec3,
+    pid: PidState,
+    launch_hold: f32,
+    resets: u16,
+    direct: bool,
+    game: Option<Session>,
+    parked: Vec<FlightState>,
+    hook_clock: f32,
 }
 
 /// A function called with the sim and the time since its last call.
@@ -232,6 +256,66 @@ fn expo(x: f32, e: f32) -> f32 {
 }
 
 impl SimCore {
+    /// The sim's domain state now, to come back to with [`restore`](Self::restore).
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            state: self.state.clone(),
+            sticks: self.sticks,
+            mode: self.mode,
+            high_rates: self.high_rates,
+            diff_thrust: self.diff_thrust,
+            wind: self.wind,
+            paused: self.paused,
+            last_cmd: self.last_cmd,
+            last_wind: self.last_wind,
+            pid: self.pid,
+            launch_hold: self.launch_hold,
+            resets: self.resets,
+            direct: self.direct,
+            game: self.game.clone(),
+            parked: self.parked.clone(),
+            hook_clock: self.hook_clock,
+        }
+    }
+
+    /// Put the sim back as it was at `s`. Its links (ArduPilot, the ground station) and its hook
+    /// stay as they are.
+    pub fn restore(&mut self, s: &Snapshot) {
+        let s = s.clone();
+        self.state = s.state;
+        self.sticks = s.sticks;
+        self.mode = s.mode;
+        self.high_rates = s.high_rates;
+        self.diff_thrust = s.diff_thrust;
+        self.wind = s.wind;
+        self.paused = s.paused;
+        self.last_cmd = s.last_cmd;
+        self.last_wind = s.last_wind;
+        self.pid = s.pid;
+        self.launch_hold = s.launch_hold;
+        self.resets = s.resets;
+        self.direct = s.direct;
+        self.game = s.game;
+        self.parked = s.parked;
+        self.hook_clock = s.hook_clock;
+    }
+
+    /// Do what the pilot did (see [`crate::replay::Input`]).
+    pub fn apply(&mut self, input: &crate::replay::Input) {
+        use crate::replay::Input;
+        match input {
+            Input::Sticks(s) => self.sticks = *s,
+            Input::Throw => self.launch(),
+            Input::Reset => self.reset(),
+            Input::Recharge => self.state.recharge(),
+            Input::Game(k) => self.toggle_game(*k),
+            Input::Mode(m) => self.mode = *m,
+            Input::Rates(high) => self.high_rates = *high,
+            Input::DiffThrust(on) => self.diff_thrust = *on,
+            Input::Wind(w) => self.wind = *w,
+        }
+    }
+
     pub fn new(params: AircraftParams, obstacles: Vec<Obstacle>, ap_enabled: bool, ap_port: u16) -> Self {
         let state = FlightState::new(&params, &terrain::start());
         let parked = if ap_enabled {
@@ -250,6 +334,7 @@ impl SimCore {
             wind: WindSettings { speed: 3.0, from_dir: 20.0f32.to_radians(), turbulence: 0.3 },
             paused: false,
             last_cmd: ActuatorCommands::default(),
+            diag: (None, 0.0),
             test_radio: None,
             pilot_radio: false,
             radio_arm: None,
@@ -332,10 +417,10 @@ impl SimCore {
         self.game.as_ref().is_none_or(|g| g.may_launch())
     }
 
-    /// Space: throw the plane, if a throw is allowed.
+    /// Space: throw the plane, if a throw is allowed: from the hand, or picked up off the ground.
     pub fn launch(&mut self) {
         if self.may_launch() {
-            self.state.launch();
+            self.state.throw(&self.params);
         }
     }
 
@@ -461,6 +546,50 @@ impl SimCore {
         let cmd = ActuatorCommands::from_pwm(&self.params, pwm);
         self.auto_launch(cmd.forward_throttle(&self.params), dt);
         self.step_physics(&cmd, dt);
+        self.trace_physics(Some(pwm), dt);
+    }
+
+    /// Diagnostics: logs each change of the flight phase, and with SIM001_TRACE_PHYSICS=1 the
+    /// physics once a second (what holds the plane, and what the motors do).
+    fn trace_physics(&mut self, pwm: Option<&[u16; 16]>, dt: f32) {
+        let s = &self.state;
+        if self.diag.0 != Some(s.phase) {
+            eprintln!(
+                "physics: phase {:?} -> {:?} at t={:.1} (carry {}, height {:.2} m)",
+                self.diag.0,
+                s.phase,
+                s.time,
+                s.carry.is_some(),
+                s.pos.y
+            );
+            self.diag.0 = Some(s.phase);
+        }
+        static TRACE: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("SIM001_TRACE_PHYSICS").is_ok_and(|v| v == "1"));
+        self.diag.1 += dt;
+        if *TRACE && self.diag.1 >= 1.0 {
+            self.diag.1 = 0.0;
+            let thrust: Vec<String> = s.thrust.iter().map(|t| format!("{t:.1}")).collect();
+            let tilt: Vec<String> = s.tilt.iter().map(|t| format!("{:.0}", t.to_degrees())).collect();
+            eprintln!(
+                "physics: t={:.1} phase {:?} carry {} ground {} pos ({:.1},{:.2},{:.1}) vy {:.2} battery {:.2} V {:.1} A {:.0} mAh used thrust [{}] N tilt [{}] deg cmd {:?} pwm {:?}",
+                s.time,
+                s.phase,
+                s.carry.is_some(),
+                s.on_ground,
+                s.pos.x,
+                s.pos.y,
+                s.pos.z,
+                s.vel.y,
+                s.voltage,
+                s.current,
+                s.used_mah,
+                thrust.join(" "),
+                tilt.join(" "),
+                self.last_cmd.out,
+                pwm.map(|p| &p[..8])
+            );
+        }
     }
 
     fn step_physics(&mut self, cmd: &ActuatorCommands, dt: f32) {

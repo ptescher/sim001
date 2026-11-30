@@ -6,6 +6,8 @@
 //!   cargo run --release --bin sim001 -- --selftest   headless flight-model checks
 //!   cargo run --release -- --export-map domains/teleoperation/console/assets   map + heights for the ground station
 //!   cargo run --release --bin sim001 -- --ardupilot --feed  also stream the sensor camera (TCP 5600)
+//!   --battlefield                               serve the ground station's battlefield: the 3D picture of the field
+//!                                               from its camera (TCP 5620, see visualization_battlefield)
 //!   --window-rect x,y,w,h [--title-bar N]       window frame in points (set by `sim001_gcs --station`)
 //!   --frameless                                 transparent title bar, no title or buttons
 //!   --test-radio                                a TX15 stand-in that the ground station's tests move
@@ -18,8 +20,16 @@
 //!   --fullscreen                                start borderless full-screen (F11 toggles); macOS Game Mode needs it
 //!   --aircraft ID                               which plane to fly (default t1s-ranger)
 //!   --map NAME                                  fly a real place from maps/NAME (see domains/visualization/mapbuild)
+//!   --scene valley|village|winter               the Alpine Valley as it is, with its ski village, or in winter
 //!   --direct                                    with --ardupilot: start with the sticks flying (J toggles)
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
+//!   --ap-port PORT                              with --ardupilot: the SITL's JSON physics port (default 9002)
+//!   --feed-size WxH                             with --feed: the sensor camera's picture (default 320x240)
+//!   --shots [dir]                               take the scripted screenshots (into dir)
+//!   --calibrate                                 start with the controller calibration open
+//!   --debug-input                               log every gamepad event
+//!   --exit-with-parent                          quit when the program that started the sim ends
+//!   -h, --help                                  this
 
 // Bevy systems take many parameters and nested queries.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -39,6 +49,7 @@ mod placement;
 mod power;
 mod radio;
 mod radio_overlay;
+mod replay;
 mod script;
 mod selftest;
 mod sim;
@@ -70,7 +81,7 @@ pub enum SimSet {
 fn main() {
     suite_budget::begin();
     install_controller_mappings();
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let flag = |f: &str| args.iter().any(|a| a == f);
     if flag("--selftest") {
         selftest::run_all();
@@ -83,6 +94,14 @@ fn main() {
     {
         mapgen::export(dir);
         return;
+    }
+    // Which version of the Alpine Valley: chosen before anything asks about the ground.
+    if let Some(name) = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)) {
+        let Some(e) = visualization_engine::environment::Environment::named(name) else {
+            eprintln!("--scene {name}: one of {}", visualization_engine::environment::Environment::NAMES.join(", "));
+            std::process::exit(2);
+        };
+        visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
     }
     // A real place, from a map pack: must be loaded before anything asks about the ground.
     if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
@@ -322,6 +341,19 @@ fn main() {
     if let Some(cfg) = feed {
         feed::feed_plugin(&mut app, cfg, core.clone());
     }
+    // The ground station's battlefield: the field from its camera, with the planes in it.
+    if flag("--battlefield") {
+        app.add_plugins(visualization_battlefield::BattlefieldPlugin {
+            first_feed_port: teleoperation_shared::feed::DEFAULT_PORT,
+            slots: 1,
+            hide_vehicles: false,
+            // The ground station's frame: metres from home, the pilot box.
+            origin: {
+                let p = terrain::pilot_pos();
+                Vec3::new(p.x, terrain::ground_height(p.x, p.z), p.z)
+            },
+        });
+    }
     if let Some(r) = window_rect {
         app.insert_resource(placement::WindowRect(r, title_bar)).add_systems(Update, placement::place_window);
     }
@@ -438,12 +470,22 @@ fn sim_update(
     mut input: ResMut<PilotInput>,
     sim: Res<SharedSim>,
     mut acc: Local<f32>,
+    mut recorder: Local<Option<replay::Recorder>>,
     scale: Option<Res<acceptance::TimeScale>>,
 ) {
     let mut c = sim.0.lock().unwrap();
+    // On its own, the sim records its run as it goes, to rewind (see `replay`). With ArduPilot
+    // the physics run in its lockstep and the pilot's inputs go straight to the sim.
+    let rec =
+        if c.ap.enabled { None } else { Some(recorder.get_or_insert_with(|| replay::Recorder::new(&c, PHYSICS_DT))) };
+    let mut rec = rec;
+    let mut put = |c: &mut sim::SimCore, i: replay::Input| match rec.as_deref_mut() {
+        Some(r) => r.input(c, i),
+        None => c.apply(&i),
+    };
     // (A hook, the tests' stand-in pilot, holds the sticks itself.)
-    if c.hook.is_none() {
-        c.sticks = input.sticks;
+    if c.hook.is_none() && input.sticks != c.sticks {
+        put(&mut c, replay::Input::Sticks(input.sticks));
     }
     c.pilot_radio = input.profile == Some(input::Profile::Radio);
     c.radio_arm = input.radio_arm;
@@ -451,12 +493,22 @@ fn sim_update(
 
     for a in input.actions.clone() {
         match a {
-            Action::Launch => c.launch(),
-            Action::Race => c.toggle_game(recreation_games::Kind::Race),
-            Action::Tag => c.toggle_game(recreation_games::Kind::Tag),
-            Action::Reset => c.reset(),
+            Action::Launch => put(&mut c, replay::Input::Throw),
+            Action::Race => put(&mut c, replay::Input::Game(recreation_games::Kind::Race)),
+            Action::Tag => put(&mut c, replay::Input::Game(recreation_games::Kind::Tag)),
+            Action::Reset => put(&mut c, replay::Input::Reset),
             // Self-levelling and rate hold are a flight controller's: a plane without one stays in MANUAL.
-            Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => c.mode = c.mode.next(),
+            Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => {
+                let next = c.mode.next();
+                put(&mut c, replay::Input::Mode(next));
+            }
+            Action::Rewind => {
+                input.notice = if c.ap.enabled {
+                    "Rewind works without ArduPilot (not yet with it)".into()
+                } else {
+                    "Back 10 s".into()
+                };
+            }
             Action::ControlSource if c.ap.enabled => {
                 c.direct = !c.direct;
                 input.notice = if c.direct {
@@ -465,11 +517,17 @@ fn sim_update(
                     "ARDUPILOT flies the plane".into()
                 };
             }
-            Action::Rates => c.high_rates = !c.high_rates,
+            Action::Rates => {
+                let high = !c.high_rates;
+                put(&mut c, replay::Input::Rates(high));
+            }
             Action::Pause => c.paused = !c.paused,
-            Action::DiffThrust => c.diff_thrust = !c.diff_thrust,
+            Action::DiffThrust => {
+                let on = !c.diff_thrust;
+                put(&mut c, replay::Input::DiffThrust(on));
+            }
             Action::Recharge => {
-                c.state.recharge();
+                put(&mut c, replay::Input::Recharge);
                 input.notice = "Fresh 4S 1800 mAh pack".into();
             }
             Action::ApArm => c.ap.arm_switch = !c.ap.arm_switch,
@@ -481,20 +539,31 @@ fn sim_update(
     }
 
     // Wind controls.
+    let mut wind = c.wind;
     if keys.just_pressed(KeyCode::BracketRight) {
-        c.wind.speed = (c.wind.speed + 1.0).min(15.0);
+        wind.speed = (wind.speed + 1.0).min(15.0);
     }
     if keys.just_pressed(KeyCode::BracketLeft) {
-        c.wind.speed = (c.wind.speed - 1.0).max(0.0);
+        wind.speed = (wind.speed - 1.0).max(0.0);
     }
     if keys.just_pressed(KeyCode::Period) {
-        c.wind.from_dir += 15f32.to_radians();
+        wind.from_dir += 15f32.to_radians();
     }
     if keys.just_pressed(KeyCode::Comma) {
-        c.wind.from_dir -= 15f32.to_radians();
+        wind.from_dir -= 15f32.to_radians();
     }
     if keys.just_pressed(KeyCode::Slash) {
-        c.wind.turbulence = if c.wind.turbulence >= 0.99 { 0.0 } else { (c.wind.turbulence + 0.25).min(1.0) };
+        wind.turbulence = if wind.turbulence >= 0.99 { 0.0 } else { (wind.turbulence + 0.25).min(1.0) };
+    }
+    if wind != c.wind {
+        put(&mut c, replay::Input::Wind(wind));
+    }
+    drop(put);
+    if input.actions.contains(&Action::Rewind)
+        && let Some(r) = rec.as_deref_mut()
+    {
+        r.rewind(&mut c, 10.0);
+        *acc = 0.0;
     }
 
     if c.ap.enabled {
@@ -507,7 +576,10 @@ fn sim_update(
     }
     *acc += time.delta_secs().min(0.1) * scale.map_or(1.0, |s| s.0);
     while *acc >= PHYSICS_DT {
-        c.step_standalone(PHYSICS_DT);
+        match rec.as_deref_mut() {
+            Some(r) => r.step(&mut c),
+            None => c.step_standalone(PHYSICS_DT),
+        }
         *acc -= PHYSICS_DT;
     }
 }

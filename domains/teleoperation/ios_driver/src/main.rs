@@ -14,7 +14,7 @@ const CONTROL_PORT: u16 = 5790;
 const BRIDGE_PORT: u16 = 5791;
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = cli::args(&cli::doc(include_str!("main.rs"))).into_iter().skip(1);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let (mut suite, mut docs, mut only) = (root.join("expectations"), None, None);
     let mut device = "iPhone 17".to_string();
@@ -49,7 +49,7 @@ fn main() {
     });
     let mut driver = driver::IosDriver::new(bridge, CONTROL_PORT);
     // Screenshots go in this platform's tree of the manual.
-    let opts = RunOptions { docs_dir: docs.as_ref().map(|d| acceptance.tree(d)), patience: 200 };
+    let opts = RunOptions { docs_dir: docs.as_ref().map(|d| acceptance.tree(d)), patience: 200, ..Default::default() };
     let mut report = expectation_story::Report::default();
     for plan in &acceptance.plans {
         let began = Instant::now();

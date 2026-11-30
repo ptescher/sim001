@@ -9,6 +9,7 @@ use bevy::light::AtmosphereEnvironmentMapLight;
 use bevy::pbr::AtmosphereSettings;
 use bevy::post_process::auto_exposure::{AutoExposure, AutoExposureCompensationCurve};
 use bevy::post_process::bloom::Bloom;
+use bevy::post_process::effect_stack::{ChromaticAberration, LensDistortion, Vignette};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureUsages;
 use bevy::solari::prelude::SolariLighting;
@@ -76,6 +77,9 @@ pub struct RenderScale {
     /// The camera draws a part of the picture and the rest is rebuilt over time (see `upscale`),
     /// rather than the picture being smaller and stretched. SIM001_UPSCALE=0 turns it off.
     pub upscale: bool,
+    /// Nobody looks at the main camera (an app shows the other cameras' pictures): it draws a
+    /// tiny picture of the sky. It cannot be turned off, for the same reason as `suspended`.
+    pub parked: bool,
 }
 
 #[derive(Component)]
@@ -111,6 +115,7 @@ pub fn spawn_camera(
         image: image.clone(),
         suspended: true,
         upscale,
+        parked: false,
     });
 
     // Window camera: draws the upscaled scene image and the HUD at full resolution.
@@ -162,6 +167,14 @@ pub fn metering_curve() -> AutoExposureCompensationCurve {
     .expect("a flat line is a curve")
 }
 
+/// A camera's standard picture: a little more colour and midtone contrast than the sensor saw.
+fn picture_profile() -> bevy::render::view::ColorGrading {
+    let mut g = bevy::render::view::ColorGrading::default();
+    g.global.post_saturation = 1.08;
+    g.midtones.contrast = 1.03;
+    g
+}
+
 /// Sky, exposure, grading and anti-aliasing shared by every camera that renders the scene
 /// (the main view and the aircraft's sensor camera), so they look the same.
 pub fn scene_look() -> impl Bundle {
@@ -177,10 +190,17 @@ pub fn scene_look() -> impl Bundle {
             compensation_curve: METERING,
             ..default()
         },
-        // A filmic curve and no grading on top: highlights roll off to white as on film or a
-        // sensor, and colours are as lit, not pushed.
+        // A filmic curve, and a camera's standard picture profile on top: highlights roll off to
+        // white as on a sensor, and a touch of saturation and midtone contrast, as a camera adds.
         Tonemapping::AgX,
-        bevy::render::view::ColorGrading::default(),
+        picture_profile(),
+        // The winter sun's shadows reach kilometres: filtered with one hardware sample, every
+        // pixel of the valley's floor reads them (they are a mountain's, soft enough).
+        if crate::field::long_shadows() {
+            bevy::light::ShadowFilteringMethod::Hardware2x2
+        } else {
+            bevy::light::ShadowFilteringMethod::default()
+        },
         // Aerial perspective: far ridges fade into a pale blue haze. Solari does not apply it:
         // ray-traced cameras get `haze::Haze` instead (see `add_raytracing`).
         DistanceFog {
@@ -188,13 +208,14 @@ pub fn scene_look() -> impl Bundle {
             directional_light_color: Color::srgba(1.0, 0.95, 0.85, 0.3),
             directional_light_exponent: 20.0,
             falloff: FogFalloff::from_visibility_colors(
-                25_000.0,
+                crate::haze::VISIBILITY,
                 Color::srgb(0.40, 0.48, 0.60),
                 Color::srgb(0.75, 0.83, 0.95),
             ),
         },
         crate::clouds::Clouds::default(),
-        Bloom::NATURAL,
+        // A clean lens: a little glow round the sun and bright clouds, not a veil over the shadows.
+        Bloom { intensity: 0.06, ..Bloom::NATURAL },
         Msaa::Off,
         TemporalAntiAliasing::default(),
     )
@@ -247,6 +268,7 @@ pub struct PinnedView(pub Option<View>);
 
 pub fn camera_plugin(app: &mut App) {
     app.init_resource::<PinnedView>()
+        .init_resource::<ParkedFrom>()
         .insert_resource(CamState {
             mode: CamMode::LineOfSight,
             auto_zoom: true,
@@ -254,7 +276,7 @@ pub fn camera_plugin(app: &mut App) {
             chase_pos: Vec3::ZERO,
             fov: 50.0,
         })
-        .add_systems(Update, update_render_scale);
+        .add_systems(Update, (update_render_scale, fit_lens));
 }
 
 /// Frame rate the automatic render scale aims for.
@@ -320,13 +342,7 @@ fn update_render_scale(
     }
     // With temporal upscaling the picture is always the window's size and the camera draws a
     // part of it; without, the picture itself is smaller and the screen stretches it.
-    let want = if rs.suspended {
-        UVec2::new(64, 36)
-    } else if rs.upscale {
-        phys
-    } else {
-        (phys.as_vec2() * rs.scale).round().as_uvec2().max(UVec2::splat(64))
-    };
+    let want = scene_size(rs.suspended, rs.parked, rs.upscale, rs.scale, phys);
     for mut u in &mut upscale {
         u.scale = rs.scale;
     }
@@ -341,6 +357,61 @@ fn update_render_scale(
             });
         }
         auto.settle = 2;
+    }
+}
+
+/// The size of the main camera's picture. While loading or parked it is tiny; with temporal
+/// upscaling it is always the window's size and the camera draws a part of it; without, the
+/// picture itself is smaller and the screen stretches it.
+fn scene_size(suspended: bool, parked: bool, upscale: bool, scale: f32, phys: UVec2) -> UVec2 {
+    if suspended || parked {
+        UVec2::new(64, 36)
+    } else if upscale {
+        phys
+    } else {
+        (phys.as_vec2() * scale).round().as_uvec2().max(UVec2::splat(64))
+    }
+}
+
+/// How far above where it stood a parked camera is (m): no tree is near enough to fall in its
+/// shadow cascades.
+const PARKED_ABOVE: f32 = 10_000.0;
+
+/// Where the parked main camera stood before it was parked, if it is.
+#[derive(Resource, Default)]
+pub struct ParkedFrom(pub Option<Vec3>);
+
+/// Takes a camera far up into the sky, looking up: nothing to draw, nor to cast a shadow into its
+/// view. Returns where it stood.
+fn park(t: &mut Transform) -> Vec3 {
+    let from = t.translation;
+    t.translation = from + Vec3::Y * PARKED_ABOVE;
+    t.look_at(t.translation + Vec3::Y, Vec3::Z);
+    from
+}
+
+/// Before [`update_camera`]: a parked main camera is back where it stood, for the camera to move
+/// on from there.
+pub fn unpark_main_camera(from: Res<ParkedFrom>, mut cam: Query<&mut Transform, With<MainCamera>>) {
+    if let Some(at) = from.0 {
+        for mut t in &mut cam {
+            t.translation = at;
+        }
+    }
+}
+
+/// After [`update_camera`]: a parked main camera is far up, looking up; [`ParkedFrom`] says where
+/// it stood.
+pub fn park_main_camera(
+    rs: Res<RenderScale>,
+    mut from: ResMut<ParkedFrom>,
+    mut cam: Query<&mut Transform, With<MainCamera>>,
+) {
+    from.0 = None;
+    if rs.parked {
+        for mut t in &mut cam {
+            from.0 = Some(park(&mut t));
+        }
     }
 }
 
@@ -473,6 +544,49 @@ pub fn update_camera(
     }
 }
 
+/// The FPV camera's lens and sensor: a small wide-angle lens, and a small sensor whose shutter is
+/// open for part of each frame (what moves fast smears) and whose picture has a grain.
+#[derive(Bundle, Clone)]
+pub struct Lens {
+    pub bend: LensDistortion,
+    pub corners: Vignette,
+    pub fringe: ChromaticAberration,
+    pub sensor: crate::sensor::Sensor,
+}
+
+/// The lens of the view `mode`: the nose camera has one, the others are clean.
+pub fn lens(mode: CamMode) -> Option<Lens> {
+    (mode == CamMode::Fpv).then(|| Lens {
+        // A small wide-angle FPV lens: straight lines bow outwards, and the stretched edges are
+        // cropped off.
+        bend: LensDistortion { intensity: 0.22, scale: 1.08, ..default() },
+        corners: Vignette { intensity: 0.45, radius: 0.85, smoothness: 3.0, ..default() },
+        fringe: ChromaticAberration { intensity: 0.012, ..default() },
+        sensor: crate::sensor::Sensor::fpv(),
+    })
+}
+
+/// The main camera wears the lens of the pilot's view (none for a view pinned for a picture).
+fn fit_lens(
+    mut commands: Commands,
+    cs: Res<CamState>,
+    pinned: Res<PinnedView>,
+    cam: Query<(Entity, Has<LensDistortion>), With<MainCamera>>,
+) {
+    let want = if pinned.0.is_some() { None } else { lens(cs.mode) };
+    for (e, has) in &cam {
+        match (&want, has) {
+            (Some(l), false) => {
+                commands.entity(e).insert(l.clone());
+            }
+            (None, true) => {
+                commands.entity(e).remove::<Lens>();
+            }
+            _ => {}
+        }
+    }
+}
+
 /// ReSTIR shares light samples between pixels and frames. It costs about 40% more per frame and
 /// removes the speckle on shaded surfaces, which is worth more than the pixels it costs when the
 /// resolution is made up by the upscaler. SIM001_RESTIR=0 turns it off.
@@ -509,6 +623,25 @@ fn solari_settings() -> SolariLighting {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_parked_camera_draws_a_tiny_picture() {
+        let phys = UVec2::new(2560, 1440);
+        assert_eq!(scene_size(false, true, false, 1.0, phys), UVec2::new(64, 36));
+        assert_eq!(scene_size(false, false, false, 1.0, phys), phys);
+        assert_eq!(scene_size(true, false, false, 1.0, phys), UVec2::new(64, 36), "loading");
+    }
+
+    #[test]
+    fn a_parked_camera_looks_straight_up_from_far_above_where_it_was() {
+        let mut t = Transform::from_xyz(10.0, 1.7, -5.0).looking_at(Vec3::new(0.0, 5.0, -60.0), Vec3::Y);
+        let from = park(&mut t);
+        assert!(t.forward().y > 0.999, "{:?}", t.forward());
+        assert_eq!(from, Vec3::new(10.0, 1.7, -5.0), "where it was, for the grass");
+        // So high that no tree falls in its shadow cascades.
+        assert!(t.translation.y > from.y + 5000.0, "{}", t.translation);
+        assert_eq!(t.translation.xz(), from.xz());
+    }
+
     /// The ray tracer's samples are few, and without ReSTIR (which shares them between pixels and
     /// frames) the shade of a wall or a wing is binary noise: each pixel sees the bright sky or
     /// does not. It is on unless asked off.
@@ -522,19 +655,60 @@ mod tests {
     use bevy::render::view::ColorGrading;
 
     /// The view should look like a camera's picture, not a painting: a filmic curve that rolls
-    /// highlights off towards white, no extra saturation or contrast, and an exposure that
-    /// follows the light.
+    /// highlights off towards white, and an exposure that follows the light. A camera's standard
+    /// picture profile (an action camera's, a phone's) adds a little saturation and contrast to
+    /// what the sensor saw, so the view does too, but only a little: more reads as a cartoon.
     #[test]
     fn the_scene_looks_like_a_photo() {
         let mut world = World::new();
         let e = world.spawn(scene_look()).id();
         assert_eq!(world.get::<Tonemapping>(e), Some(&Tonemapping::AgX));
         let g = world.get::<ColorGrading>(e).expect("a colour grading");
-        assert_eq!(g.global.post_saturation, 1.0, "no saturation boost");
-        for s in [&g.shadows, &g.midtones, &g.highlights] {
-            assert_eq!((s.contrast, s.saturation), (1.0, 1.0), "no contrast or saturation boost");
+        let saturation = g.global.post_saturation;
+        assert!(saturation > 1.0 && saturation <= 1.12, "saturation {saturation}");
+        let contrast = g.midtones.contrast;
+        assert!(contrast > 1.0 && contrast <= 1.06, "contrast {contrast}");
+        for s in [&g.shadows, &g.highlights] {
+            assert_eq!((s.contrast, s.saturation), (1.0, 1.0), "only the midtones are graded");
         }
         assert!(world.get::<AutoExposure>(e).is_some(), "the exposure follows the light");
+    }
+
+    /// The nose camera is an FPV camera: a wide lens that bows straight lines outwards (barrel
+    /// distortion), darkens the corners and fringes edges with a little colour, as the pictures
+    /// in a pilot's goggles do. The other views are a person's eyes and a good camera: none of it.
+    #[test]
+    fn the_nose_camera_has_an_fpv_lens() {
+        let Lens { bend, corners, fringe, .. } = lens(CamMode::Fpv).expect("the nose camera has a lens");
+        assert!(bend.intensity > 0.1 && bend.intensity < 0.5, "barrel distortion {}", bend.intensity);
+        assert!(bend.scale > 1.0, "the bowed edges are cropped, not stretched");
+        assert!(corners.intensity > 0.0 && corners.intensity <= 0.6, "vignette {}", corners.intensity);
+        assert!(fringe.intensity > 0.0 && fringe.intensity <= 0.03, "colour fringes {}", fringe.intensity);
+        assert!(lens(CamMode::LineOfSight).is_none());
+        assert!(lens(CamMode::Chase).is_none());
+    }
+
+    /// The nose camera's shutter is open for part of each frame: what moves fast across the
+    /// picture smears along its path, as in a real FPV video, but a still scene stays sharp.
+    #[test]
+    fn the_nose_camera_smears_what_moves_fast() {
+        let s = lens(CamMode::Fpv).expect("the nose camera has a lens").sensor;
+        assert!(
+            (1.0 / 250.0..=1.0 / 60.0).contains(&s.exposure),
+            "the shutter is open for 1/{:.0} s",
+            1.0 / s.exposure
+        );
+        assert!(s.samples >= 2, "{} samples each way: a smear, not a few ghosts", s.samples);
+    }
+
+    /// A clean lens glows a little round the sun and bright clouds, but it doesn't lay a veil
+    /// over the whole picture: shadows stay dark.
+    #[test]
+    fn the_lens_glows_but_does_not_veil_the_picture() {
+        let mut world = World::new();
+        let e = world.spawn(scene_look()).id();
+        let bloom = world.get::<Bloom>(e).expect("a glow");
+        assert!(bloom.intensity > 0.0 && bloom.intensity <= 0.08, "bloom {}", bloom.intensity);
     }
 
     /// P1 zooms the line-of-sight camera: all the way down is the widest view, all the way up the

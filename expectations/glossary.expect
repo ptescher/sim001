@@ -93,6 +93,11 @@ Term: Mission
   The list of items that the autopilot flies in AUTO: waypoints, loiters, a takeoff, a
   landing or a return home. The map shows the mission on the vehicle as a solid line.
 
+  In [[Towers]], the mission is what a [[pilot]] sees of the orders of the [[commander]]: the
+  order of the drone and its [[queue]], on the pilot's screen, with the bearing and distance of the
+  tower. The pilot decides how to fly it, and the game does not check. In a radio shadow the mission
+  does not change.
+
 Term: Pilot box
   The place where you stand at the field to fly. The sim starts there, with the plane in
   your hand.
@@ -364,7 +369,7 @@ Term: Tower
 
 Term: Circle
   In [[Towers]], the area round a [[tower]] where a drone counts for it: within 60 m of the
-  tower, and not more than 120 m high. Only a drone that flies counts.
+  tower, and below the treetops (20 m). Only a drone that flies counts, and only [[low]].
 
 Term: Control
   In [[Towers]], how far a [[tower]] is towards each team, from −100 % (Red) to +100 % (Blue).
@@ -382,6 +387,56 @@ Term: Seat
 Term: Captain
   The computer in the seat of a team in [[Towers]]: `recreation_towers::Commander`. It reads
   the map of its team and gives each drone an order. The [[league]] makes better captains.
+
+Term: Formation
+  In the [[table of a game]], one way to play [[Towers]]: a fixed post for each drone (all five at
+  the centre, two on each flank, a raid on the enemy home), or a [[captain]] that reacts.
+
+Term: Table of a game
+  Each [[formation]] against each other formation, on both sides of each seed: a cell is the mean
+  score of the row over the column. `cognition_league nash` makes it.
+
+Term: Equilibrium
+  The mix of [[formation]]s that no formation can beat on average: a Nash equilibrium of the
+  [[table of a game]]. A wide equilibrium, with many formations in it, means that no one plan wins.
+
+Term: Cycle share
+  How much of the [[table of a game]] is cycles (A beats B, B beats C, C beats A) and not a
+  ranking: 0 % is a pure ranking, 100 % is pure rock, paper, scissors.
+
+Term: Commander
+  In [[Towers]], what gives the orders of a team: one for each team. It sees only the map of its
+  team, and gives a drone an order and its [[queue]]. It is a computer ([[captain]]) or a person at
+  the commander app, in the team's [[seat]].
+
+Term: Advisor
+  In [[Towers]], what helps a [[commander]]: it looks at the map of the team, as the commander
+  does, and sends a [[proposal]] when it sees a better move. It does not give orders. It can be slow: its proposals then
+  reach the commander some seconds late. The first advisor is the lookahead, which plays the
+  game forward in a small model. An advisor runs beside the commander, in its own time, and
+  the commander never waits for it. It can be a program of its own: one that asks Claude, for
+  example. A person who commands has the same advisors: the ADVISOR panel of the app lists
+  their proposals, and a click on one gives its order. The person also has an advisor that warns
+  of danger in words.
+
+Term: Proposal
+  In [[Towers]], what an [[advisor]] sends to a [[commander]]: one order for a drone, the
+  [[queue]] that goes with it, the points that the advisor expects to gain by it, and the time
+  after which it is stale. A computer commander takes a proposal that gains more than 40 points
+  and is not stale. A person takes a proposal with a click on its line in the ADVISOR panel, or
+  with the key Y.
+
+Term: Pilot
+  In [[Towers]], a person who flies one drone by the sticks, in place of the computer. The pilot
+  takes the seat of one winged drone. The drone's camera and the [[mission]] are on the pilot's
+  screen. The [[commander]] still sees the drone and can give it orders. If the sticks stop for 2
+  seconds, the drone is the computer's again.
+
+Term: Unit
+  In [[Towers]], what flies one drone: one for each drone. It runs all the time, in contact or not,
+  and knows only what its drone has on board: what its camera sees, its [[battery]], whether it is
+  in contact, and the order and [[queue]] it was last given. By default it flies the order, works
+  down the queue when it is out of contact, and flies home at the end of it.
 
 Term: PreArm
   A check that ArduPilot does before it arms. If a check fails, ArduPilot does not arm, and it
@@ -435,10 +490,51 @@ Term: Fort
 
 Term: Spire
   In [[Towers]], the centre tower. It blocks the radio 200 m round it. A team that holds it sees
-  250 m round it. It gives two points each second.
+  250 m round it. It gives one and a half points each second.
 
 Term: Depot
   In [[Towers]], the west tower and the east tower. A depot blocks the radio 120 m round it.
+
+Term: Outpost
+  In [[Towers]], a small tower on a lane of the chain, between a home tower and the centre or a
+  flank tower. It gives one point each second. It blocks the radio of the enemy 50 m round it.
+
+Term: v4 rules
+  In [[Towers]], the rules that make the game a test of many decisions (`Rules::v4()`): a
+  [[loadout]], the [[battery swap]], finite airframes, the canopy and the radio, loud and quiet
+  drones, taggers, jammers and the weather. Today's game has them off.
+
+Term: Jammer
+  In [[Towers]] with the [[v4 rules]], a payload of a standard or a heavy drone. When it is on, the
+  enemy drones within 100 m of it are out of contact. One enemy tower finds it from 800 m.
+
+Term: Tagger
+  In [[Towers]] with the [[v4 rules]], a payload of a light or a standard drone: it tags an enemy
+  drone within 8 m, and the tagged drone is down. It has two tags, and two more at each
+  [[battery swap]].
+
+Term: Loud
+  In [[Towers]] with the [[v4 rules]], a drone that sends its telemetry and its picture to its
+  team. The enemy can take a [[bearing]] on it.
+
+Term: Quiet
+  In [[Towers]] with the [[v4 rules]], a drone that sends nothing. It still hears its orders.
+
+Term: Bearing
+  In [[Towers]] with the [[v4 rules]], the direction from a tower to a [[loud]] enemy drone. Two
+  bearings on one drone show where it is.
+
+Term: Relay
+  In [[Towers]] with the [[v4 rules]], a payload of a standard or a heavy drone: it carries the
+  radio of its friends 300 m, in the forest and in a [[radio shadow]].
+
+Term: Battery swap
+  In [[Towers]] with the [[v4 rules]], a drone that is on the ground at its base for 30 s gets a
+  full [[battery]].
+
+Term: Loadout
+  In [[Towers]] with the [[v4 rules]], the airframes and payloads that a team chooses before the
+  game, from a budget. The first five fly, and the rest are spares. The enemy does not see it.
 
 Term: Battery
   In [[Towers]], the seconds that a drone can still fly. A flying drone uses 1 s each second, and
@@ -450,11 +546,23 @@ Term: Picket
   inside it. See [[The mesh]].
 
 Term: Standing order
-  In [[Towers]], a plan that a commander gives to a drone with its order. It says what the drone
+  In [[Towers]], the [[queue]] of one instruction: a plan that a commander gives to a drone with its order. It says what the drone
   does if it is out of contact for some seconds: for example, hold, or go home. The drone stays
   on the standing order until the commander gives it a new order. A drone with no standing order
   flies home when its link is lost.
 
+Term: Queue
+  In [[Towers]], the list of up to four instructions that a commander gives to a drone with its
+  order. Each instruction has an order and the condition that starts it: the drone is out of
+  contact for some seconds, the order before it is done, or the [[battery]] is down to some
+  seconds. A drone out of contact works down its queue. A [[standing order]] is a queue of one
+  instruction.
+
 Term: Mountains
   In [[Towers]], the tall mountains round the edge of the field. They are higher than a drone
   can fly. They leave the [[base]]s, the [[tower]]s and the lake clear.
+
+Term: standing plan
+  A plan that the ground gives a plane ahead of time, with a time. If no new plan comes for that
+  long, the plane flies it on its own. It is how a plane knows what to do when it is out of
+  contact.

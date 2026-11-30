@@ -4,7 +4,8 @@
 //! tile from `terrain_render::ground_cover`, streamed in and out around the camera. Card
 //! normals follow the ground so the grass shades like the turf it stands on.
 
-use crate::camera::MainCamera;
+use crate::camera::{MainCamera, ParkedFrom};
+use crate::cards::{CardMaterial, card};
 use crate::foliage::Canvas;
 use crate::meadow::{self, Flower, Parts};
 use crate::terrain;
@@ -17,7 +18,11 @@ use bevy::prelude::*;
 use std::f32::consts::TAU;
 
 const TILE: f32 = 6.0;
-pub const RADIUS: f32 = 38.0;
+/// The painted grass reaches this far (m); `SIM001_GRASS_RADIUS` changes it, for timing.
+pub fn radius() -> f32 {
+    static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *R.get_or_init(|| std::env::var("SIM001_GRASS_RADIUS").ok().and_then(|v| v.parse().ok()).unwrap_or(38.0))
+}
 const MAX_AGL: f32 = 70.0;
 const SPAWNS_PER_FRAME: usize = 8;
 /// Panels in the atlas: grass, then one for each flower.
@@ -27,7 +32,8 @@ const NEAR_BUILDS_PER_FRAME: usize = 2;
 
 #[derive(Resource)]
 pub struct GrassAssets {
-    material: Handle<StandardMaterial>,
+    /// The painted cards: lit once (`cards`).
+    material: Handle<CardMaterial>,
     /// For the solid blades and flowers: their colours are in their vertices.
     solid_material: Handle<StandardMaterial>,
     tiles: HashMap<(i32, i32), Tile>,
@@ -314,8 +320,9 @@ pub fn setup_grass(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cards: ResMut<Assets<CardMaterial>>,
 ) {
-    let material = materials.add(StandardMaterial {
+    let material = cards.add(card(StandardMaterial {
         base_color_texture: Some(images.add(atlas())),
         alpha_mode: AlphaMode::Mask(0.5),
         double_sided: false,
@@ -324,7 +331,7 @@ pub fn setup_grass(
         perceptual_roughness: 1.0,
         reflectance: 0.05,
         ..default()
-    });
+    }));
     let solid_material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         double_sided: true,
@@ -336,21 +343,27 @@ pub fn setup_grass(
     commands.insert_resource(GrassAssets { material, solid_material, tiles: HashMap::default() });
 }
 
+/// Where the grass is streamed round: the main camera, or where it stood if it is parked.
+fn centre(camera: Vec3, parked_from: Option<Vec3>) -> Vec3 {
+    parked_from.unwrap_or(camera)
+}
+
 pub fn stream_grass(
     mut commands: Commands,
     mut grass: ResMut<GrassAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
+    parked: Res<ParkedFrom>,
 ) {
     let Ok(cam) = camera.single() else { return };
-    let p = cam.translation();
+    let p = centre(cam.translation(), parked.0);
     let agl = p.y - terrain::ground_height(p.x, p.z);
     let grass = &mut *grass;
     let eye = Vec2::new(p.x, p.z);
     let (solid_range, card_range) = meadow::near_ranges();
-    let everywhere = VisibilityRange::abrupt(0.0, RADIUS);
+    let everywhere = VisibilityRange::abrupt(0.0, radius());
     // Drop tiles that are out of range (or everything when flying high).
-    let keep_r = RADIUS + TILE * 1.5;
+    let keep_r = radius() + TILE * 1.5;
     grass.tiles.retain(|&(ix, iz), tile| {
         let c = Vec2::new((ix as f32 + 0.5) * TILE, (iz as f32 + 0.5) * TILE);
         let keep = agl < MAX_AGL + 10.0 && c.distance(eye) < keep_r;
@@ -373,13 +386,13 @@ pub fn stream_grass(
     }
     // Spawn the nearest missing tiles first, a few per frame.
     let (cx, cz) = ((p.x / TILE).floor() as i32, (p.z / TILE).floor() as i32);
-    let n = (RADIUS / TILE).ceil() as i32;
+    let n = (radius() / TILE).ceil() as i32;
     let mut wanted = Vec::new();
     for iz in cz - n..=cz + n {
         for ix in cx - n..=cx + n {
             let c = Vec2::new((ix as f32 + 0.5) * TILE, (iz as f32 + 0.5) * TILE);
             let d = c.distance(eye);
-            if d < RADIUS && !grass.tiles.contains_key(&(ix, iz)) {
+            if d < radius() && !grass.tiles.contains_key(&(ix, iz)) {
                 wanted.push((d, ix, iz));
             }
         }
@@ -444,6 +457,15 @@ pub fn stream_grass(
 mod tests {
     use super::*;
     use crate::meadow::Flower;
+
+    /// A parked main camera is far up in the sky; the grass stays where it stood, for the drones'
+    /// cameras near it.
+    #[test]
+    fn the_grass_stays_where_a_parked_camera_stood() {
+        let (cam, stood) = (Vec3::new(5.0, 10_000.0, 7.0), Vec3::new(5.0, 2.0, 7.0));
+        assert_eq!(centre(cam, Some(stood)), stood);
+        assert_eq!(centre(cam, None), cam);
+    }
 
     /// Where the clumps and flowers of a tile are, and what they are: the same for the painted
     /// cards and the solid meadow, so that one hands over to the other without anything jumping.

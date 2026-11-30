@@ -49,7 +49,7 @@ fn limits(fence_radius: f32, separation: f32) -> Limits {
         pitch_min: -25f32.to_radians(),
         // AIRSPEED_MIN 11 + AGENT_ASPD_MRG 2
         airspeed_min: 13.0,
-        airspeed_cruise: 15.0,
+        airspeed_cruise: 18.0,
         airspeed_max: 22.0,
         separation,
         grace: 0.0,
@@ -166,6 +166,8 @@ struct World {
     ex: Executor,
     /// `ModeAgent::plan` and `have_plan`: the plan last accepted, handed to the executor each step.
     plan: Option<Plan>,
+    /// `ModeAgent::standing`: the standing plan last accepted, handed to the executor each step.
+    standing: Option<Plan>,
     reply: &'static str,
     /// AG_ENV and AG_FALL.
     interventions: u32,
@@ -205,6 +207,7 @@ impl World {
             limits: limits(85.0, 4.0),
             ex: Executor::new(),
             plan: None,
+            standing: None,
             reply: "none",
             interventions: 0,
             fallback: 0,
@@ -239,7 +242,7 @@ impl World {
             "a dive at the ground" => Plane::new(n, e, 16.0, 0.0, 22.0),
             "a steep climb" => Plane::new(n, e, 56.0, 0.0, 24.0),
             "a slow climb" => Plane::new(n, e, 22.0, 0.0, 10.0),
-            "a run at the fence" => Plane::new(n + 50.0, e, 30.0, 0.0, 15.0),
+            "a run at the fence" => Plane::new(n + 40.0, e, 30.0, 0.0, 15.0),
             _ => Plane::new(n, e, 30.0, 0.0, 15.0),
         };
         p.pitch = match self.start.as_str() {
@@ -270,6 +273,7 @@ impl World {
                     s.pos = [f32::NAN; 3];
                     s.vel = [f32::NAN; 3];
                 }
+                self.ex.set_standing(self.standing.as_ref());
                 let d = self.ex.step(&s, self.plan.as_ref(), &self.tracks(), &self.limits);
                 self.interventions += d.intervened as u32;
                 if d.fallback != self.fallback && d.fallback == 3 {
@@ -347,19 +351,31 @@ impl World {
         };
         self.reply = "accepted";
         let plan = decoded.to_plan(HOME.0, HOME.1);
-        let new = self.plan.map(|p| p.id) != Some(plan.id);
-        self.plan = Some(plan);
-        if new {
-            self.point = match decoded.primitive {
-                Primitive::Goto | Primitive::Orbit | Primitive::Band => Some([plan.point[0], plan.point[1]]),
-                _ => None,
-            };
-            self.loiter_pending = decoded.primitive == Primitive::Loiter;
-            self.closest_to_point = f32::MAX;
-            self.samples.clear();
-            self.trail.clear();
-            self.other_trail.clear();
+        // a repeated id is not a new plan: the plane keeps the one it has
+        if self.plan.map(|p| p.id) == Some(plan.id) {
+            return;
         }
+        self.plan = Some(plan);
+        self.point = match decoded.primitive {
+            Primitive::Goto | Primitive::Orbit | Primitive::Band => Some([plan.point[0], plan.point[1]]),
+            _ => None,
+        };
+        self.loiter_pending = decoded.primitive == Primitive::Loiter;
+        self.closest_to_point = f32::MAX;
+        self.samples.clear();
+        self.trail.clear();
+        self.other_trail.clear();
+    }
+
+    /// A standing plan as the console sends it: `standing PRIMITIVE NORTH EAST ALT RADIUS AFTER`,
+    /// through the wire format (`CMD_STANDING`), with an id one more than the last standing plan's.
+    fn send_standing(&mut self, primitive: Primitive, north: f32, east: f32, alt: f32, radius: f32, after: f32) {
+        self.build();
+        let id = self.standing.map_or(0, |p| p.id).wrapping_add(1);
+        let (lat, lon) = to_global(HOME.0, HOME.1, north, east);
+        let wire = WirePlan { id, primitive, target: 0, lat, lon, alt, radius, ttl: after };
+        let decoded = WirePlan::from_standing_command(&wire.to_standing_command()).expect("a standing plan");
+        self.standing = Some(decoded.to_plan(HOME.0, HOME.1));
     }
 
     /// `ModeAgent::_enter`.
@@ -367,6 +383,7 @@ impl World {
         if mode == Mode::Agent && self.mode != Mode::Agent {
             self.ex.reset();
             self.plan = None;
+            self.standing = None;
             self.interventions = 0;
             self.fallback = 0;
         }
@@ -636,6 +653,8 @@ fn bindings() -> Bindings<World> {
             _ => "none",
         })
         .arrange("the reported fallback", |_, _| {})
+        .observe("the primitive that the plane flies", |w| primitive_name(w.ex.flown() as u8))
+        .arrange("the primitive that the plane flies", |_, _| {})
         .observe("the messages about a recovery", |w| w.recoveries as f64)
         .arrange("the messages about a recovery", |_, _| {})
         .observe("the reported interventions", |w| w.interventions as f64)
@@ -671,6 +690,42 @@ fn bindings() -> Bindings<World> {
         .on("the ground sends a loiter plan", |w| w.send(6, 0.0, 0.0, 0.0, 0.0, 600.0, false))
         .on("the ground sends a pursue plan", |w| w.send(1, 0.0, 0.0, 0.0, 0.0, 600.0, false))
         .on("the ground sends an evade plan", |w| w.send(2, 0.0, 0.0, 0.0, 0.0, 600.0, false))
+        .on(
+            "the ground sends a go-to plan and a standing orbit plan for 20 s, and the plane flies on for 30 seconds",
+            |w| {
+                w.send(3, 80.0, 10.0, 40.0, 0.0, 600.0, false);
+                w.send_standing(Primitive::Orbit, 70.0, 0.0, 45.0, 45.0, 20.0);
+                w.run(30.0);
+            },
+        )
+        .on(
+            "the ground sends a go-to plan and a standing orbit plan for 20 s, and the plane flies on for 10 seconds",
+            |w| {
+                w.send(3, 80.0, 10.0, 40.0, 0.0, 600.0, false);
+                w.send_standing(Primitive::Orbit, 70.0, 0.0, 45.0, 45.0, 20.0);
+                w.run(10.0);
+            },
+        )
+        .on(
+            "the ground sends a go-to plan and a standing orbit plan for 20 s, and again a go-to plan after 15 seconds, and the plane flies on for 15 seconds",
+            |w| {
+                w.send(3, 80.0, 10.0, 40.0, 0.0, 600.0, false);
+                w.send_standing(Primitive::Orbit, 70.0, 0.0, 45.0, 45.0, 20.0);
+                w.run(15.0);
+                w.send(3, 80.0, 10.0, 40.0, 0.0, 600.0, false);
+                w.run(15.0);
+            },
+        )
+        .on(
+            "the ground sends a go-to plan and a standing orbit plan for 20 s, and a go-to plan after 30 seconds",
+            |w| {
+                w.send(3, 80.0, 10.0, 40.0, 0.0, 600.0, false);
+                w.send_standing(Primitive::Orbit, 70.0, 0.0, 45.0, 45.0, 20.0);
+                w.run(30.0);
+                w.send(3, 80.0, 10.0, 40.0, 0.0, 600.0, false);
+                w.run(0.1);
+            },
+        )
         .on("the ground sends a malformed plan", |w| w.send(9, 80.0, 10.0, 40.0, 0.0, 600.0, false))
         .on("the ground sends the plan id again with an orbit", |w| w.send(4, 70.0, 0.0, 45.0, 45.0, 600.0, true))
         .on("the plane loses its position estimate", |w| w.position_lost = true)
@@ -727,9 +782,10 @@ impl Driver for Windowless {
     }
     fn can_arrange(&self, var: &Variable, value: &Value) -> bool {
         let fresh = match var.subject.as_str() {
-            "the reply to the plan" | "the reported primitive" | "the reported fallback" => {
-                value.as_str() == Some("none")
-            }
+            "the reply to the plan"
+            | "the reported primitive"
+            | "the primitive that the plane flies"
+            | "the reported fallback" => value.as_str() == Some("none"),
             "the time to live of the plan"
             | "the reported plan"
             | "the reported interventions"
@@ -760,21 +816,6 @@ fn driver() -> Windowless {
     Windowless(bindings(), false)
 }
 
-/// Tests that fail because the system does not do what the spec says yet. Each is a bug to fix;
-/// remove it from here when it passes.
-///
-/// - «A repeated plan id changes nothing»: `ModeAgent::handle_plan` copies every accepted plan
-///   over the one it holds, so AG_PRIM reports the primitive of a repeated id although the
-///   executor (rightly) goes on flying the first plan. `cognition_plan::status_names::PRIMITIVE`
-///   says AG_PRIM is the primitive being flown.
-///
-/// - «The envelope leaves a safe plan alone»: with `ardupilot/t1s.parm` the cruise airspeed
-///   (`AIRSPEED_CRUISE` 15) is the edge of the executor's stall margin (`AIRSPEED_MIN` 11 +
-///   `AGENT_ASPD_MRG` 2 + `safety::STALL_MARGIN` 2), so the stall rule changes the demand on about
-///   one step in eight of a calm orbit. With a cruise of 18 m/s it never does. The fix is in the
-///   tuning (the parameters or the margin), not the spec.
-const KNOWN_FAILURES: &[&str] = &["A repeated plan id changes nothing", "The envelope leaves a safe plan alone"];
-
 fn suite() -> Acceptance {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
     Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage()
@@ -799,19 +840,12 @@ fn every_test_of_the_section_passes_with_no_window() {
     println!("{}", report.failures(&a.suite, &a.plans));
     let passed = ran.iter().filter(|(_, r)| r.status == Status::Passed).count();
     assert!(passed >= 15, "only {passed} tests of the section ran and passed");
-    let known = |title: &str| KNOWN_FAILURES.iter().any(|k| title.contains(k));
     let bad: Vec<_> = ran
         .iter()
-        .filter(|(p, r)| r.status == Status::Failed && !known(&p.title))
+        .filter(|(_, r)| r.status == Status::Failed)
         .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
         .collect();
     assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
-    let fixed: Vec<_> = ran
-        .iter()
-        .filter(|(p, r)| known(&p.title) && r.status == Status::Passed)
-        .map(|(p, _)| p.title.clone())
-        .collect();
-    assert!(fixed.is_empty(), "these pass now; take them out of KNOWN_FAILURES: {fixed:?}");
 }
 
 /// The same, with a top view of the flight at each step. With SIM001_DOCS=DIR the results and

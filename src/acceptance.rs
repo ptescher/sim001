@@ -30,6 +30,7 @@ use std::time::Duration;
 const KEYS: &[(&str, KeyCode)] = &[
     ("pilot throws the plane", KeyCode::Space),
     ("pilot resets the plane", KeyCode::KeyR),
+    ("pilot rewinds", KeyCode::Backspace),
     ("pilot changes flight mode", KeyCode::KeyM),
     ("pilot changes rates", KeyCode::KeyL),
     ("pilot toggles differential thrust", KeyCode::KeyX),
@@ -140,6 +141,10 @@ struct Occluded(bool);
 #[derive(Resource, Default)]
 struct Pressed(Vec<KeyCode>);
 
+/// How long one test may take (`SIM001_EXPECT_TIMEOUT`): the longest, a hover tutorial that arms,
+/// lifts off, holds and lands with ArduPilot, takes ~70 s.
+const TEST_SECS: u64 = 100;
+
 /// How much faster than real time the tests run the sim (`SIM001_EXPECT_SPEED`, default 8). The
 /// stand-in pilot flies inside the physics loop, so it flies the same at any speed.
 #[derive(Resource, Clone, Copy)]
@@ -210,7 +215,7 @@ pub fn plugin(
             deadline: Mutex::new(None),
             needs: if services.is_empty() { vec![] } else { vec!["ardupilot".to_string()] },
         };
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 100 };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 100, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let began = std::time::Instant::now();
         for plan in &acceptance.plans {
@@ -451,7 +456,7 @@ struct SimDriver {
     /// The sim's state, to read and change without waiting for a frame.
     core: Option<Arc<Mutex<SimCore>>>,
     /// When the test that is running has to be done (`SIM001_EXPECT_TIMEOUT` s after it starts,
-    /// default 40): a test that is not done by then is a failure, and the suite moves on.
+    /// default [`TEST_SECS`]): a test that is not done by then is a failure, and the suite moves on.
     deadline: Mutex<Option<std::time::Instant>>,
 }
 
@@ -478,7 +483,8 @@ impl SimDriver {
             if let Some(b) = self.suite_time.filter(|b| b.spent()) {
                 return Err(format!("the suite ran out of time ({} s)", b.limit().as_secs()));
             }
-            let secs = std::env::var("SIM001_EXPECT_TIMEOUT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(40);
+            let secs =
+                std::env::var("SIM001_EXPECT_TIMEOUT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(TEST_SECS);
             return Err(format!("the test ran out of time ({secs} s)"));
         }
         Ok(())
@@ -701,7 +707,7 @@ impl Driver for SimDriver {
             input.wizard = None;
             input.keyboard_only = true;
         });
-        let secs = std::env::var("SIM001_EXPECT_TIMEOUT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(40);
+        let secs = std::env::var("SIM001_EXPECT_TIMEOUT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(TEST_SECS);
         let allowed = Duration::from_secs(secs);
         let allowed = self.suite_time.map_or(allowed, |b| b.cap(allowed));
         *self.deadline.lock().unwrap() = Some(std::time::Instant::now() + allowed);
@@ -715,6 +721,18 @@ impl Driver for SimDriver {
             // Anything else would mean flying it there: the Background already has it in hand,
             // and level.
             "plane" if name()? == "in hand" => Ok(()),
+            // As a pilot crashes it: stick forward, throw, and wait for the ground.
+            "plane" if name()? == "crashed" => {
+                self.standin.lock().unwrap().held.pitch = -1.0;
+                self.press(KeyCode::Space)?;
+                let crashed = self.until(10.0, "the plane to crash", |c| c.state.phase == Phase::Crashed);
+                self.standin.lock().unwrap().held.pitch = 0.0;
+                crashed
+            }
+            // A plane that starts on the ground (a VTOL) is set down there: wait until it rests.
+            "plane" if name()? == "on the ground" => self.until(10.0, "the plane resting on the ground", |c| {
+                c.state.phase == Phase::Flying && c.state.on_ground && c.state.vel.length() < 0.5
+            }),
             "wings" if name()? == "level" => Ok(()),
             "battery" if value.as_f64().is_some_and(|b| b >= 99.0) => self.sim(|c| c.state.recharge()),
             "flight mode" => {
@@ -992,6 +1010,12 @@ impl Driver for SimDriver {
     /// The plane in the sim is the one it was started with: a test that starts with a flight
     /// controller can't be arranged on a plane without one.
     fn can_arrange(&self, var: &Variable, value: &Value) -> bool {
+        // Flown from the sticks (`--direct`), a plane with a flight controller starts in the hand,
+        // as the plain one does: it is never set down on the ground.
+        let in_hand_only = self.flight_controller && !self.ardupilot_flying;
+        if var.key == "plane" && value.as_str() == Some("on the ground") && in_hand_only {
+            return false;
+        }
         var.key != "flight controller"
             || value.as_str() == Some(if self.flight_controller { "fitted" } else { "missing" })
     }
@@ -1019,6 +1043,35 @@ mod tests {
     use super::*;
 
     /// The stand-in pilot's sticks give the surfaces it wants, through MANUAL's expo.
+    #[test]
+    fn a_plane_flown_from_the_sticks_is_never_on_the_ground() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("expectations");
+        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let (tx, _rx) = channel();
+        let driver = |flight_controller, ardupilot_flying| SimDriver {
+            tx: tx.clone(),
+            flight_controller,
+            ardupilot_flying,
+            standin: Default::default(),
+            suite_time: None,
+            core: None,
+            deadline: Mutex::new(None),
+            needs: vec![],
+        };
+        let v = &a.suite.vocabulary;
+        let var = a
+            .plans
+            .iter()
+            .flat_map(|p| p.start.iter())
+            .map(|(x, _)| v.var(x))
+            .find(|var| var.key == "plane")
+            .expect("a test that starts with the plane somewhere");
+        let value = &Value::from("on the ground");
+        assert!(!driver(true, false).can_arrange(var, value), "--direct: it starts in the hand");
+        assert!(driver(true, true).can_arrange(var, value), "ArduPilot flying: it is set down");
+        assert!(driver(false, false).can_arrange(var, value), "the plain T1-S");
+    }
+
     #[test]
     fn unexpo_undoes_the_expo() {
         for y in [-1.0f32, -0.6, -0.1, 0.0, 0.25, 0.8, 1.0] {

@@ -3,8 +3,11 @@
 //! All meshes are unit-sized and shared between instances (one BLAS each for Solari);
 //! variety comes from several variants, per-instance scale/rotation and material tints.
 
+use crate::cards::{CardMaterial, card};
+use crate::impostor::{self, ImpostorBake, ImpostorHandles, ImpostorMaterial};
 use crate::mesh_util::GeoBuilder;
 use crate::model::rt;
+use crate::scatter::{Spawner, TileGrid};
 use crate::terrain::{self, gradient_noise};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -220,6 +223,24 @@ const LEAF_GLOW: f32 = 2500.0;
 fn leaf_glow(raytracing: bool, over: Option<f32>) -> f32 {
     over.unwrap_or(if raytracing { LEAF_GLOW } else { 0.0 })
 }
+/// The crowns' colours, one a shade (linear RGB).
+const SPRUCE_SHADES: [(f32, f32, f32); 4] =
+    [(0.026, 0.058, 0.032), (0.031, 0.066, 0.032), (0.024, 0.054, 0.036), (0.036, 0.074, 0.032)];
+const ASPEN_SHADES: [(f32, f32, f32); 3] = [(0.060, 0.120, 0.028), (0.078, 0.135, 0.030), (0.050, 0.100, 0.026)];
+
+/// The spruce crowns' colours in this season: in winter, snow on the green.
+fn spruce_shades() -> [(f32, f32, f32); 4] {
+    if crate::environment::winter() {
+        SPRUCE_SHADES.map(|(r, g, b)| (r * 0.55 + 0.80 * 0.35, g * 0.55 + 0.82 * 0.35, b * 0.55 + 0.86 * 0.35))
+    } else {
+        SPRUCE_SHADES
+    }
+}
+
+/// Whether the aspens have their leaves (not in winter) and the shrubs show (not under snow).
+fn in_leaf() -> bool {
+    !crate::environment::winter()
+}
 const SAPLING_REF: f32 = 4.0;
 const SHRUB_REF: f32 = 1.5;
 /// How many different trees of each kind are grown; instances pick one by index.
@@ -253,6 +274,10 @@ pub struct VegetationBuild {
     boulder_meshes: Vec<Mesh>,
     /// (variant index, transform)
     boulders: Vec<(usize, Transform)>,
+    /// The distant forest, one spruce and one aspen mesh a tile ([`VegetationBuild::merge_distant`]).
+    distant_tiles: Vec<(IVec2, Option<Mesh>, Option<Mesh>)>,
+    /// The middle distance's pictures of the spruce, then the aspen ([`impostor`]).
+    impostors: Option<ImpostorBake>,
 }
 
 /// GPU handles shared by every tree instance.
@@ -271,8 +296,6 @@ pub struct VegetationHandles {
     aspen_solid: Vec<Handle<Mesh>>,
     aspen_trunk: Handle<Mesh>,
     spruce_proxy: Handle<Mesh>,
-    spruce_distant: Handle<Mesh>,
-    aspen_distant: Handle<Mesh>,
     spruce_solid_mats: Vec<Handle<StandardMaterial>>,
     /// The needle mass as reflections and bounced light see it: a smooth cone has none of the
     /// shadowed gaps between branches, so it is darker than the crown it stands in for.
@@ -282,6 +305,20 @@ pub struct VegetationHandles {
     aspen_proxy_mats: Vec<Handle<StandardMaterial>>,
     spray_mats: Vec<Handle<StandardMaterial>>,
     leaf_mats: Vec<Handle<StandardMaterial>>,
+    /// The same as card materials, lit once (`cards`): what is drawn (`make_cards`).
+    spray_cards: Vec<Handle<CardMaterial>>,
+    leaf_cards: Vec<Handle<CardMaterial>>,
+    /// The distant forest's tiles and their materials (the shades are in the meshes' vertices).
+    pub distant_tiles: Vec<(IVec2, Option<Handle<Mesh>>, Option<Handle<Mesh>>)>,
+    pub spruce_distant_mat: Handle<StandardMaterial>,
+    pub aspen_distant_mat: Handle<StandardMaterial>,
+    /// The middle distance as pictures (not in the ray-traced view), and their materials by shade
+    /// (`make_cards`).
+    impostors: Option<ImpostorHandles>,
+    spruce_impostors: Vec<Handle<ImpostorMaterial>>,
+    aspen_impostors: Vec<Handle<ImpostorMaterial>>,
+    /// The ray-traced view: the trees put their stand-ins into its scene.
+    raytracing: bool,
     bark: Handle<StandardMaterial>,
     aspen_bark: Handle<StandardMaterial>,
     /// Weathered grey wood for dead trees.
@@ -321,6 +358,26 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
     let spruce_distant = spruce_distant();
     let spruce_proxy = spruce_proxy();
     let aspen_trunk = trunk(0.02, 0.85, 0.35);
+    let impostors = impostor::enabled().then(|| {
+        step("Picturing the trees from afar");
+        let bark_scale = Vec2::new(2.0, 10.0);
+        let spruce = spruce_gen.iter().map(|(wood, foliage)| impostor::Source {
+            wood,
+            bark: &bark_tex,
+            bark_scale,
+            foliage: Some((foliage, &spray_tex[0])),
+        });
+        let aspen = aspen_gen.iter().map(|(wood, foliage)| impostor::Source {
+            wood,
+            bark: &aspen_bark_tex,
+            bark_scale,
+            foliage: in_leaf().then_some((foliage, &leaf_tex[0])),
+        });
+        let start = std::time::Instant::now();
+        let bake = impostor::bake(&spruce.chain(aspen).collect::<Vec<_>>());
+        info!("pictured {} trees from afar in {:.1} s", bake.shapes.len(), start.elapsed().as_secs_f32());
+        bake
+    });
 
     step("Placing granite boulders");
     let granite_tex = crate::rocks::granite_texture();
@@ -357,8 +414,10 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
     // Lake shore boulders, some standing in the water (the Alpine Valley and the Towers valley).
     let alpine = terrain::alpine();
     let lakeside = terrain::real().is_none();
-    let lc = terrain::lake_center();
-    for k in 0..if lakeside { 70u32 } else { 0 } {
+    let lakes = terrain::lakes();
+    let per_lake = if lakeside { 70 / lakes.len().max(1) as u32 } else { 0 };
+    for k in 0..per_lake * lakes.len() as u32 {
+        let lc = lakes[(k / per_lake.max(1)) as usize % lakes.len()].0;
         let a = rnd(k, 20) * TAU;
         // Walk out from the centre to the shoreline, then scatter around it.
         let dir = Vec2::new(a.cos(), a.sin());
@@ -371,7 +430,9 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
         place(lc.x + dir.x * d, lc.y + dir.y * d, size, 0.15, k);
     }
     // Cobbles along the waterline, some under the water, as a stream or a lake leaves them.
-    for k in 0..if lakeside { 900u32 } else { 0 } {
+    let per_lake = if lakeside { 900 / lakes.len().max(1) as u32 } else { 0 };
+    for k in 0..per_lake * lakes.len() as u32 {
+        let lc = lakes[(k / per_lake.max(1)) as usize % lakes.len()].0;
         let a = rnd(k, 40) * TAU;
         let dir = Vec2::new(a.cos(), a.sin());
         let mut d = 0.0;
@@ -427,13 +488,15 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
         aspen_distant,
         boulder_meshes,
         boulders,
+        distant_tiles: vec![],
+        impostors,
     }
 }
 
 /// Main thread: upload assets, create materials, spawn boulders. Trees are spawned in
 /// batches afterwards with `spawn_tree`.
 pub fn upload_vegetation(
-    b: VegetationBuild,
+    mut b: VegetationBuild,
     raytracing: bool,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -457,22 +520,32 @@ pub fn upload_vegetation(
     };
     // Solid crowns: used far away (raster) and as the ray-tracing proxy (shadows/reflections).
     let spruce_solid_mats: Vec<_> =
-        [(0.026, 0.058, 0.032), (0.031, 0.066, 0.032), (0.024, 0.054, 0.036), (0.036, 0.074, 0.032)]
-            .iter()
-            .map(|&(r, g, b)| lit_mat(materials, Color::linear_rgb(r, g, b), 0.85))
-            .collect();
-    let spruce_proxy_mats: Vec<_> =
-        [(0.026, 0.058, 0.032), (0.031, 0.066, 0.032), (0.024, 0.054, 0.036), (0.036, 0.074, 0.032)]
-            .iter()
-            .map(|&(r, g, b)| mat(materials, Color::linear_rgb(r * 0.3, g * 0.3, b * 0.3), 0.9))
-            .collect();
-    let aspen_solid_mats: Vec<_> = [(0.060, 0.120, 0.028), (0.078, 0.135, 0.030), (0.050, 0.100, 0.026)]
+        spruce_shades().iter().map(|&(r, g, b)| lit_mat(materials, Color::linear_rgb(r, g, b), 0.85)).collect();
+    let spruce_proxy_mats: Vec<_> = SPRUCE_SHADES
         .iter()
-        .map(|&(r, g, b)| lit_mat(materials, Color::linear_rgb(r, g, b), 0.75))
+        .map(|&(r, g, b)| mat(materials, Color::linear_rgb(r * 0.3, g * 0.3, b * 0.3), 0.9))
         .collect();
-    let aspen_proxy_mats: Vec<_> = [(0.060, 0.120, 0.028), (0.078, 0.135, 0.030), (0.050, 0.100, 0.026)]
-        .iter()
-        .map(|&(r, g, b)| mat(materials, Color::linear_rgb(r, g, b), 0.75))
+    let aspen_solid_mats: Vec<_> =
+        ASPEN_SHADES.iter().map(|&(r, g, b)| lit_mat(materials, Color::linear_rgb(r, g, b), 0.75)).collect();
+    let aspen_proxy_mats: Vec<_> =
+        ASPEN_SHADES.iter().map(|&(r, g, b)| mat(materials, Color::linear_rgb(r, g, b), 0.75)).collect();
+    // The distant forest, merged by tile: the shades are in the vertices, the glow is the mean's.
+    let merged_mat = |m: &mut Assets<StandardMaterial>, shades: &[(f32, f32, f32)], rough: f32| {
+        let n = shades.len() as f32;
+        let mean = shades.iter().fold(Vec3::ZERO, |a, &(r, g, b)| a + Vec3::new(r, g, b)) / n;
+        m.add(StandardMaterial {
+            base_color: Color::WHITE,
+            emissive: LinearRgba::rgb(mean.x * glow, mean.y * glow, mean.z * glow),
+            perceptual_roughness: rough,
+            reflectance: 0.3,
+            ..default()
+        })
+    };
+    let spruce_distant_mat = merged_mat(materials, &spruce_shades(), 0.85);
+    let aspen_distant_mat = merged_mat(materials, &ASPEN_SHADES, 0.75);
+    let distant_tiles: Vec<_> = std::mem::take(&mut b.distant_tiles)
+        .into_iter()
+        .map(|(key, spruce, aspen)| (key, spruce.map(|m| meshes.add(m)), aspen.map(|m| meshes.add(m))))
         .collect();
     // Near: alpha-cut foliage cards with painted needles / leaves (raster only).
     let card_mat = |m: &mut Assets<StandardMaterial>, tex: Handle<Image>, tint: Vec3| {
@@ -552,6 +625,8 @@ pub fn upload_vegetation(
         commands.spawn(rt(mesh.clone(), rock_mats[k % rock_mats.len()].clone(), *tf));
     }
     info!("placed {} boulders", b.boulders.len());
+    // The ray tracer sees the reduced trees' stand-ins; it keeps the reduced trees to match.
+    let impostors = b.impostors.take().filter(|_| !raytracing).map(|bake| bake.upload(images, meshes));
 
     VegetationHandles {
         spruce_gen: b.spruce_gen.into_iter().map(|(w, f)| (meshes.add(w), meshes.add(f))).collect(),
@@ -566,137 +641,292 @@ pub fn upload_vegetation(
         aspen_solid: b.aspen_solid.into_iter().map(|m| meshes.add(m)).collect(),
         aspen_trunk: meshes.add(b.aspen_trunk),
         spruce_proxy: meshes.add(b.spruce_proxy),
-        spruce_distant: meshes.add(b.spruce_distant),
-        aspen_distant: meshes.add(b.aspen_distant),
         spruce_solid_mats,
         spruce_proxy_mats,
         aspen_solid_mats,
         aspen_proxy_mats,
         spray_mats,
         leaf_mats,
+        spray_cards: Vec::new(),
+        leaf_cards: Vec::new(),
+        impostors,
+        spruce_impostors: Vec::new(),
+        aspen_impostors: Vec::new(),
+        distant_tiles,
+        spruce_distant_mat,
+        aspen_distant_mat,
+        raytracing,
         bark,
         aspen_bark,
         snag_bark,
     }
 }
 
-/// Where each version of a tree is drawn (metres from the camera): the full tree, a reduced one,
-/// a solid crown, and a plain cone. They hand over without a fade: a cross-fade is dithered, and
-/// the temporal accumulation turns that into a see-through tree.
-pub fn tree_ranges() -> [bevy::camera::visibility::VisibilityRange; 4] {
+/// Where each version of a tree is drawn (metres from the camera): the full tree, its picture
+/// ([`impostor`], or the reduced tree), and a solid crown. They hand over without a fade: a cross-fade is dithered, and the temporal
+/// accumulation turns that into a see-through tree. Past [`FAR_TILES`] a tile's crowns are one
+/// merged mesh ([`VegetationBuild::merge_distant`]), so the solid crown has no far end of its own.
+pub fn tree_ranges() -> [bevy::camera::visibility::VisibilityRange; 3] {
     use bevy::camera::visibility::VisibilityRange as R;
-    [R::abrupt(0.0, 140.0), R::abrupt(140.0, 700.0), R::abrupt(700.0, 1000.0), R::abrupt(1000.0, 1.0e7)]
+    [R::abrupt(0.0, 90.0), R::abrupt(90.0, 700.0), R::abrupt(700.0, 1.0e7)]
 }
 
+/// The forest's tiles: a tree's entities exist only in the tiles near a camera.
+pub const FOREST_TILES: TileGrid = TileGrid { size: 250.0 };
+/// A tile's trees are drawn as merged distant crowns once every camera is this far from its centre
+/// (m, on the ground): its nearest tree is then at least 1000 m away, where the trees were cones.
+pub const FAR_TILES: f32 = 1000.0 + 177.0;
+/// The full and reduced trees are streamed in within this of a tile's centre (their range ends at
+/// 700 m, and a tile's corner is 177 m from its centre), and out beyond the second.
+pub const DETAIL_STREAM: (f32, f32) = (950.0, 1150.0);
+/// The solid crowns are streamed within this, and drawn up to [`FAR_TILES`].
+pub const FAR_STREAM: (f32, f32) = (1300.0, 1500.0);
+/// Saplings and shrubs (drawn to 220 m) by smaller tiles.
+pub const UNDERGROWTH_TILES: TileGrid = TileGrid { size: 100.0 };
+pub const UNDERGROWTH_STREAM: (f32, f32) = (320.0, 450.0);
+
 impl VegetationHandles {
+    /// The needles' and leaves' card materials, and the impostors' in the same shades, from their
+    /// standard ones: before any tree is spawned.
+    pub fn make_cards(
+        &mut self,
+        standard: &Assets<StandardMaterial>,
+        cards: &mut Assets<CardMaterial>,
+        impostors: &mut Assets<ImpostorMaterial>,
+    ) {
+        let mut convert = |from: &[Handle<StandardMaterial>]| {
+            from.iter().map(|h| cards.add(card(standard.get(h).cloned().unwrap_or_default()))).collect()
+        };
+        self.spray_cards = convert(&self.spray_mats);
+        self.leaf_cards = convert(&self.leaf_mats);
+        if let Some(handles) = &self.impostors {
+            let mut convert = |from: &[Handle<StandardMaterial>]| {
+                from.iter()
+                    .map(|h| impostors.add(handles.material(&standard.get(h).cloned().unwrap_or_default())))
+                    .collect()
+            };
+            self.spruce_impostors = convert(&self.spray_mats);
+            self.aspen_impostors = convert(&self.leaf_mats);
+        }
+    }
+
     /// The materials of everything the crowns put into the ray-traced scene.
     pub fn ray_traced_materials(&self) -> Vec<Handle<StandardMaterial>> {
         self.spruce_proxy_mats.iter().chain(&self.aspen_proxy_mats).cloned().collect()
     }
+
+    /// Whether the trees put stand-ins into the ray-traced scene.
+    pub fn raytracing(&self) -> bool {
+        self.raytracing
+    }
 }
 
-/// Spawns one tree (wood + foliage cards near, solid crown far, ray-tracing proxy).
-pub fn spawn_tree(commands: &mut Commands, v: &VegetationHandles, i: usize, t: &terrain::Tree) {
-    use bevy::solari::prelude::RaytracingMesh3d;
-    // The full trees are 6-20k triangles each and every camera draws them, so they stop at 140 m;
-    // a reduced tree (a few hundred triangles) carries on to 700 m, then a solid crown.
-    let [near, mid, far, distant] = tree_ranges();
-    // Branch shadows only matter close to where the aircraft flies; the proxies carry the
-    // crowns' shadows everywhere.
-    let rt_wood = Vec2::new(t.pos.x, t.pos.z).length() < RT_WOOD_RADIUS;
+/// Which of a tree's entities to spawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TreeParts {
+    /// The full and the reduced tree (near and middle distance).
+    pub detail: bool,
+    /// The solid crown (far).
+    pub far: bool,
+    /// What the ray tracer sees: the crown's stand-in, and the branches near the field.
+    pub ray_traced: bool,
+}
 
-    // SIM001_PROXY=0 leaves the crowns out of the ray-traced scene (for looking at what they do).
-    let proxies = std::env::var("SIM001_PROXY").map_or(true, |v| v != "0");
-    let keep = std::env::var("SIM001_TREE_FRAC").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
-    if rnd(i as u32, 99) > keep {
-        return;
-    }
+/// Whether tree (or plant) `i` is kept: `SIM001_TREE_FRAC` (or `SIM001_PLANT_FRAC`) keeps a share,
+/// for timing.
+fn kept(i: usize, var: &str, k: u32) -> bool {
+    let keep = std::env::var(var).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+    rnd(i as u32, k) <= keep
+}
+
+/// Where a tree's meshes go: the generated tree (`grown`), the solid crown (`crown`) and an
+/// aspen's trunk below its crown (`trunk`).
+struct Pose {
+    grown: Transform,
+    crown: Transform,
+    trunk: Transform,
+}
+
+fn pose(i: usize, t: &terrain::Tree) -> Pose {
     let h = t.height;
     let yaw = Quat::from_rotation_y(rnd(i as u32, 7) * TAU);
     let tilt =
         Quat::from_rotation_x((rnd(i as u32, 8) - 0.5) * 0.06) * Quat::from_rotation_z((rnd(i as u32, 9) - 0.5) * 0.06);
     let base = t.pos - Vec3::Y * 0.3;
-    let shade = t.shade as usize;
     if t.conifer && t.dead {
-        // A snag: bare trunk and stubs, with nothing out past the mid range (a few pixels).
-        let k = h / SPRUCE_REF;
-        let gen_tf = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(k));
-        let (wood, cards) = &v.snag_gen[i % v.snag_gen.len()];
-        if rt_wood {
-            commands.spawn((RaytracingMesh3d(wood.clone()), MeshMaterial3d(v.snag_bark.clone()), gen_tf));
-        }
-        commands.spawn((Mesh3d(wood.clone()), MeshMaterial3d(v.snag_bark.clone()), gen_tf, near.clone()));
-        commands.spawn((Mesh3d(cards.clone()), MeshMaterial3d(v.spray_mats[shade % 4].clone()), gen_tf, near));
-        let (mid_wood, mid_cards) = &v.snag_mid[i % v.snag_mid.len()];
-        commands.spawn((Mesh3d(mid_wood.clone()), MeshMaterial3d(v.snag_bark.clone()), gen_tf, mid.clone()));
-        commands.spawn((Mesh3d(mid_cards.clone()), MeshMaterial3d(v.spray_mats[shade % 4].clone()), gen_tf, mid));
-        return;
+        let grown = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(h / SPRUCE_REF));
+        return Pose { grown, crown: grown, trunk: grown };
     }
     if t.conifer {
         // Narrow spires, as subalpine fir and Engelmann spruce grow where the snow is deep.
         let w = h * (0.55 + 0.3 * rnd(i as u32, 11));
-        let (wood, cards) = &v.spruce_gen[i % v.spruce_gen.len()];
         let k = h / SPRUCE_REF;
-        let gen_tf =
+        let grown =
             Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::new(k * w / h, k, k * w / h));
-        if rt_wood {
-            commands.spawn((RaytracingMesh3d(wood.clone()), MeshMaterial3d(v.bark.clone()), gen_tf));
+        let crown = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::new(w, h, w));
+        return Pose { grown, crown, trunk: crown };
+    }
+    let h = h * 0.8;
+    let grown = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(h / ASPEN_REF));
+    let trunk = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(h));
+    let crown = Transform::from_translation(base + Vec3::Y * h * 0.68).with_rotation(yaw).with_scale(Vec3::new(
+        h * 0.36,
+        h * 0.5,
+        h * 0.36,
+    ));
+    Pose { grown, crown, trunk }
+}
+
+impl VegetationBuild {
+    /// Bakes the distant forest into one spruce and one aspen mesh for each of its tiles
+    /// ([`FOREST_TILES`]), each tree's shade in its vertices. Off the main thread, with the trees.
+    pub fn merge_distant(&mut self, trees: &[terrain::Tree]) {
+        let linear = |(r, g, b): (f32, f32, f32)| LinearRgba::rgb(r, g, b);
+        let tiles = FOREST_TILES.bucket(trees.iter().map(|t| t.pos));
+        let mut out: Vec<_> = tiles
+            .into_iter()
+            .map(|(key, items)| {
+                let kept = || items.iter().map(|&i| i as usize).filter(|&i| kept(i, "SIM001_TREE_FRAC", 99));
+                let spruce = crate::scatter::merge(kept().filter(|&i| trees[i].conifer && !trees[i].dead).map(|i| {
+                    (
+                        &self.spruce_distant,
+                        pose(i, &trees[i]).crown,
+                        linear(spruce_shades()[trees[i].shade as usize % 4]),
+                    )
+                }));
+                let aspen = crate::scatter::merge(kept().filter(|&i| !trees[i].conifer && in_leaf()).map(|i| {
+                    (&self.aspen_distant, pose(i, &trees[i]).crown, linear(ASPEN_SHADES[trees[i].shade as usize % 3]))
+                }));
+                (key, spruce, aspen)
+            })
+            .collect();
+        out.sort_by_key(|(k, _, _)| (k.x, k.y));
+        self.distant_tiles = out;
+    }
+}
+
+/// Spawns `parts` of tree `i`: the full and reduced tree with their wood and cards, the solid
+/// crown, and what the ray tracer sees.
+pub fn spawn_tree(s: &mut impl Spawner, v: &VegetationHandles, i: usize, t: &terrain::Tree, parts: TreeParts) {
+    use bevy::light::NotShadowCaster;
+    use bevy::solari::prelude::RaytracingMesh3d;
+    if !kept(i, "SIM001_TREE_FRAC", 99) {
+        return;
+    }
+    // The full trees are 6-20k triangles each and every camera draws them, so they stop at 90 m;
+    // the tree's picture (`impostor`, or a reduced tree of a few hundred triangles in the ray-traced
+    // view and for a snag) carries on to 700 m, then a solid crown.
+    let [near, mid, far] = tree_ranges();
+    // The sun's shadow maps reach 150 m (Bevy's cascades): only the full trees cast into them (a
+    // caster beyond them is still checked against each cascade every frame). Between 90 and 150 m
+    // a tree's shadow is a few pixels, under the crowns of its neighbours.
+    // Branch shadows only matter close to where the aircraft flies; the proxies carry the
+    // crowns' shadows everywhere. SIM001_PROXY=0 leaves the crowns out of the ray-traced scene.
+    let rt_wood = parts.ray_traced && Vec2::new(t.pos.x, t.pos.z).length() < RT_WOOD_RADIUS;
+    let proxies = parts.ray_traced && std::env::var("SIM001_PROXY").map_or(true, |v| v != "0");
+    let Pose { grown, crown, trunk } = pose(i, t);
+    let shade = t.shade as usize;
+    let (grown_set, mid_set, bark, cards) = if t.conifer && t.dead {
+        (&v.snag_gen, &v.snag_mid, &v.snag_bark, &v.spray_cards[shade % 4])
+    } else if t.conifer {
+        (&v.spruce_gen, &v.spruce_mid, &v.bark, &v.spray_cards[shade % 4])
+    } else {
+        (&v.aspen_gen, &v.aspen_mid, &v.aspen_bark, &v.leaf_cards[shade % 3])
+    };
+    let (wood, foliage) = &grown_set[i % grown_set.len()];
+    if rt_wood {
+        s.put((RaytracingMesh3d(wood.clone()), MeshMaterial3d(bark.clone()), grown));
+    }
+    if parts.detail {
+        let (mid_wood, mid_foliage) = &mid_set[i % mid_set.len()];
+        // A bare aspen in winter: its wood, no leaves.
+        let leaves = t.conifer || in_leaf();
+        s.put((Mesh3d(wood.clone()), MeshMaterial3d(bark.clone()), grown, near.clone()));
+        if leaves {
+            s.put((Mesh3d(foliage.clone()), MeshMaterial3d(cards.clone()), grown, near.clone()));
         }
-        commands.spawn((Mesh3d(wood.clone()), MeshMaterial3d(v.bark.clone()), gen_tf, near.clone()));
-        commands.spawn((Mesh3d(cards.clone()), MeshMaterial3d(v.spray_mats[shade % 4].clone()), gen_tf, near));
-        let (mid_wood, mid_cards) = &v.spruce_mid[i % v.spruce_mid.len()];
-        commands.spawn((Mesh3d(mid_wood.clone()), MeshMaterial3d(v.bark.clone()), gen_tf, mid.clone()));
-        commands.spawn((Mesh3d(mid_cards.clone()), MeshMaterial3d(v.spray_mats[shade % 4].clone()), gen_tf, mid));
-        let tf = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::new(w, h, w));
-        let solid = v.spruce_solid[i % v.spruce_solid.len()].clone();
-        let solid_mat = v.spruce_solid_mats[shade % 4].clone();
-        commands.spawn((Mesh3d(solid), MeshMaterial3d(solid_mat.clone()), tf, far));
-        commands.spawn((Mesh3d(v.spruce_distant.clone()), MeshMaterial3d(solid_mat.clone()), tf, distant));
-        // Ray-tracing proxy for the needle mass: a smooth cone a bit inside the visible crown.
-        let proxy = tf.with_scale(Vec3::new(w * 0.62, h * 0.92, w * 0.62));
+        // The middle distance: the tree's picture, or (a snag, or without pictures) the reduced tree.
+        let picture = v.impostors.as_ref().filter(|_| !t.dead).map(|h| {
+            if t.conifer {
+                (&h.quads[i % v.spruce_gen.len()], &v.spruce_impostors[shade % 4])
+            } else {
+                (&h.quads[v.spruce_gen.len() + i % v.aspen_gen.len()], &v.aspen_impostors[shade % 3])
+            }
+        });
+        if let Some((quad, mat)) = picture {
+            s.put((Mesh3d(quad.clone()), MeshMaterial3d(mat.clone()), grown, mid.clone(), NotShadowCaster));
+        } else {
+            s.put((Mesh3d(mid_wood.clone()), MeshMaterial3d(bark.clone()), grown, mid.clone(), NotShadowCaster));
+            if leaves {
+                s.put((
+                    Mesh3d(mid_foliage.clone()),
+                    MeshMaterial3d(cards.clone()),
+                    grown,
+                    mid.clone(),
+                    NotShadowCaster,
+                ));
+            }
+        }
+    }
+    // A snag has nothing out past the middle distance (a few pixels).
+    if t.conifer && t.dead {
+        return;
+    }
+    if t.conifer {
+        let solid_mat = &v.spruce_solid_mats[shade % 4];
+        if parts.far {
+            s.put((
+                Mesh3d(v.spruce_solid[i % v.spruce_solid.len()].clone()),
+                MeshMaterial3d(solid_mat.clone()),
+                crown,
+                far,
+                NotShadowCaster,
+            ));
+        }
+        // The ray tracer's stand-in for the needle mass: a smooth cone a bit inside the crown.
         if proxies {
-            commands.spawn((
+            let proxy = crown.with_scale(crown.scale * Vec3::new(0.62, 0.92, 0.62));
+            s.put((
                 RaytracingMesh3d(v.spruce_proxy.clone()),
                 MeshMaterial3d(v.spruce_proxy_mats[shade % 4].clone()),
                 proxy,
             ));
         }
     } else {
-        let h = h * 0.8;
-        let (wood, cards) = &v.aspen_gen[i % v.aspen_gen.len()];
-        let gen_tf = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(h / ASPEN_REF));
-        if rt_wood {
-            commands.spawn((RaytracingMesh3d(wood.clone()), MeshMaterial3d(v.aspen_bark.clone()), gen_tf));
-        }
-        commands.spawn((Mesh3d(wood.clone()), MeshMaterial3d(v.aspen_bark.clone()), gen_tf, near.clone()));
-        commands.spawn((Mesh3d(cards.clone()), MeshMaterial3d(v.leaf_mats[shade % 3].clone()), gen_tf, near));
-        let (mid_wood, mid_cards) = &v.aspen_mid[i % v.aspen_mid.len()];
-        commands.spawn((Mesh3d(mid_wood.clone()), MeshMaterial3d(v.aspen_bark.clone()), gen_tf, mid.clone()));
-        commands.spawn((Mesh3d(mid_cards.clone()), MeshMaterial3d(v.leaf_mats[shade % 3].clone()), gen_tf, mid));
-        let tf = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(h));
-        commands.spawn((Mesh3d(v.aspen_trunk.clone()), MeshMaterial3d(v.aspen_bark.clone()), tf, far.clone()));
-        let canopy = Transform::from_translation(base + Vec3::Y * h * 0.68).with_rotation(yaw).with_scale(Vec3::new(
-            h * 0.36,
-            h * 0.5,
-            h * 0.36,
-        ));
         let solid = v.aspen_solid[i % v.aspen_solid.len()].clone();
-        let solid_mat = v.aspen_solid_mats[shade % 3].clone();
-        commands.spawn((Mesh3d(solid.clone()), MeshMaterial3d(solid_mat.clone()), canopy, far));
-        commands.spawn((Mesh3d(v.aspen_distant.clone()), MeshMaterial3d(solid_mat.clone()), canopy, distant));
-        let proxy = canopy.with_scale(canopy.scale * 0.75);
+        if parts.far {
+            s.put((
+                Mesh3d(v.aspen_trunk.clone()),
+                MeshMaterial3d(v.aspen_bark.clone()),
+                trunk,
+                far.clone(),
+                NotShadowCaster,
+            ));
+        }
+        if parts.far && in_leaf() {
+            s.put((
+                Mesh3d(solid.clone()),
+                MeshMaterial3d(v.aspen_solid_mats[shade % 3].clone()),
+                crown,
+                far,
+                NotShadowCaster,
+            ));
+        }
         if proxies {
-            commands.spawn((RaytracingMesh3d(solid), MeshMaterial3d(v.aspen_proxy_mats[shade % 3].clone()), proxy));
+            let proxy = crown.with_scale(crown.scale * 0.75);
+            s.put((RaytracingMesh3d(solid), MeshMaterial3d(v.aspen_proxy_mats[shade % 3].clone()), proxy));
         }
     }
 }
 
 /// Spawns one sapling or shrub: raster only, drawn out to a couple of hundred metres.
-pub fn spawn_plant(commands: &mut Commands, v: &VegetationHandles, i: usize, p: &terrain::Plant) {
+pub fn spawn_plant(s: &mut impl Spawner, v: &VegetationHandles, i: usize, p: &terrain::Plant) {
     use bevy::camera::visibility::VisibilityRange;
-    // SIM001_PLANT_FRAC keeps only a share of the saplings and shrubs (for timing).
-    let keep = std::env::var("SIM001_PLANT_FRAC").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
-    if rnd(i as u32, 98) > keep {
+    if !kept(i, "SIM001_PLANT_FRAC", 98) {
+        return;
+    }
+    // Shrubs are under the snow in winter.
+    if p.kind == terrain::PlantKind::Shrub && !in_leaf() {
         return;
     }
     let yaw = Quat::from_rotation_y(rnd(i as u32, 17) * TAU);
@@ -715,11 +945,11 @@ pub fn spawn_plant(commands: &mut Commands, v: &VegetationHandles, i: usize, p: 
     let tf = Transform::from_translation(base).with_rotation(tilt * yaw).with_scale(Vec3::splat(p.height / reference));
     let range = VisibilityRange::abrupt(0.0, reach);
     let (wood_mat, card_mat) = match p.kind {
-        terrain::PlantKind::Sapling => (v.bark.clone(), v.spray_mats[shade % 4].clone()),
-        terrain::PlantKind::Shrub => (v.aspen_bark.clone(), v.leaf_mats[shade % 3].clone()),
+        terrain::PlantKind::Sapling => (v.bark.clone(), v.spray_cards[shade % 4].clone()),
+        terrain::PlantKind::Shrub => (v.aspen_bark.clone(), v.leaf_cards[shade % 3].clone()),
     };
-    commands.spawn((Mesh3d(wood.clone()), MeshMaterial3d(wood_mat), tf, range.clone()));
-    commands.spawn((Mesh3d(cards.clone()), MeshMaterial3d(card_mat), tf, range));
+    s.put((Mesh3d(wood.clone()), MeshMaterial3d(wood_mat), tf, range.clone()));
+    s.put((Mesh3d(cards.clone()), MeshMaterial3d(card_mat), tf, range));
 }
 
 #[cfg(test)]
@@ -778,7 +1008,7 @@ mod tests {
     #[test]
     fn the_tree_versions_hand_over_without_a_cross_fade() {
         let ranges = tree_ranges();
-        assert_eq!(ranges.len(), 4, "full, mid, far, distant");
+        assert_eq!(ranges.len(), 3, "full, mid, far (the distant crowns are merged by tile)");
         assert_eq!(ranges[0].start_margin.start, 0.0);
         for pair in ranges.windows(2) {
             assert_eq!(pair[0].end_margin.end, pair[1].start_margin.start, "no gap or overlap");
@@ -787,9 +1017,14 @@ mod tests {
             assert!(r.is_abrupt(), "{:?} fades", (&r.start_margin, &r.end_margin));
         }
         assert!(
-            ranges[0].end_margin.end >= 100.0 && ranges[0].end_margin.end <= 200.0,
+            ranges[0].end_margin.end >= 80.0 && ranges[0].end_margin.end <= 200.0,
             "the full tree is for the near range"
         );
         assert!(ranges[1].end_margin.end > 400.0, "the mid tree reaches well out");
+        // A tile's merged crowns take over only when its nearest tree is as far as the distant
+        // cones began, and the streamed layers are in place before they are drawn.
+        assert!(FAR_TILES - FOREST_TILES.half_diagonal() >= 1000.0 - 0.5);
+        assert!(FAR_STREAM.0 > FAR_TILES && FAR_STREAM.1 > FAR_STREAM.0);
+        assert!(DETAIL_STREAM.0 - FOREST_TILES.half_diagonal() >= ranges[1].end_margin.end);
     }
 }

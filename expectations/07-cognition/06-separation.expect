@@ -8,9 +8,13 @@ Feature: Other aircraft and bad data
     The envelope looks 5 s ahead along the paths of the plane and of each track. If the plane
     will come inside the separation zone, the envelope flies an escape: a hard turn, a climb,
     a dive, or two of them. Of two planes in conflict, the upper one climbs and the lower one
-    dives.
+    dives. On an orbit, the envelope first looks for an escape that stays near the circle:
+    within 40 % of its radius outside it. It leaves the circle only if no such escape is clear,
+    because the ground does not tell the plane what stands round the circle. In a game of
+    Towers, trees do.
 
-    Given the other aircraft is across your path
+    Given the flight mode of the plane is AGENT
+    And the other aircraft is across your path
     When the plane flies on for 30 seconds
     Then the closest distance to the other aircraft is above 4 m
 
@@ -20,6 +24,7 @@ Feature: Other aircraft and bad data
     happens if the EKF of ArduPilot loses the position of the plane. The plane ignores a bad track, and it
     refuses a bad plan.
 
+    Given the flight mode of the plane is AGENT
     When the plane loses its position estimate
     Then the reported fallback is bad input
     And the throttle of the plane is the pilot's

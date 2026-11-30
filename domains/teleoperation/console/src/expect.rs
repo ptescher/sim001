@@ -8,9 +8,8 @@
 //! and the vehicle's telemetry. The runner needs a vehicle, so start the whole station:
 //! `cargo run --release -- --station --expect`.
 //!
-//! Not driven yet (their tests report "not supported yet"): the mission file, the terrain
-//! check, the survey grid and measuring (the console has no such features), and anything in the
-//! sim's window (throwing the plane).
+//! Not driven yet (their tests report "not supported yet"): calibrating the radio (F2, in the
+//! sim's window; the stand-in radio of the station is never calibrated).
 
 use crate::link::Cmd;
 use crate::ui::app::{self, Gcs};
@@ -118,6 +117,16 @@ enum Act {
     Key(Key),
     /// Wait for the game's countdown to reach GO.
     Go,
+    /// MEASURE, then a click at each of two points of the map, apart.
+    Measure,
+    /// GRID, a click at each of the four corners of an area, and FILL GRID.
+    Survey,
+    /// A right-click on the battlefield, with Shift or not.
+    Battlefield { shift: bool },
+    /// Wait for the sim's picture of the battlefield.
+    WaitBattlefield,
+    /// CIRCLE (C), and a drag on the battlefield out to this many metres.
+    Circle(f32),
 }
 
 const EVENTS: &[(&str, Act)] = &[
@@ -125,6 +134,11 @@ const EVENTS: &[(&str, Act)] = &[
     ("operator toggles the fly-to tool", Act::Button("goto")),
     ("operator clicks the map", Act::Map(MouseButton::Left)),
     ("operator right-clicks the map", Act::Map(MouseButton::Right)),
+    ("operator measures between two points", Act::Measure),
+    ("operator draws a survey grid", Act::Survey),
+    ("operator checks the heights against the terrain", Act::Button("check-heights")),
+    ("operator saves the plan to a file", Act::Button("save-plan")),
+    ("operator loads the plan from the file", Act::Button("load-plan")),
     ("operator raises the plan altitude", Act::Button("alt-up")),
     ("operator lowers the plan altitude", Act::Button("alt-dn")),
     ("operator adds a takeoff", Act::Button("tkof")),
@@ -136,8 +150,8 @@ const EVENTS: &[(&str, Act)] = &[
     ("operator restarts the mission", Act::Button("restart")),
     ("operator arms the vehicle", Act::Arm),
     ("operator disarms the vehicle", Act::Button("disarm")),
-    ("operator switches to AUTO", Act::Button("mode-AUTO")),
-    ("operator switches to AUTO anyway", Act::Twice("mode-AUTO")),
+    ("operator switches to auto", Act::Button("mode-AUTO")),
+    ("operator switches to auto anyway", Act::Twice("mode-AUTO")),
     ("operator takes off vertically", Act::Button("vtol-tkof")),
     ("operator switches to forward flight", Act::Button("mode-CRUISE")),
     ("operator switches to hover", Act::Button("mode-QLOITER")),
@@ -160,10 +174,21 @@ const EVENTS: &[(&str, Act)] = &[
     ),
     ("pilot switches to cruise", Act::Radios(&[RadioMove::Throttle(STICK_TOP), RadioMove::Mode("CRUISE")])),
     ("pilot sends the plane home", Act::Radio(RadioMove::Mode("QRTL"))),
+    ("pilot throws the plane in the sim", Act::Key(Key::Throw)),
     ("pilot starts a race", Act::Key(Key::Race)),
     ("pilot starts a game of tag", Act::Key(Key::Tag)),
     ("countdown ends", Act::Go),
+    ("operator switches the view", Act::Button("view")),
+    ("operator waits for the battlefield", Act::WaitBattlefield),
+    ("operator right-clicks the battlefield", Act::Battlefield { shift: false }),
+    ("operator adds a waypoint on the battlefield", Act::Battlefield { shift: true }),
+    ("operator draws a circle of 120 m on the battlefield", Act::Circle(120.0)),
 ];
+
+/// What the plane does by itself, and the driver waits for.
+const WAITS: &[&str] = &["plane finishes its takeoff", "plane reaches a waypoint", "plane reaches the last item"];
+/// How long the plane has to get to the next waypoint, or to the last item, flying the mission.
+const FLY_SECS: u64 = 240;
 
 /// States the driver can read (and put in place). Those the console has no feature for are
 /// always at their starting value, so a test that needs them to change needs an event below
@@ -190,6 +215,7 @@ const STATES: &[&str] = &[
     "height above home",
     "battery current",
     "battery voltage",
+    "radio",
     "radio line",
     "tx15 screen mode",
     "tx15 screen arming",
@@ -202,10 +228,21 @@ const STATES: &[&str] = &[
     "game",
     "game clock",
     "opponents",
+    "console view",
+    "battlefield picture in the console",
+    "point of the console's camera",
+    "radius of the plane's guided circle",
 ];
 /// States an action can change directly (the others change through events).
-const SETTABLE: &[&str] =
-    &["autopilot mode", "plan altitude", "throttle stick", "aileron stick", "arm switch", "mode switch"];
+const SETTABLE: &[&str] = &[
+    "autopilot mode",
+    "plan altitude",
+    "last plan item",
+    "throttle stick",
+    "aileron stick",
+    "arm switch",
+    "mode switch",
+];
 
 const MODE_IDS: [&str; 10] = [
     "mode-MANUAL",
@@ -223,6 +260,135 @@ const MODE_IDS: [&str; 10] = [
 /// Time to let the console settle after an action, and between looks while waiting for a check.
 const SETTLE: Duration = Duration::from_millis(1200);
 const LOOK: Duration = Duration::from_millis(250);
+
+/// How long a plane may sit on the ground armed, with its throttle at [`PUSHING`] % or more,
+/// before a test that waits on it gives up.
+const STUCK: Duration = Duration::from_secs(20);
+const PUSHING: u16 = 50;
+
+/// How long after a reset the console may take to reboot the autopilot for it.
+const REBOOT_ASKED: Duration = Duration::from_secs(8);
+
+/// Where a fresh plane's autopilot is, `now`, after the sim was reset at `reset`.
+#[derive(Debug, PartialEq)]
+enum Restart {
+    /// The console rebooted it and it isn't back yet, or a reboot may still come.
+    Waiting,
+    /// It said "ArduPilot Ready" after the reboot.
+    Done,
+    /// No reboot came: the plane was fresh already.
+    NotNeeded,
+}
+
+fn restart(log: &std::collections::VecDeque<crate::vehicle::LogLine>, reset: Instant, now: Instant) -> Restart {
+    let reboot = log.iter().find(|l| l.time >= reset && l.text.contains("REBOOT autopilot")).map(|l| l.time);
+    match reboot {
+        Some(at) if log.iter().any(|l| l.time >= at && l.text.contains("ArduPilot Ready")) => Restart::Done,
+        Some(_) => Restart::Waiting,
+        None if now.duration_since(reset) >= REBOOT_ASKED => Restart::NotNeeded,
+        None => Restart::Waiting,
+    }
+}
+
+/// Says how long a step of a test's start took, when it ends (however it ends).
+struct Took(Instant, String);
+
+impl Took {
+    fn new(what: String) -> Took {
+        Took(Instant::now(), what)
+    }
+}
+
+impl Drop for Took {
+    fn drop(&mut self) {
+        println!("expect:   arranged {} in {:.1} s", self.1, self.0.elapsed().as_secs_f32());
+    }
+}
+
+/// What [`Liftoff`] looks at, read from the vehicle.
+#[derive(Clone, Copy, Debug)]
+struct Lift {
+    armed: bool,
+    /// The autopilot's throttle (%).
+    throttle: u16,
+    alt_rel: f32,
+    groundspeed: f32,
+    batt_v: f32,
+    /// When ArduPilot last said "Potential VTOL Thrust Loss" since it armed.
+    thrust_loss: Option<Instant>,
+}
+
+impl Lift {
+    fn of(v: &crate::vehicle::Vehicle) -> Lift {
+        let since = v.armed_since;
+        Lift {
+            armed: v.armed,
+            throttle: v.throttle,
+            alt_rel: v.alt_rel,
+            groundspeed: v.groundspeed,
+            batt_v: v.batt_v,
+            thrust_loss: v
+                .log
+                .iter()
+                .rev()
+                .find(|l| l.text.contains("Thrust Loss") && since.is_some_and(|a| l.time >= a))
+                .map(|l| l.time),
+        }
+    }
+}
+
+/// Fails a test fast when its plane never takes off: armed and pushing, it stays on the ground
+/// (a flat battery, motors that give no thrust, a throw that did nothing), which the steps
+/// would otherwise wait out for minutes, twice.
+#[derive(Default)]
+struct Liftoff {
+    pushing_since: Option<Instant>,
+    /// When the watch began: what ArduPilot said before is another test's.
+    from: Option<Instant>,
+    /// Not watching: the plane is being made fresh.
+    off: bool,
+}
+
+impl Liftoff {
+    fn off() -> Liftoff {
+        Liftoff { off: true, ..Liftoff::default() }
+    }
+
+    fn check(&mut self, s: &Lift, now: Instant) -> Option<String> {
+        if self.off {
+            return None;
+        }
+        let from = *self.from.get_or_insert(now);
+        let on_ground = s.alt_rel < 1.0 && s.groundspeed < 1.0;
+        if !s.armed {
+            self.pushing_since = None;
+            return None;
+        }
+        if s.thrust_loss.is_some_and(|t| t >= from) && s.alt_rel < 3.0 {
+            return Some(format!(
+                "the plane didn't take off: ArduPilot says Potential VTOL Thrust Loss (its motors run, and it doesn't \
+                 climb; battery {:.1} V)",
+                s.batt_v
+            ));
+        }
+        if !(on_ground && s.throttle >= PUSHING) {
+            self.pushing_since = None;
+            return None;
+        }
+        let since = *self.pushing_since.get_or_insert(now);
+        (now.duration_since(since) >= STUCK).then(|| {
+            format!(
+                "the plane didn't take off: armed, with the throttle at {} % for {} s, it is still on the ground \
+                 (height {:.1} m, ground speed {:.1} m/s, battery {:.1} V)",
+                s.throttle,
+                STUCK.as_secs(),
+                s.alt_rel,
+                s.groundspeed,
+                s.batt_v
+            )
+        })
+    }
+}
 /// How long a mode has to hold before it counts as arranged.
 const HOLD: Duration = Duration::from_secs(3);
 /// Between a click and whatever repaints before the next one.
@@ -251,6 +417,10 @@ type Job = Box<dyn FnOnce(&mut App, WindowHandle<Gcs>) + Send>;
 
 /// Load and check the suite before anything opens, then start the runner thread.
 pub fn start(cx: &mut App, console: WindowHandle<Gcs>, config: Config) {
+    // The tests save the plan in a file of their own, not in the pilot's.
+    let dir = std::env::temp_dir().join(format!("sim001-console-expect-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    crate::wpfile::use_path(dir.join("mission.wpl"));
     let Config { suite, docs, only, vtol, rc_modes, radio, vehicle } = config;
     let mut acceptance = match Acceptance::load_for(&suite, "desktop") {
         Ok(a) => a.with_coverage(),
@@ -317,7 +487,7 @@ pub fn start(cx: &mut App, console: WindowHandle<Gcs>, config: Config) {
         let mut driver = ConsoleDriver::new(tx, vtol, rc_modes);
         driver.line = radio;
         driver.in_use = in_use.clone();
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 480 };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 480, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let mut aborted = false;
         let suite_time = suite_budget::Budget::from_env();
@@ -499,6 +669,33 @@ fn click_button(window: &mut Window, cx: &mut App, id: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// A right-click on the battlefield at `at`, with Shift or not.
+fn right_click(window: &mut Window, cx: &mut App, at: Point<Pixels>, shift: bool) {
+    let modifiers = Modifiers { shift, ..Default::default() };
+    let mut send = |e: PlatformInput| {
+        let _ = window.dispatch_event(e, cx);
+    };
+    send(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }));
+    send(PlatformInput::MouseDown(MouseDownEvent {
+        button: MouseButton::Right,
+        position: at,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    }));
+    send(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position: at, modifiers, click_count: 1 }));
+}
+
+/// Where to right-click the battlefield next: ahead of the middle, somewhere new each time.
+fn battlefield_point(g: &Gcs) -> Result<Point<Pixels>, String> {
+    let b = g.battlefield_bounds();
+    if b.size.width <= Pixels::ZERO || g.view != app::View::Battlefield {
+        return Err("the battlefield isn't on screen".into());
+    }
+    let n = g.map.plan.len() as f32;
+    Ok(Point::new(b.center().x + gpui::px(50.0 * ((n % 5.0) - 2.0)), b.center().y - gpui::px(40.0 + 20.0 * (n % 3.0))))
+}
+
 /// Where to click the map next: somewhere new each time, so the plan's points are apart.
 fn map_point(g: &Gcs) -> Result<Point<Pixels>, String> {
     let b = g.map_bounds.get();
@@ -538,8 +735,13 @@ fn kind_of(name: &str) -> Option<WpKind> {
 }
 
 /// A waypoint of our own on the valley floor near home, for arranging a plan.
+/// The `i`th waypoint a test plans: around a triangle a few hundred metres across, south of the
+/// pilot box, so that a plane flying the mission takes a while on each leg and the steps that
+/// watch it keep up. The treetops near it stand 28 m above home, under the 40 m plan altitude.
 fn waypoint(g: &Gcs, i: usize) -> Waypoint {
-    let (lat, lon) = g.origin.to_ll(80.0 + 40.0 * i as f32, 50.0 * ((i % 3) as f32 - 1.0));
+    const CORNERS: [(f32, f32); 3] = [(-200.0, -200.0), (-350.0, 0.0), (-200.0, 200.0)];
+    let (north, east) = CORNERS[i % 3];
+    let (lat, lon) = g.origin.to_ll(north, east);
     Waypoint { kind: WpKind::Waypoint, lat, lon, alt: g.map.plan_alt }
 }
 
@@ -616,7 +818,7 @@ fn observe(g: &mut Gcs, key: &str) -> Result<Value, String> {
         "map tool" => Value::from(match g.map.tool {
             Tool::Plan => "PLAN",
             Tool::Goto => "GOTO",
-            Tool::Pan | Tool::Look => "pan",
+            Tool::Pan | Tool::Look | Tool::Measure | Tool::Survey => "pan",
         }),
         "plan" => Value::from(plan.len() as f64),
         "plan altitude" => Value::from(g.map.plan_alt),
@@ -665,9 +867,32 @@ fn observe(g: &mut Gcs, key: &str) -> Result<Value, String> {
             None => "none yet",
         }),
         "opponents" => Value::from(opponents(&v)),
-        "waypoints" => Value::from("unchecked"),
-        "mission file" => Value::from("missing"),
-        "measured distance" => Value::from("hidden"),
+        "waypoints" => Value::from(match g.map.checked {
+            Some((items, true)) if items == plan.len() => "clear of the terrain",
+            Some((items, false)) if items == plan.len() => "too low somewhere",
+            _ => "unchecked",
+        }),
+        "mission file" => Value::from(crate::wpfile::state(&crate::wpfile::path(), &g.map.plan)),
+        "measured distance" => Value::from(if g.map.measure.len() == 2 { "shown" } else { "hidden" }),
+        "console view" => Value::from(match g.view {
+            app::View::Screens => "the screens",
+            app::View::Battlefield => "the battlefield",
+        }),
+        "radius of the plane's guided circle" => Value::from(g.guided_radius().round() as f64),
+        "battlefield picture in the console" => Value::from(if g.battlefield_live() { "live" } else { "missing" }),
+        "point of the console's camera" => {
+            let look = g.camera_look();
+            let near = |p: (f32, f32)| (look.0 - p.0).hypot(look.1 - p.1) < 60.0;
+            let plane = v.have_position.then(|| g.origin.to_ne(v.lat, v.lon));
+            let home = v.home.map(|h| g.origin.to_ne(h.0, h.1));
+            Value::from(if plane.is_some_and(near) {
+                "the plane"
+            } else if home.is_some_and(near) {
+                "home"
+            } else {
+                "another place"
+            })
+        }
         other => return Err(format!("no way to observe `{other}`")),
     })
 }
@@ -677,6 +902,13 @@ fn observe(g: &mut Gcs, key: &str) -> Result<Value, String> {
 fn arrange_model(g: &mut Gcs, key: &str, value: &Value) -> Result<(), String> {
     let name = || enum_value(value);
     match key {
+        // As VIEW would.
+        "console view" => {
+            let want = if name()? == "the battlefield" { app::View::Battlefield } else { app::View::Screens };
+            if g.view != want {
+                g.switch_view();
+            }
+        }
         "map tool" => {
             g.map.tool = match name()?.as_str() {
                 "PLAN" => Tool::Plan,
@@ -694,7 +926,15 @@ fn arrange_model(g: &mut Gcs, key: &str, value: &Value) -> Result<(), String> {
             }
         }
         "takeoff" => match name()?.as_str() {
-            "planned" => g.add_takeoff(),
+            // The start arranges the plan's length too, and in no set order: a takeoff takes the
+            // place of the first waypoint, so the plan keeps its length and its last item.
+            "planned" => {
+                let before = g.map.plan.len();
+                g.add_takeoff();
+                if before >= 2 && g.map.plan.len() > before {
+                    g.map.plan.remove(1);
+                }
+            }
             _ => g.map.plan.retain(|w| w.kind != WpKind::Takeoff),
         },
         "last plan item" => match name()?.as_str() {
@@ -748,6 +988,8 @@ struct ConsoleDriver {
     /// Why the plane can't be got ready (the autopilot didn't come back, or never got ready to
     /// arm): no other test can run either, so the run stops instead of waiting out each one.
     dead: Option<String>,
+    /// Watches for a plane that never takes off (see [`Liftoff`]).
+    liftoff: std::sync::Mutex<Liftoff>,
 }
 
 impl ConsoleDriver {
@@ -774,6 +1016,7 @@ impl ConsoleDriver {
             in_use: Default::default(),
             pending_auto: false,
             dead: None,
+            liftoff: Default::default(),
         }
     }
 
@@ -923,6 +1166,11 @@ impl ConsoleDriver {
         if key == "radio line" {
             return Ok(Value::from(if self.serial_line() { "serial" } else { "USB" }));
         }
+        if key == "radio" {
+            // The station's stand-in radio goes straight to the channels, past the sim's
+            // calibration (F2, in the sim's window): it is never a calibrated one.
+            return Ok(Value::from("not calibrated"));
+        }
         if key == "tx15 screen mode" || key == "tx15 screen arming" {
             let lamps = self.tx15_lamps()?;
             return Ok(Value::from(if key == "tx15 screen mode" {
@@ -958,6 +1206,10 @@ impl ConsoleDriver {
                 return Ok(());
             }
             if let Some(why) = crate::station::autopilot_gave_up() {
+                return Err(format!("{what} can't happen: {why}"));
+            }
+            let lift = self.call(|g, _, _| Lift::of(&g.vehicle.lock().unwrap()))?;
+            if let Some(why) = self.liftoff.lock().unwrap().check(&lift, Instant::now()) {
                 return Err(format!("{what} can't happen: {why}"));
             }
             if Instant::now() > end {
@@ -1111,15 +1363,23 @@ impl ConsoleDriver {
         println!("expect: starting the next test from a fresh plane (the autopilot restarts, about a minute)");
         self.radio = radio_for_a_fresh_plane(self.radio);
         self.deliver_radio(self.radio)?;
-        // The sim starts again, as with the R key.
+        // The sim starts again, as with the R key, with a fresh pack (V): a reset keeps the
+        // battery, and over a whole suite the tests before would leave it flat.
+        let pressed = Instant::now();
         self.call(|g, _, _| {
             if let Some(s) = &g.sensor {
                 s.press_key(Key::Reset);
+                s.press_key(Key::Recharge);
             }
         })?;
-        // The station restarts the autopilot: its link drops, and then comes back.
-        let _ = self.wait_for(45, "the autopilot restarting", |g| !g.vehicle.lock().unwrap().link.alive());
-        self.wait_for(180, "the autopilot coming back", |g| g.vehicle.lock().unwrap().link.alive())?;
+        // The station restarts the autopilot, and it says so when it is up again. (Its link may
+        // not even look down: a native ArduPlane reboots faster than the link times out, and the
+        // health it reported before the reboot would pass for ready.)
+        *self.liftoff.lock().unwrap() = Liftoff::off();
+        self.wait_for(180, "the autopilot restarting", move |g| {
+            let v = g.vehicle.lock().unwrap();
+            v.link.alive() && restart(&v.log, pressed, Instant::now()) != Restart::Waiting
+        })?;
         // ArduPilot goes to the mode of its mode switch a few seconds after it is ready, and a test
         // that sets a mode before then has it taken away; by the time it is ready to arm, that is
         // long done.
@@ -1150,7 +1410,40 @@ impl ConsoleDriver {
         Ok(())
     }
 
+    /// GRID, a click at each corner of a rectangle in the middle of the map, and FILL GRID.
+    fn survey(&self) -> Result<(), String> {
+        self.press("survey")?;
+        let centre = self.call(|g, _, _| g.map_bounds.get().center())?;
+        for (dx, dy) in [(-110.0, -60.0), (110.0, -60.0), (110.0, 60.0), (-110.0, 60.0)] {
+            let at = Point::new(centre.x + gpui::px(dx), centre.y + gpui::px(dy));
+            self.with_window(move |w, cx| click(w, cx, at, MouseButton::Left))?;
+            std::thread::sleep(FRAME);
+        }
+        self.press("fill-grid")
+    }
+
+    /// MEASURE, then a click at each of two points of the map, apart.
+    fn measure(&self) -> Result<(), String> {
+        self.press("measure")?;
+        let centre = self.call(|g, _, _| g.map_bounds.get().center())?;
+        for dx in [-80.0, 80.0] {
+            let at = Point::new(centre.x + gpui::px(dx), centre.y);
+            self.with_window(move |w, cx| click(w, cx, at, MouseButton::Left))?;
+            std::thread::sleep(FRAME);
+        }
+        Ok(())
+    }
+
     fn press(&self, id: &'static str) -> Result<(), String> {
+        // A window too narrow for a row of buttons cuts it to one line behind MORE, and a click on
+        // a button on the lines that are cut would land on the map under it: open the rows first.
+        let opened = self.with_window(|w, cx| {
+            let cut = app::rows_cut_short();
+            cut.iter().try_for_each(|row| click_button(w, cx, &format!("more-{row}"))).map(|()| !cut.is_empty())
+        })??;
+        if opened {
+            std::thread::sleep(SETTLE);
+        }
         self.with_window(move |w, cx| click_button(w, cx, id))??;
         std::thread::sleep(FRAME);
         Ok(())
@@ -1183,6 +1476,8 @@ impl Driver for ConsoleDriver {
             self.dead = Some(e.clone());
             return Err(e);
         }
+        // Each test watches its own plane for a takeoff that never comes.
+        *self.liftoff.lock().unwrap() = Liftoff::default();
         // The throttle stick starts down, as a pilot leaves it before arming.
         if self.vtol {
             // A test that doesn't use the radio flies without one, like a keyboard pilot, and the
@@ -1193,6 +1488,10 @@ impl Driver for ConsoleDriver {
         self.call(|g, _, _| {
             g.map.tool = Tool::Pan;
             g.map.plan.clear();
+            g.map.measure.clear();
+            g.map.survey.clear();
+            g.map.checked = None;
+            let _ = std::fs::remove_file(crate::wpfile::path());
             g.map.plan_alt = 40.0;
             g.map.follow = true;
         })?;
@@ -1209,6 +1508,9 @@ impl Driver for ConsoleDriver {
     }
 
     fn arrange(&mut self, var: &Variable, value: &Value) -> Result<(), String> {
+        // Each step of a test's start, and how long it took: a start that runs out of time says
+        // where it was.
+        let _took = Took::new(format!("{} = {value:?}", var.key));
         let key = var.key.as_str();
         let name = || enum_value(value);
         match key {
@@ -1249,12 +1551,19 @@ impl Driver for ConsoleDriver {
             },
             "autopilot mode" => {
                 let mode = name()?;
-                // The plan's start arranges the mode before the mission: AUTO waits for it.
-                if mode == "AUTO" && self.read("vehicle mission")?.as_str() == Some("empty") {
+                // The plan's start arranges the mode before the mission: AUTO waits for it, even
+                // when the vehicle has a mission already (ArduPilot keeps the last one across
+                // reboots, and AUTO would fly that one). A start with no mission to arrange gets
+                // AUTO when it settles.
+                if mode == "AUTO" && self.read("vehicle mission")?.as_str() != Some("up to date") {
                     self.pending_auto = true;
                     return Ok(());
                 }
                 self.arrange_mode(&mode)
+            }
+            "radio" => {
+                let want = name()?;
+                self.check(key, &want, " (the station's stand-in radio is never calibrated)")
             }
             "radio line" => {
                 let want = name()?;
@@ -1389,10 +1698,43 @@ impl Driver for ConsoleDriver {
                 }
                 Ok(())
             }
-            "waypoints" | "mission file" | "measured distance" => {
-                let want = name()?;
-                self.check(key, &want, " (the console can't do anything else yet)")
+            "measured distance" => match name()?.as_str() {
+                "shown" => self.measure(),
+                _ => self.call(|g, _, _| g.map.measure.clear()),
+            },
+            // A file that has the plan, one that has another, or none.
+            "mission file" => {
+                let home = self.call(|g, _, _| {
+                    let v = g.vehicle.lock().unwrap();
+                    v.home.map_or_else(|| g.origin.to_ll(0.0, 0.0), |h| (h.0, h.1))
+                })?;
+                let path = crate::wpfile::path();
+                match name()?.as_str() {
+                    "missing" => {
+                        let _ = std::fs::remove_file(&path);
+                        Ok(())
+                    }
+                    "up to date" => self
+                        .call(move |g, _, _| crate::wpfile::save(&path, &g.map.plan, home))?
+                        .map_err(|e| e.to_string()),
+                    _ => self
+                        .call(move |g, _, _| {
+                            // The plan and one more item: what is in the file is not the plan.
+                            let mut other = g.map.plan.clone();
+                            other.push(Waypoint { kind: WpKind::Waypoint, lat: home.0, lon: home.1, alt: 10.0 });
+                            crate::wpfile::save(&path, &other, home)
+                        })?
+                        .map_err(|e| e.to_string()),
+                }
             }
+            "waypoints" => match name()?.as_str() {
+                "unchecked" => self.call(|g, _, _| g.map.checked = None),
+                "clear of the terrain" => {
+                    self.press("check-heights")?;
+                    self.check(key, "clear of the terrain", " (is there a terrain map?)")
+                }
+                _ => self.check(key, "too low somewhere", ""),
+            },
             // No game: press the key of the one being played, which stops it.
             "game clock" | "game" if matches!(name()?.as_str(), "off" | "free flight") => {
                 if let Some(game) = self.call(|g, _, _| g.sensor.as_ref().and_then(|s| s.game()))? {
@@ -1426,6 +1768,17 @@ impl Driver for ConsoleDriver {
                 }
                 Ok(())
             }
+            // CMD changes the command of the last item to the next one: press it until it is the one.
+            "last plan item" => {
+                let want = enum_value(value)?;
+                for _ in 0..=5 {
+                    if self.read("last plan item")?.as_str() == Some(want.as_str()) {
+                        return Ok(());
+                    }
+                    self.press("cmd")?;
+                }
+                Err(format!("CMD does not change the last item to {want}"))
+            }
             // The radio's three inputs are put in place the way the pilot moves them.
             "throttle stick" | "aileron stick" | "arm switch" | "mode switch" => self.arrange(var, value),
             other => Err(format!("{other} isn't something to set")),
@@ -1433,6 +1786,23 @@ impl Driver for ConsoleDriver {
     }
 
     fn perform(&mut self, event: &Event) -> Result<(), String> {
+        match event.key.as_str() {
+            // The mission goes on to its next item: past the takeoff, or a waypoint.
+            "plane finishes its takeoff" | "plane reaches a waypoint" => {
+                let from = self.call(|g, _, _| g.vehicle.lock().unwrap().mission_seq)?;
+                let what =
+                    if event.key.contains("takeoff") { "the takeoff ending" } else { "the plane reaching a waypoint" };
+                return self.wait_for(FLY_SECS, what, move |g| g.vehicle.lock().unwrap().mission_seq > from);
+            }
+            // The mission is on its last item (the first is home).
+            "plane reaches the last item" => {
+                return self.wait_for(FLY_SECS, "the plane reaching the last item", |g| {
+                    let v = g.vehicle.lock().unwrap();
+                    v.mission.len() > 1 && usize::from(v.mission_seq) + 1 >= v.mission.len()
+                });
+            }
+            _ => {}
+        }
         let act = EVENTS.iter().find(|(k, _)| *k == event.key).map(|(_, a)| a).ok_or("no way to do it")?;
         match *act {
             Act::Button(id) => self.press(id),
@@ -1465,6 +1835,72 @@ impl Driver for ConsoleDriver {
             Act::Go => self.wait_for(30, "GO", |g| {
                 g.sensor.as_ref().and_then(|s| s.game()).is_some_and(|x| x.clock == GameClock::Running)
             }),
+            Act::Measure => self.measure(),
+            Act::Survey => self.survey(),
+            Act::WaitBattlefield => {
+                self.wait_for(240, "the sim's picture of the battlefield", |g| g.battlefield_live())
+            }
+            Act::Circle(radius) => {
+                self.with_window(|w, cx| {
+                    w.draw(cx).clear();
+                    let keystroke = gpui::Keystroke::parse("c").expect("a key");
+                    let _ = w.dispatch_event(
+                        PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false }),
+                        cx,
+                    );
+                    let _ = w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                })?;
+                let (from, to) = self
+                    .call(move |g, _, _| {
+                        let b = g.battlefield_bounds();
+                        let centre =
+                            g.battlefield_ground_at((f32::from(b.center().x), f32::from(b.center().y) - 40.0))?;
+                        let h = g.rig.eye.heading.to_radians();
+                        let edge = (centre.0 - h.sin() * radius, centre.1 + h.cos() * radius);
+                        Some((g.battlefield_screen(centre)?, g.battlefield_screen(edge)?))
+                    })?
+                    .ok_or("the circle is not on the battlefield")?;
+                self.with_window(move |w, cx| {
+                    let (from, to) =
+                        (Point::new(gpui::px(from.0), gpui::px(from.1)), Point::new(gpui::px(to.0), gpui::px(to.1)));
+                    let modifiers = Modifiers::default();
+                    let mut send = |e: PlatformInput| {
+                        let _ = w.dispatch_event(e, cx);
+                    };
+                    send(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers }));
+                    send(PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: from,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }));
+                    for i in 1..=8 {
+                        let at = from + (to - from) * (i as f32 / 8.0);
+                        send(PlatformInput::MouseMove(MouseMoveEvent {
+                            position: at,
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers,
+                        }));
+                    }
+                    send(PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: to,
+                        modifiers,
+                        click_count: 1,
+                    }));
+                })?;
+                std::thread::sleep(FRAME);
+                Ok(())
+            }
+            Act::Battlefield { shift } => {
+                // Drawn first, so that the battlefield is where the last frame put it.
+                self.with_window(|w, cx| w.draw(cx).clear())?;
+                let at = self.call(|g, _, _| battlefield_point(g))??;
+                self.with_window(move |w, cx| right_click(w, cx, at, shift))?;
+                std::thread::sleep(FRAME);
+                Ok(())
+            }
             Act::Map(button) => {
                 let at = self.call(|g, _, _| map_point(g))??;
                 self.with_window(move |w, cx| click(w, cx, at, button))?;
@@ -1475,10 +1911,16 @@ impl Driver for ConsoleDriver {
     }
 
     fn observe(&mut self, var: &Variable) -> Result<Value, String> {
-        self.read(&var.key)
+        let start = Instant::now();
+        let got = self.read(&var.key);
+        if start.elapsed() > Duration::from_secs(1) {
+            println!("expect:   read {} in {:.1} s: {got:?}", var.key, start.elapsed().as_secs_f32());
+        }
+        got
     }
 
     fn settle(&mut self) {
+        let _took = Took::new("the start (settling)".into());
         // AUTO with no mission arranged after it: as it is (the start's check says what it got).
         if std::mem::take(&mut self.pending_auto) {
             let _ = self.arrange_mode("AUTO");
@@ -1515,17 +1957,109 @@ impl Driver for ConsoleDriver {
     }
 
     fn supports(&self, need: Need<'_>) -> bool {
-        match need {
-            Need::Observe(v) | Need::Arrange(v) => STATES.contains(&v.key.as_str()),
-            Need::Set(v) => SETTABLE.contains(&v.key.as_str()),
-            Need::Perform(e) => EVENTS.iter().any(|(k, _)| *k == e.key),
-        }
+        supported(need)
+    }
+}
+
+/// What the driver can do: the states it reads, the ones it sets and the events it performs.
+fn supported(need: Need<'_>) -> bool {
+    match need {
+        Need::Observe(v) | Need::Arrange(v) => STATES.contains(&v.key.as_str()),
+        Need::Set(v) => SETTABLE.contains(&v.key.as_str()),
+        Need::Perform(e) => EVENTS.iter().any(|(k, _)| *k == e.key) || WAITS.contains(&e.key.as_str()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lift(armed: bool, throttle: u16, alt_rel: f32, thrust_loss: bool) -> Lift {
+        let thrust_loss = thrust_loss.then(Instant::now);
+        Lift { armed, throttle, alt_rel, groundspeed: 0.0, batt_v: 16.8, thrust_loss }
+    }
+
+    /// A thrust loss from before the test (the last test's, while its plane is reset) doesn't
+    /// count, and while the plane is made fresh nothing is watched.
+    #[test]
+    fn only_the_tests_own_flight_is_watched() {
+        let before = Instant::now();
+        let mut w = Liftoff::default();
+        let now = before + Duration::from_secs(5);
+        let old = Lift { thrust_loss: Some(before), ..lift(true, 100, 0.0, false) };
+        assert_eq!(w.check(&old, now), None, "the last test's thrust loss");
+        let mut off = Liftoff::off();
+        assert_eq!(off.check(&lift(true, 100, 0.0, true), now), None);
+        assert_eq!(off.check(&lift(true, 95, 0.1, false), now + Duration::from_secs(60)), None);
+    }
+
+    /// A plane armed and pushing hard that stays on the ground fails its test in 20 s, not
+    /// after the minutes its steps would wait.
+    #[test]
+    fn a_plane_that_never_takes_off_fails_fast() {
+        let (mut w, t0) = (Liftoff::default(), Instant::now());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), at(0)), None);
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), at(19)), None);
+        let why = w.check(&lift(true, 95, 0.1, false), at(20)).expect("it fails");
+        assert!(why.contains("still on the ground") && why.contains("95 %"), "{why}");
+    }
+
+    fn line(time: Instant, text: &str) -> crate::vehicle::LogLine {
+        crate::vehicle::LogLine { time, severity: 6, source: "fc", text: text.into() }
+    }
+
+    /// A fresh plane is ready once ArduPilot has said so after the console rebooted it: a native
+    /// ArduPlane reboots faster than its link times out, so the link never looks down. A reset
+    /// that needed no reboot (the plane was fresh already) has nothing to wait for.
+    #[test]
+    fn the_autopilot_has_restarted_once_it_says_so_after_the_reboot() {
+        let t0 = Instant::now();
+        let reset = t0 + Duration::from_secs(10);
+        let s = |n: u64| reset + Duration::from_secs(n);
+        let mut log = std::collections::VecDeque::from([line(t0, "ArduPilot Ready")]);
+        assert_eq!(restart(&log, reset, s(1)), Restart::Waiting, "a reboot may still come");
+        assert_eq!(restart(&log, reset, s(10)), Restart::NotNeeded, "none came: the plane was fresh");
+        log.push_back(line(s(1), "Command: REBOOT autopilot"));
+        assert_eq!(restart(&log, reset, s(10)), Restart::Waiting, "the last start, not this one");
+        log.push_back(line(s(4), "ArduPilot Ready"));
+        assert_eq!(restart(&log, reset, s(10)), Restart::Done);
+    }
+
+    /// Each test watches its own plane: a previous test's push on the ground doesn't count.
+    #[test]
+    fn a_new_watch_starts_from_nothing() {
+        let (mut w, t0) = (Liftoff::default(), Instant::now());
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), t0), None);
+        w = Liftoff::default();
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), t0 + Duration::from_secs(25)), None);
+    }
+
+    /// ArduPilot's own word for it ends the test at once.
+    #[test]
+    fn thrust_loss_fails_at_once() {
+        let (mut w, t) = (Liftoff::default(), Instant::now());
+        let now = Lift { thrust_loss: Some(t), ..lift(true, 100, 0.0, false) };
+        let why = w.check(&now, t).expect("it fails");
+        assert!(why.contains("Thrust Loss"), "{why}");
+    }
+
+    /// Waiting is fine: disarmed, armed with the throttle low (a hand-launched plane waiting for
+    /// its throw), or off the ground. A climb resets the clock.
+    #[test]
+    fn a_plane_that_waits_or_flies_does_not_fail() {
+        let (mut w, t0) = (Liftoff::default(), Instant::now());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        for s in 0..60 {
+            assert_eq!(w.check(&lift(false, 0, 0.0, false), at(s)), None);
+            assert_eq!(w.check(&lift(true, 0, 0.0, false), at(s)), None);
+        }
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), at(100)), None);
+        assert_eq!(w.check(&lift(true, 95, 5.0, false), at(110)), None);
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), at(115)), None);
+        assert_eq!(w.check(&lift(true, 95, 0.1, false), at(130)), None, "the clock started again at 115 s");
+        assert_eq!(w.check(&lift(true, 100, 30.0, true), at(140)), None, "high up, thrust loss is a flight's");
+    }
 
     /// A test that ends with the mode switch on QRTL (the VTOL's last slot) and the arm switch on
     /// must not hand that to the restarted autopilot: ArduPlane enters the switch's mode before it
@@ -1616,5 +2150,38 @@ mod tests {
         let n = plans.iter().filter(|p| supported(p)).count();
         println!("{n} of {} console tests are supported", plans.len());
         assert!(n >= 16, "only {n} of {} console tests are supported", plans.len());
+    }
+
+    /// Lists, in the file named by `SIM001_LIST_UNSUPPORTED`, the plans of the suite that the
+    /// driver cannot run and what each lacks (run it with `--ignored`).
+    #[test]
+    #[ignore]
+    fn list_the_plans_the_driver_cannot_run() {
+        struct Dry;
+        impl Driver for Dry {
+            fn set(&mut self, _: &Variable, _: &Value) -> Result<(), String> {
+                Err("dry".into())
+            }
+            fn perform(&mut self, _: &Event) -> Result<(), String> {
+                Err("dry".into())
+            }
+            fn observe(&mut self, _: &Variable) -> Result<Value, String> {
+                Err("dry".into())
+            }
+            fn supports(&self, need: Need<'_>) -> bool {
+                supported(need)
+            }
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
+        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let report = a.run(&mut Dry, &RunOptions { patience: 1, controls: false, ..Default::default() });
+        let mut out = String::new();
+        for (p, r) in a.plans.iter().zip(&report.results) {
+            let ours = a.suite.sections.iter().any(|s| s.slug == "gcs" && a.suite.subtree(s.id).contains(&p.section));
+            if ours {
+                out += &format!("{:?}\t{}\t{}\n", r.status, p.title, r.start.error.clone().unwrap_or_default());
+            }
+        }
+        std::fs::write(std::env::var("SIM001_LIST_UNSUPPORTED").expect("a path"), out).unwrap();
     }
 }

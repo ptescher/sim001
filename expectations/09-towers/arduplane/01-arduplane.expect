@@ -4,29 +4,76 @@ Feature: Playing Towers with ArduPilot drones
   model of the sim, and it is the referee.
 
   At GO, each drone arms at its base and climbs in QHOVER. At 15 m it changes to FBWA, and then
-  the server switches it to [[AGENT mode]]. From then on, the server sends each drone the plan
-  for its order about once each second. To take a tower, a drone circles it 40 m out, inside its
-  circle.
+  the server switches it to [[AGENT mode]]. A light drone is a quadcopter with no wing, so it
+  does not change to FBWA: at 3 m the server flies it in QLOITER, with the sticks of its radio. From then on, the server sends each drone the plan
+  for its order about once each second. To take a tower, a drone circles it 40 m out (Red, 50 m, so
+  that the two teams do not meet head on in one circle), inside its circle.
 
-  Each team has a [[seat]]. A computer commander or a person at the commander app sits in it.
-  A seat gets only the map of its team, four times each second. Thus the fog is the same for a
-  person and for a computer. Other seats can watch a team, or the whole game.
+  Each team has a [[seat]]. A computer commander or a person at the commander app sits in it: the
+  same seat, with the same messages. The seat is the team's ground station. The server tells it
+  the umpire's word and what the team's towers and base report, and the seat makes its own map
+  from what its drones report in their telemetry. Thus the fog is the same for a person and for a
+  computer: a computer commander knows of an enemy only what a person would. The server decides
+  and sends no plan for any team. Other seats can watch a team, or the whole game.
+
+  The seat can change hands during a game. A person who joins a team that a computer commands takes
+  the seat, and goes on from the orders that the drones have. When a person leaves, a computer
+  commander takes the seat. One person for each team can play. (The server's own tests check this
+  with seat clients and no ArduPilot: `cargo test --release -p recreation_towers_server`.)
 
   Expectation: Every drone flies the game in AGENT mode
     When two computer teams play a game of Towers
     Then the drones in AGENT mode are 10
     And the commands that the drones refused are 0
 
-  Expectation: Each computer team takes towers
+  Expectation: The computer teams take towers
+    The two commanders are the same, and the game is a race for the towers in the middle. The
+    team that gets its drones there first often takes all of them: a game where one team takes
+    none is a game that the other team won. Thus the test asks for the towers of the two teams
+    together.
+
     When two computer teams play a game of Towers
-    Then the towers that Blue took are at least 1
-    And the towers that Red took are at least 1
+    Then the towers that the two teams took are at least 1
 
   Expectation: A seat gets only what its team sees
     When two computer teams play a game of Towers
     Then the sightings from the fog on the Blue seat are 0
     And the Red drones that the Blue seat saw are at least 1
 
+  Expectation: The ground reaches every drone through the air
+    The ground does not talk to a drone's flight controller directly. Each frame goes through the
+    simulated air, which drops it if the radio does not reach the drone: a drone in a radio
+    shadow hears nothing from the ground and the ground hears nothing from it.
+
+    When two computer teams play a game of Towers
+    Then the frames that the air carried between the ground and the drones are at least 1
+
+  Expectation: A drone tells the ground what it sees
+    A drone has a sensor. When an enemy drone is in its sensor range, the drone reports it in its
+    telemetry, as an ADSB_VEHICLE message, a second after a second. A report goes down the air like
+    any other frame: a drone in a radio shadow reports nothing to its team.
+
+    When two computer teams play a game of Towers
+    Then the sensor reports that the drones sent are at least 1
+
   Expectation: No drone crashes in a game
     When two computer teams play a game of Towers
     Then the drones that crashed are 0
+
+  Expectation: A light drone is the first to leave its base
+    A light drone has no wing, so it does not wait for a transition. In QLOITER it flies along
+    the lanes at 18 m/s, the cruise of the T1-S. It used to wait 30 s and
+    fly at 5 m/s.
+
+    When two computer teams play a game of Towers
+    Then the seconds that the first light drone took to leave its base are at most 15
+    And the top speed of the light drones is at least 14 m/s
+
+  Expectation: A light drone flies low
+    A light drone is small and quick. Its commander flies it [[low]] along the lanes, below the
+    treetops, where the trees hide it. The lanes are 60 m wide, so it slows for the corners and
+    does not hit the trees.
+
+    When two computer teams play a game of Towers
+    Then the light drones that fly low are 2
+    And the drones that crashed are 0

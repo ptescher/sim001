@@ -34,7 +34,10 @@ use math::*;
 pub use cognition_plan::{Demand, Fallback, Limits, MAX_TRACKS, Plan, Primitive, State, Track};
 
 /// Bumped when the C ABI changes, so the C++ side can refuse a library that does not match.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
+
+/// How long a standing plan is good for once it has taken over (s): until the ground speaks again.
+const STANDING_TTL: f32 = 1.0e6;
 
 /// The numbers that shape how the executor flies (see the module's own docs).
 pub mod tuning;
@@ -103,6 +106,13 @@ pub mod safety {
     pub const SEP_HOLD: f32 = 1.5;
     /// Escaping down, the nose goes to this fraction of the pitch-down limit.
     pub const SEP_DIVE: f32 = 0.7;
+    /// Flying a circle (an orbit), an escape that stays within this fraction of the radius outside
+    /// the circle is taken before one that leaves it, when it is clear of every zone: what is round
+    /// the circle (trees round a clearing) is not on any track.
+    pub const SEP_STAY: f32 = 0.4;
+    /// A new plan whose circle's centre is within this of the one being flown (m) is the same
+    /// circle: the plane goes on round it the same way.
+    pub const SAME_CIRCLE: f32 = 10.0;
     /// Stall: within this of the minimum airspeed, limit the climb; under it, nose down this much,
     /// wings within `STALL_BANK`, full throttle.
     pub const STALL_MARGIN: f32 = 2.0;
@@ -372,10 +382,20 @@ fn plan_ok(p: &Plan) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub struct Executor {
     plan: Option<Plan>,
+    /// The id of the plan last offered (adopted or not): a repeated one is ignored.
+    offered: Option<u16>,
+    /// The standing plan (its `ttl` is the silence, s, after which it is flown) and whether it took over.
+    standing: Option<Plan>,
+    standing_taken: bool,
+    /// Seconds since the ground last offered a new plan.
+    silent: f32,
     /// Seconds since the plan was adopted (the sum of `dt`).
     since: f32,
     /// The plan's circle and height, set on the first step after adoption (`None` until then).
     anchor: Option<Anchor>,
+    /// The circle flown before the last adoption: a new plan for the same circle goes on round it
+    /// the same way.
+    was: Option<Anchor>,
     /// Where to loiter when the plan expired or its target is lost.
     fallback: Option<Anchor>,
     /// Goto: the direction to circle the point, once there (0: not yet).
@@ -408,8 +428,13 @@ impl Executor {
     pub const fn new() -> Executor {
         Executor {
             plan: None,
+            offered: None,
+            standing: None,
+            standing_taken: false,
+            silent: 0.0,
             since: 0.0,
             anchor: None,
+            was: None,
             fallback: None,
             goto_dir: 0.0,
             pitch_i: 0.0,
@@ -439,6 +464,25 @@ impl Executor {
     /// Forget the plan and all memory, but not the tuning.
     pub fn reset(&mut self) {
         *self = Executor::with_tuning(self.tuning);
+    }
+
+    fn adopt(&mut self, p: Plan) {
+        self.plan = Some(p);
+        self.since = 0.0;
+        self.was = self.anchor.take();
+        self.fallback = None;
+        self.goto_dir = 0.0;
+    }
+
+    /// Gives the executor a standing plan, or takes it away. Its `ttl` is the seconds without a new
+    /// plan after which it is flown. The same id again changes nothing; a plan the ground sends
+    /// later ends it, and the clock starts again.
+    pub fn set_standing(&mut self, standing: Option<&Plan>) {
+        let standing = standing.filter(|p| plan_ok(p)).copied();
+        if standing.map(|p| p.id) != self.standing.map(|p| p.id) {
+            self.standing_taken = false;
+        }
+        self.standing = standing;
     }
 
     /// The plan held (the last adopted), expired or not.
@@ -477,14 +521,24 @@ impl Executor {
         lims.wind = norm2(self.wind);
 
         match plan {
-            Some(p) if plan_ok(p) && self.plan.map(|h| h.id) != Some(p.id) => {
-                self.plan = Some(*p);
-                self.since = 0.0;
-                self.anchor = None;
-                self.fallback = None;
-                self.goto_dir = 0.0;
+            Some(p) if plan_ok(p) && self.offered != Some(p.id) => {
+                self.offered = Some(p.id);
+                self.standing_taken = false;
+                self.silent = 0.0;
+                self.adopt(*p);
             }
-            _ => self.since += s.dt,
+            _ => {
+                self.since += s.dt;
+                self.silent += s.dt;
+            }
+        }
+        // No new plan for the standing plan's time: the plane flies it by itself.
+        if let Some(st) = self.standing
+            && !self.standing_taken
+            && self.silent >= st.ttl
+        {
+            self.standing_taken = true;
+            self.adopt(Plan { ttl: STANDING_TTL, ..st });
         }
         if self.anchor.is_none() {
             self.anchor = Some(self.make_anchor(&c, &lims));
@@ -505,7 +559,8 @@ impl Executor {
             throttle: cmd.throttle,
             fallback: fallback as u8,
             intervened: differs(&cmd, &raw) as u8,
-            _pad: [0; 2],
+            rules: self.rules,
+            escape: self.sep_option,
         };
         if !d.throttle.is_finite() {
             return bad_input();
@@ -519,13 +574,22 @@ impl Executor {
         match self.plan.and_then(|p| Primitive::from_u8(p.primitive).map(|q| (p, q))) {
             Some((p, Primitive::Orbit)) => {
                 let (centre, _) = l.fit_circle([p.point[0], p.point[1]], self.orbit_radius(&p, l));
-                Anchor { centre, height: -p.point[2], dir: natural_dir(c, centre) }
+                Anchor { centre, height: -p.point[2], dir: self.way_round(c, centre) }
             }
             Some((p, Primitive::Band)) => {
                 let (centre, _) = l.fit_circle([p.point[0], p.point[1]], band_radius(l));
-                Anchor { centre, height: c.h, dir: natural_dir(c, centre) }
+                Anchor { centre, height: c.h, dir: self.way_round(c, centre) }
             }
             _ => here,
+        }
+    }
+
+    /// Which way round a circle about `centre`: the way the plane went round the circle it flew
+    /// before, if that one had (nearly) the same centre; else the way it is heading now.
+    fn way_round(&self, c: &Ctx, centre: [f32; 2]) -> f32 {
+        match self.was {
+            Some(w) if norm2(sub2(w.centre, centre)) <= SAME_CIRCLE => w.dir,
+            _ => natural_dir(c, centre),
         }
     }
 
@@ -694,19 +758,38 @@ impl Executor {
                 // flown is kept unless another is clearer by `SEP_SWITCH`. While the fence is
                 // turning the plane back, only the escapes that turn the same way, or that can be
                 // flown for `SEP_HOLD` seconds and still turn back inside it.
+                // Flying a circle, the escapes that stay near it come first: one of them is flown if
+                // it is clear of every zone, and only if none is, one that leaves the circle.
+                let keep = self.keep(c, l);
                 let mut best = (ESCAPES.len() - 1, f32::MIN, f32::MAX);
-                for (i, &(turn, climb)) in ESCAPES.iter().enumerate() {
-                    if let Some(f) = fence
-                        && f != turn
-                        && self.turn_back_after(c, l, f, turn * l.bank, SEP_HOLD) + FENCE_BUFFER >= l.fence_radius
-                    {
+                for near in [true, false] {
+                    if near && keep.is_none() {
                         continue;
                     }
-                    let (later, penalty) = self.clearance(c, tracks, l, zone, turn * l.bank, climb);
-                    let later =
-                        later.min(SEP_ENOUGH) + if i + 1 == self.sep_option as usize { SEP_SWITCH } else { 0.0 };
-                    if later > best.1 + SEP_SWITCH || (later > best.1 - SEP_SWITCH && penalty < best.2) {
-                        best = (i, later, penalty);
+                    best = (ESCAPES.len() - 1, f32::MIN, f32::MAX);
+                    let mut clear = f32::MIN;
+                    for (i, &(turn, climb)) in ESCAPES.iter().enumerate() {
+                        if let Some(f) = fence
+                            && f != turn
+                            && self.turn_back_after(c, l, f, turn * l.bank, SEP_HOLD) + FENCE_BUFFER >= l.fence_radius
+                        {
+                            continue;
+                        }
+                        if let Some((centre, radius)) = keep.filter(|_| near)
+                            && self.strays(c, centre, turn * l.bank) > radius
+                        {
+                            continue;
+                        }
+                        let (later, penalty) = self.clearance(c, tracks, l, zone, turn * l.bank, climb);
+                        let kept =
+                            later.min(SEP_ENOUGH) + if i + 1 == self.sep_option as usize { SEP_SWITCH } else { 0.0 };
+                        if kept > best.1 + SEP_SWITCH || (kept > best.1 - SEP_SWITCH && penalty < best.2) {
+                            best = (i, kept, penalty);
+                            clear = later;
+                        }
+                    }
+                    if clear >= 1.0 {
+                        break;
                     }
                 }
                 self.sep_option = best.0 as u8 + 1;
@@ -879,6 +962,32 @@ impl Executor {
         (least, penalty)
     }
 
+    /// Flying an orbit from inside the ring round its circle that escapes are kept in: the centre
+    /// and the radius of that ring (`SEP_STAY` of the circle's radius outside it).
+    fn keep(&self, c: &Ctx, l: &Lims) -> Option<([f32; 2], f32)> {
+        let p = self.plan.filter(|_| self.flown == Primitive::Orbit)?;
+        let (centre, radius) = l.fit_circle([p.point[0], p.point[1]], self.orbit_radius(&p, l));
+        let ring = radius * (1.0 + SEP_STAY);
+        (norm2(sub2(c.pos, centre)) <= ring).then_some((centre, ring))
+    }
+
+    /// How far from `centre` the plane gets over `SEP_HORIZON`, turning as it does now for
+    /// `SEP_REACT` seconds and then as `roll` turns it.
+    fn strays(&self, c: &Ctx, centre: [f32; 2], roll: f32) -> f32 {
+        let speed = c.v.max(5.0);
+        let turn = |roll: f32| rotate([1.0, 0.0], G * tan(roll.within(-1.4, 1.4)) / speed * SEP_STEP);
+        let (now, then) = (turn(c.roll), turn(roll));
+        let (mut p, mut v) = (c.pos, c.vel);
+        let mut far = norm2(sub2(p, centre));
+        for k in 0..SEP_STEPS {
+            let rot = if (k as f32) * SEP_STEP < SEP_REACT { now } else { then };
+            p = [p[0] + v[0] * SEP_STEP, p[1] + v[1] * SEP_STEP];
+            v = [v[0] * rot[0] - v[1] * rot[1], v[0] * rot[1] + v[1] * rot[0]];
+            far = far.max(norm2(sub2(p, centre)));
+        }
+        far
+    }
+
     /// The fence: the direction of the turn back (+1 right), if one is needed now: if the turn
     /// back, begun after `FENCE_LAG_MIN` seconds, would only just stay `FENCE_BUFFER` inside.
     /// The turn back is the way that stays further inside; it goes on until the plane heads
@@ -977,7 +1086,15 @@ fn centidegrees(rad: f32) -> i32 {
 
 /// Wings level, nose level, throttle to the pilot: for inputs that can't be trusted.
 fn bad_input() -> Demand {
-    Demand { roll_cd: 0, pitch_cd: 0, throttle: -1.0, fallback: Fallback::BadInput as u8, intervened: 1, _pad: [0; 2] }
+    Demand {
+        roll_cd: 0,
+        pitch_cd: 0,
+        throttle: -1.0,
+        fallback: Fallback::BadInput as u8,
+        intervened: 1,
+        rules: 0,
+        escape: 0,
+    }
 }
 
 /// Wings level, nose level, throttle left to the pilot.
@@ -1002,6 +1119,23 @@ pub extern "C" fn agent_exec_abi_version() -> u32 {
 pub extern "C" fn agent_exec_reset() {
     // SAFETY: single-threaded caller, no other reference is live.
     unsafe { (*EXECUTOR.0.get()).reset() };
+}
+
+/// The standing plan: flown by itself after `ttl` seconds with no new plan. Null takes it away.
+///
+/// # Safety
+/// `plan` must be null or valid. Not reentrant: call from one thread only.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn agent_exec_set_standing(plan: *const Plan) {
+    // SAFETY: the caller promises a valid pointer; the global is touched from one thread only.
+    unsafe { (*EXECUTOR.0.get()).set_standing(plan.as_ref()) };
+}
+
+/// The primitive flown on the last step (`Primitive as u8`).
+#[unsafe(no_mangle)]
+pub extern "C" fn agent_exec_flown() -> u8 {
+    // SAFETY: single-threaded caller, no other reference is live.
+    unsafe { (*EXECUTOR.0.get()).flown() as u8 }
 }
 
 /// # Safety
@@ -1032,6 +1166,14 @@ pub unsafe extern "C" fn agent_exec_step(
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
 }
+
+/// The static library is built with `panic = "abort"`, so nothing unwinds. But on Linux the
+/// prebuilt `compiler_builtins` still refers to the unwinder's personality, which a `no_std`
+/// library has none of, and ArduPlane would not link ("undefined reference to
+/// rust_eh_personality"). It is never called.
+#[cfg(feature = "ffi-static")]
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_eh_personality() {}
 
 #[cfg(test)]
 mod tests;

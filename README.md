@@ -41,6 +41,32 @@ There are two planes (`--aircraft`):
 
 The launcher ([domains/teleoperation/launcher](domains/teleoperation/launcher/README.md)) sets up your controllers, opens the docs and starts the sim alone or the whole station, with or without ArduPilot. `tools/bundle.sh` packs it with the sim, the ground station, ArduPlane SITL, the maps and the manual into one app: `target/bundle/SIM001.app` on macOS (and a zip), a folder and tar.gz on Linux, a folder and zip on Windows (untested). Build it on the OS you want it for. `controls.cfg` and the flight logs go to the user's data folder (`~/Library/Application Support/SIM001` on macOS). The first run copies `controls.cfg.example` there (a TX15 in joystick mode); the radio wizard replaces it.
 
+## Programs
+
+Every program answers `--help` with its arguments, and refuses one it does not know. Each runs with
+`cargo run --release` and the package below (`-p ...`).
+
+| Program | Package | What it is |
+| --- | --- | --- |
+| **The sim and its station** | | |
+| `sim001_launcher` | the root (`cargo run --release`) | the launcher: controllers, the docs, the sim or the whole station (its code is `teleoperation_launcher`) |
+| `sim001` | the root, `--bin sim001` | the flight simulator |
+| `sim001_gcs` | `teleoperation_console` | the ground control station (`--station` starts everything) |
+| `sim001_view` | `visualization_viewer` | the sim's 3D view of a real plane, from its MAVLink telemetry |
+| **Towers** | | |
+| `towers_app` | `teleoperation_command` | the commander app: a person's seat in a game (`--serve` runs a game of your own) |
+| `towers_server` | `recreation_towers_server` | the game server: ten ArduPlane SITLs, the referee, the seats |
+| `towers_view` | `recreation_towers_view` | the 3D view of a game, and the drones' cameras |
+| `towers_commander`, `towers_pilot`, `towers_advisor` | `recreation_towers_ground`, `--bin ...` | a computer commander, pilot or advisor at a seat, as a program of its own |
+| `towers` | `cognition_towers`, `-- games\|replay\|report\|video` | many games in the arena, and replay pages, videos and reports from game records |
+| **Development** | | |
+| `cognition_league` | `cognition_league` | the league that makes the executor and Towers' captains better |
+| `cognition_runner` | `cognition_runner` | a game of tag between three SITL planes, with no window |
+| `mapbuild` | `visualization_mapbuild`, `-- NAME` | builds a real place's map pack |
+| `sim001_ios_expect` | `teleoperation_ios_driver` | the acceptance tests of the iOS station, in the Simulator |
+| `tasks` | `sim001_tasks`, `-- docs\|console\|pack-docs` | the project's chores: every acceptance runner, then the manual |
+| `expectation` | `expectation`, `-- check expectations` | the spec tool |
+
 ## Real places
 
 Besides the Alpine Valley, the sim flies real places built from USGS lidar elevation, NAIP aerial photos and OpenStreetMap. Trees and water are derived from the photos. The two built so far are **Cypress Island Airfield, WA** (`cypress`) and the **Park at the Berkeley Waterfront, CA** (`berkeley`):
@@ -207,11 +233,13 @@ cargo run --release --bin sim001 -- --expect                           # run the
 cargo run --release --bin sim001 -- --expect --docs docs               # ...and rewrite docs/ from the results
 (cd domains/teleoperation/console && cargo run --release -- --station --expect --docs ../../../docs)   # the same for the console (needs Docker)
 cargo run -p expectation -- docs expectations docs    # rewrite docs/ from the saved results
-cargo run --release -p sim001_tasks -- docs                # every runner in turn, with a time limit on each, then the docs
+cargo run --release -p sim001_tasks -- docs                # every runner but the console's in turn, with a time limit on each, then the docs
+cargo run --release -p sim001_tasks -- console             # the console's own suite: hours, in a window (4 h at most); then the docs from all the saved results
+cargo run --release -p sim001_tasks -- console --only Measuring   # the console's tests whose title has that text
 cargo run --release -p sim001_tasks -- pack-docs          # the manual's results and screenshots, packed into site/ for Pages
 cargo run --release --bin sim001 -- --aircraft t1s-vtol --direct --expect --docs docs   # the sim's tests for a plane with a flight controller (ArduPilot beside it)
 ```
 
-The domains' own tests (what the radios tell the station, the flight computer and the TX15's screen, the view of a real plane) run with no window, and `SIM001_DOCS=docs cargo test --release -p communication_radio -p aviation_computer -p visualization_telemetry --test acceptance` puts their results and pictures in the docs beside the others. The TX15's screen is drawn as an SVG from the same layout as its widget. Each runner keeps its own results in `docs/results/`, and the docs merge them. Every runner has a budget of `SIM001_SUITE_BUDGET` seconds (120): it stops starting tests when the budget is spent and marks the rest failed (or "not supported yet", if its driver could not run them anyway), still writes its results, and `tasks docs` kills it 30 s later, so the suites can run side by side on a big box and all be over in two minutes (the league is the exception, with 720 s: it plays about 12 500 games, see `LEAGUE_SECS` in `tools/tasks/src/docs.rs`). Other time limits: `SIM001_EXPECT_TIMEOUT` (the sim's, 40 s a test, never past the suite's budget) and `SIM001_EXPECT_SPEED` (how much faster than real time the sim runs for them, 8).
+The domains' own tests (what the radios tell the station, the flight computer and the TX15's screen, the view of a real plane) run with no window, and `SIM001_DOCS=docs cargo test --release -p communication_radio -p aviation_computer -p visualization_telemetry --test acceptance` puts their results and pictures in the docs beside the others. The TX15's screen is drawn as an SVG from the same layout as its widget. Each runner keeps its own results in `docs/results/`, and the docs merge them. Every runner has a budget of `SIM001_SUITE_BUDGET` seconds (120): it stops starting tests when the budget is spent and marks the rest failed (or "not supported yet", if its driver could not run them anyway), still writes its results, and `tasks docs` kills it 30 s later, so the suites can run side by side on a big box and all be over in two minutes (the league is an exception, with 900 s: it plays about 12 500 games, see `LEAGUE_SECS` in `tools/tasks/src/docs.rs`; so are the runs of the sim, with 240 s (a window, and a hover tutorial of ~70 s), and the Towers commander app, with 420 s, since the 3D view of each game takes about 2.5 minutes to load, see `COMMAND_SECS`). Other time limits: `SIM001_EXPECT_TIMEOUT` (the sim's, 100 s a test, never past the suite's budget) and `SIM001_EXPECT_SPEED` (how much faster than real time the sim runs for them, 8).
 
-The run takes a few minutes and keeps the window on top, because screenshots need it visible. Connected controllers are ignored, so the keys behave the same every time. `cargo test` checks the suite without a window. The system behind this is [expectation](https://github.com/ptescher/expectation). The repo is one Cargo workspace laid out as workspace → domain → module (see [domains/README.md](domains/README.md)).
+The run takes a few minutes and keeps the window on top, because screenshots need it visible. Connected controllers are ignored, so the keys behave the same every time. `cargo test` checks the suite without a window. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on Linux only: `cargo fmt`, `expectation check`, clippy, and `cargo nextest run --profile ci`, every test target but the league's acceptance suite (see [.config/nextest.toml](.config/nextest.toml)). The system behind this is [expectation](https://github.com/ptescher/expectation). The repo is one Cargo workspace laid out as workspace → domain → module (see [domains/README.md](domains/README.md)).

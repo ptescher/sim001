@@ -35,7 +35,9 @@ fn assert_within(d: &Demand, l: &Limits) {
 /// All the tests of the global executor are in this one, as tests run on several threads.
 #[test]
 fn the_c_abi_steps_and_resets_the_global_executor() {
-    assert_eq!(agent_exec_abi_version(), 2);
+    assert_eq!(agent_exec_abi_version(), 3);
+    // The rules and the escape took the demand's padding: its layout is the one ABI 3 has.
+    assert_eq!((core::mem::size_of::<Demand>(), core::mem::align_of::<Demand>()), (16, 4));
     use core::ptr::{null, null_mut};
     assert_eq!(unsafe { agent_exec_step(null(), null(), null(), null(), null_mut()) }, -1);
 
@@ -275,6 +277,8 @@ fn a_track_inside_the_separation_zone_is_escaped_from() {
     let d = x.step(&s, Some(&p), &[t], &l);
     assert_eq!((d.intervened, x.rules() & rules::SEPARATION), (1, rules::SEPARATION));
     assert!(d.pitch_cd <= 0 && (d.roll_cd.abs() > 4900 || d.pitch_cd < -1000), "{d:?}");
+    // The demand says so too, for the flight log: the rule, and which escape.
+    assert_eq!((d.rules & rules::SEPARATION, d.escape != 0), (rules::SEPARATION, true), "{d:?}");
     // A little below: never a dive.
     let t = track(9, [12.0, -3.0, -27.0], [0.0, 0.0, 0.0]);
     let mut x = Executor::new();
@@ -959,4 +963,124 @@ fn a_tuned_executor_flies_its_tuning_and_keeps_it_through_a_reset() {
     assert!(k.abs() < d.abs(), "6 m asks a gentler climb or dive than 20 m: {k} vs {d}");
     tuned.reset();
     assert_eq!(tuned.tuning(), &t);
+}
+
+// ---- The standing plan ------------------------------------------------------------------------
+
+fn run_for(e: &mut Executor, seconds: f32, offered: Option<&Plan>) -> Demand {
+    let (s, l) = (cruise_state(), Limits::default());
+    let mut d = Demand::default();
+    for k in 0..(seconds / DT).round() as usize {
+        d = e.step(&s, if k == 0 { offered } else { None }, &[], &l);
+    }
+    d
+}
+
+fn standing(id: u16, after: f32, primitive: Primitive) -> Plan {
+    Plan { id, ttl: after, point: [0.0, 300.0, -30.0], radius: 50.0, ..plan(id, primitive) }
+}
+
+#[test]
+fn a_standing_plan_is_flown_when_no_plan_comes_for_its_time() {
+    let mut e = Executor::new();
+    e.set_standing(Some(&standing(100, 20.0, Primitive::Orbit)));
+    run_for(&mut e, 10.0, Some(&plan(1, Primitive::Goto)));
+    assert_eq!(e.flown(), Primitive::Goto, "not yet");
+    run_for(&mut e, 11.0, None);
+    assert_eq!(e.flown(), Primitive::Orbit);
+    assert_eq!(e.plan().map(|p| p.id), Some(100));
+}
+
+#[test]
+fn a_new_plan_starts_the_standing_plans_time_again_and_ends_it() {
+    let mut e = Executor::new();
+    e.set_standing(Some(&standing(100, 20.0, Primitive::Orbit)));
+    run_for(&mut e, 15.0, Some(&plan(1, Primitive::Goto)));
+    run_for(&mut e, 15.0, Some(&plan(2, Primitive::Goto)));
+    assert_eq!(e.flown(), Primitive::Goto, "20 s after the second plan, not the first");
+    run_for(&mut e, 6.0, None);
+    assert_eq!(e.flown(), Primitive::Orbit);
+    run_for(&mut e, 1.0, Some(&plan(3, Primitive::Goto)));
+    assert_eq!(e.flown(), Primitive::Goto, "a plan from the ground replaces it");
+}
+
+#[test]
+fn the_ground_offering_the_old_plan_again_does_not_bring_it_back_over_a_standing_plan() {
+    let mut e = Executor::new();
+    e.set_standing(Some(&standing(100, 5.0, Primitive::Orbit)));
+    let old = plan(1, Primitive::Goto);
+    let (s, l) = (cruise_state(), Limits::default());
+    for _ in 0..(8.0 / DT) as usize {
+        e.step(&s, Some(&old), &[], &l);
+    }
+    assert_eq!(e.flown(), Primitive::Orbit, "the C side offers the last plan on every step");
+}
+
+#[test]
+fn the_same_standing_plan_again_changes_nothing_and_a_new_one_replaces_it() {
+    let mut e = Executor::new();
+    e.set_standing(Some(&standing(100, 5.0, Primitive::Orbit)));
+    run_for(&mut e, 6.0, Some(&plan(1, Primitive::Goto)));
+    e.set_standing(Some(&standing(100, 5.0, Primitive::Orbit)));
+    run_for(&mut e, 1.0, None);
+    assert_eq!(e.plan().map(|p| p.id), Some(100), "still the same flight");
+    e.set_standing(Some(&standing(101, 5.0, Primitive::Loiter)));
+    run_for(&mut e, 1.0, None);
+    assert_eq!(e.plan().map(|p| (p.id, p.primitive)), Some((101, Primitive::Loiter as u8)));
+    e.set_standing(None);
+}
+
+#[test]
+fn an_escape_from_a_plane_met_on_a_circle_stays_near_the_circle() {
+    // Two planes circle one point the opposite ways, on the same circle and half a metre apart in
+    // height (two teams at a tower), so they meet head on twice a turn. Trees stand round the
+    // clearing they circle in: neither escape may take its plane far outside its circle.
+    let l = Limits { separation: 4.0, floor: 5.0, ..Limits::default() };
+    let (mut xa, mut xb) = (Executor::new(), Executor::new());
+    let mut a = Plane::new(40.0, 0.0, 18.0, HALF_PI, 18.0);
+    let mut b = Plane::new(-40.0, 0.0, 17.5, HALF_PI, 18.0);
+    let pa = Plan { point: [0.0, 0.0, -18.0], radius: 40.0, ..plan(1, Primitive::Orbit) };
+    let pb = Plan { point: [0.0, 0.0, -17.5], radius: 40.0, ..plan(2, Primitive::Orbit) };
+    let (ra, rb) = (xa.orbit_radius(&pa, &Lims::new(&l, &Tuning::DEFAULT).unwrap()), 40.0f32);
+    let (mut far_a, mut far_b, mut escapes) = (0.0f32, 0.0f32, 0);
+    for _ in 0..(180.0 / DT) as usize {
+        let (ta, tb) = (a.as_track(1), b.as_track(2));
+        let da = xa.step(&a.state(), Some(&pa), &[tb], &l);
+        let db = xb.step(&b.state(), Some(&pb), &[ta], &l);
+        escapes += ((xa.rules() | xb.rules()) & rules::SEPARATION != 0) as usize;
+        a.fly_demand(&da);
+        b.fly_demand(&db);
+        far_a = far_a.max(a.dist2([0.0, 0.0]));
+        far_b = far_b.max(b.dist2([0.0, 0.0]));
+    }
+    assert!(escapes > 0, "they never met: {ra} {far_a} {far_b} {:?} {:?}", a.pos, b.pos);
+    assert!(far_a <= ra * (1.0 + SEP_STAY) + 3.0, "the inner plane got {far_a} m out, circling at {ra}");
+    assert!(far_b <= rb.max(ra) * (1.0 + SEP_STAY) + 3.0, "the outer plane got {far_b} m out, circling at {rb}");
+}
+
+#[test]
+fn the_same_circle_sent_again_is_flown_the_same_way_round() {
+    // The ground sends its plan again, with a new id, about once a second. A plane that is inside
+    // its circle (after an escape, say), heading the other way round, keeps going round the way it
+    // was: turning back each second would swing it from full bank one way to the other.
+    let l = Limits::default();
+    let p1 = Plan { point: [0.0, 0.0, -30.0], radius: 60.0, ..plan(1, Primitive::Orbit) };
+    let p2 = Plan { id: 2, ..p1 };
+    let on = State { pos: [60.0, 0.0, -30.0], vel: [0.0, 18.0, 0.0], yaw: HALF_PI, ..cruise_state() };
+    let inside = State { pos: [10.0, 0.0, -30.0], vel: [0.0, -18.0, 0.0], yaw: -HALF_PI, ..cruise_state() };
+    let mut kept = Executor::new();
+    kept.step(&on, Some(&p1), &[], &l);
+    let same_plan = kept.step(&inside, Some(&p1), &[], &l);
+    let mut resent = Executor::new();
+    resent.step(&on, Some(&p1), &[], &l);
+    let new_id = resent.step(&inside, Some(&p2), &[], &l);
+    let way = |x: &Executor| x.anchor.map(|a| a.dir);
+    assert_eq!(way(&kept), Some(1.0), "clockwise, as it came onto the circle");
+    assert_eq!(way(&resent), way(&kept), "{same_plan:?} {new_id:?}");
+    // A circle somewhere else is a new circle: its way round is chosen afresh.
+    let far = Plan { id: 3, point: [400.0, 0.0, -30.0], ..p1 };
+    let mut moved = Executor::new();
+    moved.step(&on, Some(&p1), &[], &l);
+    moved.step(&inside, Some(&far), &[], &l);
+    assert_eq!(moved.anchor.map(|a| a.dir), Some(natural_dir(&Ctx::new(&inside), [400.0, 0.0])));
 }

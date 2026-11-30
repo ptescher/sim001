@@ -24,7 +24,7 @@ const CORE_SIZE: f32 = 1600.0;
 const MAX_TREES: usize = 60_000;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let Some(name) = args.get(1) else {
         eprintln!("usage: mapbuild <map name>   (a directory in maps/ with a map.txt)");
         std::process::exit(2);

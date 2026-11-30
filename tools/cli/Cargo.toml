@@ -1,0 +1,10 @@
+[package]
+name = "sim001_cli"
+version = "0.1.0"
+edition = "2024"
+description = "Each program's arguments checked against its usage: --help prints it, an argument it does not name is refused"
+
+[lib]
+name = "cli"
+
+[dependencies]

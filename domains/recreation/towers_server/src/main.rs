@@ -1,5 +1,18 @@
-//! The game server of Towers (see plans/towers.md): `cargo run --release -p
-//! recreation_towers_server -- [--speedup N] [--blue computer|person] [--red computer|person]`.
+//! The game server of Towers (see plans/towers.md): `cargo run --release -p recreation_towers_server -- ...`
+//!
+//!   --blue computer|person|nobody   who commands Blue (computer)
+//!   --red computer|person|nobody    who commands Red (computer)
+//!   --blue-advisor ADVISOR          the advisor beside Blue's computer commander (lookahead)
+//!   --red-advisor ADVISOR           the same for Red
+//!   --on-leave computer|wait        who takes a seat a person leaves (computer)
+//!   --speedup N                     the game's time this many times the wall clock's (1)
+//!   --warmup S                      ArduPilot's own seconds before GO (70)
+//!   --timeout S                     the most wall-clock seconds the server runs (3600)
+//!   --record DIR                    the flight recorder: tracks, crashes, ArduPilot logs, the game record
+//!   --seat-port PORT                the seats' TCP port (5955)
+//!   --first-instance N              the first SITL instance (30)
+//!   --stop-with-stdin               stop when stdin closes (for a program that runs the server)
+//!   -h, --help                      this
 //!
 //! Each drone has an ArduPlane SITL of its own, flying the plane of its class (`recreation_towers::Class`: standard T1-S VTOLs, a heavy T2 Cruza and a light Seeker 3) (MAVLink system ids 1 to 10), with
 //! the AGENT mode and `ardupilot/towers.parm`. The SITL instances are 30 to 39
@@ -8,12 +21,43 @@
 //! the drone's physics, and its radio takes the drone off at GO. Once a drone flies on the wing, the ground switches it to AGENT and flies its order by
 //! plan. The referee (`recreation_towers::Game`) steps with the physics.
 //!
-//! Each team has a seat on TCP (`--seat-port`, 5955): a computer commander, or a person at the
-//! commander app. A seat gets only its team's map. GO waits for the people, and for ArduPilot,
+//! Each team has a seat on TCP (`--seat-port`, 5955), and the same seat for a person at the
+//! commander app and for a computer commander: the team's ground station, which gets the umpire's
+//! word, what its towers and base report and the way to its drones (the air), and makes its own map
+//! from its drones' telemetry. The server decides and sends no plan for any team: for `computer` (the
+//! default) it starts a computer commander (`recreation_towers_ground::commander`, the same as the
+//! binary `towers_commander`) as a thread of its own that takes the seat over loopback TCP; for
+//! `nobody` one that gives no orders. What the server does itself is the flight of the light quads
+//! from the orders the seat gave, the take-off, the referee and the air.
+//!
+//! A computer commander has an advisor beside it, on a thread of its own: it never waits for it, and
+//! takes the proposals that have arrived (plans/actors.md). `--blue-advisor` and `--red-advisor`
+//! choose each computer team's: `lookahead` (the default), `none`, or a command that serves an advisor
+//! (run with `sh -c`: `towers_advisor`, `"towers_advisor --claude"`, which costs money). An advisor
+//! that dies, hangs or writes nonsense is dropped with a line in the log, and the game goes on. A
+//! person's seat runs its own advisors in the commander app.
+//!
+//! A person can fly one winged drone by the sticks (`Join::Unit`, see seats.rs and the README): the
+//! server takes it off as always, the pilot's sticks become its radio, the team's station leaves it
+//! alone, and the commander's order is the pilot's mission. Sticks silent for 2 s hand it back.
+//!
+//! A seat changes hands during the game. A person who joins a team that a computer commands takes
+//! the seat (the computer is relieved; the person's seat starts with the orders the drones have). When
+//! a person leaves, the seat is free; a second later, with `--on-leave computer` (the default), a
+//! computer commander takes it, and with `--on-leave wait` the drones fly their last orders until a
+//! person comes back. `--blue person` still means that GO waits for a person. One person for each
+//! team may play. A seat gets only its team's map. GO waits for the people, and for ArduPilot,
 //! which needs about a minute of its own time before it arms (`--warmup`). Needs the AGENT build:
 //! `SIM001_BIN`, else `.ardupilot-agent/build/sitl/bin`.
+//!
+//! The server has no window. `--record DIR` is its flight recorder: every drone ten times a second
+//! for the whole game (`DIR/tracks.tsv`), each crash (`DIR/crashes.tsv`), and at the end each
+//! drone's ArduPilot log (`DIR/drone<i>.BIN`), whose `AGNT` record has the executor's every step:
+//! what it asked for, the envelope's rules that changed it and the separation escape.
+//! `tools/flightlog/crash.py DIR` shows the last seconds before each crash from both, and
+//! `tools/flightlog/games.sh N OUT` plays N recorded games in a row.
 
-mod ground;
+mod air;
 mod seats;
 mod terrain;
 mod trees;
@@ -21,7 +65,10 @@ mod world;
 
 use glam::Vec3;
 use recreation_games::Radio;
-use recreation_towers::{Advisor, Class, Commander, Outcome, Rules, Team};
+use recreation_towers::{Advisor, Class, Outcome, Rules, Team};
+use recreation_towers_ground::advisors::AdvisorChoice;
+use recreation_towers_ground::commander::{self, Brain};
+use recreation_towers_ground::station::Tally;
 use simulation_sitl::{Lockstep, launch, port_for, sensor_json};
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -32,8 +79,10 @@ use std::time::{Duration, Instant};
 use world::World;
 
 const BASE_PORT: u16 = 9002;
-/// The computer commanders decide once a second of game time.
+/// The advisors look once a second of game time.
 const DECIDE_EVERY: f32 = 1.0;
+/// A seat that a person left is free this long (s) before a computer takes it.
+const GRACE: Duration = Duration::from_secs(1);
 /// The server stops if no drone has sent a packet after this long.
 const NO_PACKETS_AFTER: Duration = Duration::from_secs(60);
 /// The seats get the game four times a second.
@@ -48,23 +97,55 @@ struct Args {
     people: [bool; 2],
     /// Teams nobody commands.
     nobody: [bool; 2],
+    /// A computer takes the seat that a person leaves.
+    on_leave_computer: bool,
     stop_with_stdin: bool,
+    /// The advisor beside each team's computer commander.
+    advisors: [AdvisorChoice; 2],
+    /// The flight recorder's directory (`--record DIR`): see `world::Recording`.
+    record: Option<PathBuf>,
 }
 
 fn args() -> Args {
-    let args: Vec<String> = std::env::args().collect();
+    let args = cli::args(&cli::doc(include_str!("main.rs")));
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let person = |name: &str| arg(name).is_some_and(|v| v == "person");
-    let nobody = |name: &str| arg(name).is_some_and(|v| v == "nobody");
+    let seat = |name: &str| match arg(name).as_deref() {
+        None | Some("computer") => (false, false),
+        Some("person") => (true, false),
+        Some("nobody") => (false, true),
+        Some(other) => {
+            eprintln!("towers_server: {name} {other}: computer, person or nobody");
+            std::process::exit(2);
+        }
+    };
+    let on_leave_computer = match arg("--on-leave").as_deref() {
+        None | Some("computer") => true,
+        Some("wait") => false,
+        Some(other) => {
+            eprintln!("towers_server: --on-leave {other}: computer or wait");
+            std::process::exit(2);
+        }
+    };
+    let (blue, red) = (seat("--blue"), seat("--red"));
     Args {
-        speedup: arg("--speedup").and_then(|s| s.parse().ok()).unwrap_or(1.0),
-        timeout: arg("--timeout").and_then(|s| s.parse().ok()).unwrap_or(3600),
-        warmup: arg("--warmup").and_then(|s| s.parse().ok()).unwrap_or(70.0),
-        seat_port: arg("--seat-port").and_then(|s| s.parse().ok()).unwrap_or(recreation_towers::seat::PORT),
-        first_instance: arg("--first-instance").and_then(|s| s.parse().ok()).unwrap_or(30),
-        people: [person("--blue"), person("--red")],
-        nobody: [nobody("--blue"), nobody("--red")],
+        speedup: cli::value(&args, "--speedup").unwrap_or(1.0),
+        timeout: cli::value(&args, "--timeout").unwrap_or(3600),
+        warmup: cli::value(&args, "--warmup").unwrap_or(70.0),
+        seat_port: cli::value(&args, "--seat-port").unwrap_or(recreation_towers::seat::PORT),
+        first_instance: cli::value(&args, "--first-instance").unwrap_or(30),
+        people: [blue.0, red.0],
+        nobody: [blue.1, red.1],
+        on_leave_computer,
         stop_with_stdin: args.iter().any(|a| a == "--stop-with-stdin"),
+        record: cli::value(&args, "--record"),
+        advisors: ["--blue-advisor", "--red-advisor"].map(|flag| {
+            arg(flag).map_or(AdvisorChoice::Lookahead, |v| {
+                v.parse().unwrap_or_else(|e| {
+                    eprintln!("{flag}: {e}");
+                    std::process::exit(2);
+                })
+            })
+        }),
     }
 }
 
@@ -102,7 +183,7 @@ impl Drop for Fleet {
 /// drone moves the fence's centre (`AGENT_FENCE_N`, `_E`, metres from home) to the middle of the
 /// field.
 fn start_fleet(root: &Path, dir: &Path, rules: &Rules, first: u16, n: u16, speedup: f32) -> Result<Fleet, String> {
-    let program = launch::native_binary(root);
+    let program = launch::agent_binary(root);
     if !program.exists() {
         return Err(format!(
             "no ArduPlane at {} (build the AGENT mode with `AP_DIR=.ardupilot-agent AGENT_EXEC=1 ardupilot/build_native.sh` and set SIM001_BIN)",
@@ -153,19 +234,54 @@ fn radio_channels(r: &Radio) -> [u16; 8] {
     ]
 }
 
-fn name(rules: &Rules, i: usize) -> String {
-    let team = if i < rules.drones { "Blue" } else { "Red" };
-    format!("{team}{}", i % rules.drones + 1)
-}
-
 fn main() {
     let mut a = args();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().expect("repo root");
+    // The ArduPilot parameters are in the checkout, or in the app bundle's resources (SIM001_HOME).
+    let root = std::env::var_os("SIM001_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().expect("repo root")
+    });
     // The server cannot put a drone down when its battery is empty yet (plans/towers-rules-v2.md,
     // step 11): the drones fly with no battery.
     let rules = Rules::default().without_batteries();
     let world = Arc::new(Mutex::new(World::new(rules, a.warmup)));
     let n = 2 * rules.drones;
+    let instances = std::env::temp_dir().join("sim001-towers");
+    if let Some(dir) = &a.record {
+        match world::Recording::create(dir) {
+            Ok(r) => world.lock().unwrap().recording = Some(r),
+            Err(e) => {
+                eprintln!("--record {}: {e}", dir.display());
+                std::process::exit(2);
+            }
+        }
+        // The game's record, as the arena writes it: the replay page, the video and the report
+        // read it (tools in cognition_towers: towers replay, towers video, towers report).
+        {
+            let mut w = world.lock().unwrap();
+            let side = |k: usize| {
+                let who = if a.people[k] {
+                    "a person"
+                } else if a.nobody[k] {
+                    "nobody"
+                } else {
+                    "the computer commander"
+                };
+                format!("{who} (SITL)")
+            };
+            let header = recreation_towers::record::Header::of(&w.game, 0, [side(0), side(1)]);
+            match recreation_towers::record::Recorder::to_file(&dir.join("game.jsonl"), &w.game, header) {
+                Ok(r) => w.record = Some(r),
+                Err(e) => {
+                    eprintln!("--record {}: {e}", dir.display());
+                    std::process::exit(2);
+                }
+            }
+        }
+        // Each drone's ArduPilot log of this game is the only one in its instance's logs.
+        for k in 1..=n {
+            clear_logs(&instances.join(format!("instance{k}")));
+        }
+    }
 
     // A sim or another game may hold the ports of the instances: take the next free block.
     let socks = loop {
@@ -202,10 +318,49 @@ fn main() {
             })
             .unwrap();
     }
+    // The ground reaches each drone through the air: a frame goes only while the radio reaches it.
+    let air: Vec<air::Channel> = (0..n)
+        .map(|i| {
+            let sitl = launch::MAVLINK_PORT + 10 * (a.first_instance + i as u16);
+            let w = world.clone();
+            let w2 = world.clone();
+            air::open(
+                sitl,
+                Arc::new(move || w.lock().unwrap().in_reach(i)),
+                Arc::new(move || w2.lock().unwrap().sense(i)),
+            )
+            .expect("the air for a drone")
+        })
+        .collect();
+    let air_ports: Arc<Vec<u16>> = Arc::new(air.iter().map(|c| c.port).collect());
     // Clients find the seats at the port printed below (the next one up if this one is taken).
+    let port_cell = Arc::new(std::sync::atomic::AtomicU16::new(0));
+    // The computer commanders are seats of their own, in this process, over loopback TCP.
+    let tally = Arc::new(Tally::default());
+    let spawn_commander: Arc<dyn Fn(Team, Brain) + Send + Sync> = {
+        let (port_cell, tally, advisors) = (port_cell.clone(), tally.clone(), a.advisors.clone());
+        Arc::new(move |team, brain| {
+            let (addr, tally) = (format!("127.0.0.1:{}", port_cell.load(Ordering::SeqCst)), tally.clone());
+            let advisor = advisors[team.index()].clone();
+            std::thread::Builder::new()
+                .name(format!("commander-{team:?}"))
+                .spawn(move || commander::run_with(&addr, team, brain, Some(tally), &AtomicBool::new(false), &advisor))
+                .expect("a commander thread");
+        })
+    };
+    let take: Arc<dyn Fn(Team) + Send + Sync> = {
+        let (spawn, on_leave) = (spawn_commander.clone(), a.on_leave_computer);
+        Arc::new(move |team| {
+            if on_leave {
+                spawn(team, Brain::Play);
+            }
+        })
+    };
     let seats = (a.seat_port..=a.seat_port.saturating_add(20))
         .find_map(|port| {
-            let seats = seats::Seats::listen(port, world.clone(), a.people).ok()?;
+            let free = seats::Free { grace: GRACE, take: take.clone() };
+            let seats = seats::Seats::listen(port, world.clone(), a.people, air_ports.clone(), free).ok()?;
+            port_cell.store(seats.port(), Ordering::SeqCst);
             a.seat_port = port;
             Some(seats)
         })
@@ -213,14 +368,7 @@ fn main() {
             eprintln!("can't take a seat port from {} up", a.seat_port);
             std::process::exit(2);
         });
-    let fleet = match start_fleet(
-        &root,
-        &std::env::temp_dir().join("sim001-towers"),
-        &rules,
-        a.first_instance,
-        n as u16,
-        a.speedup,
-    ) {
+    let fleet = match start_fleet(&root, &instances, &rules, a.first_instance, n as u16, a.speedup) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
@@ -235,22 +383,12 @@ fn main() {
         a.seat_port,
         a.seat_port
     );
-    let names: Vec<String> = (0..n).map(|i| name(&rules, i)).collect();
-    let ports: Vec<u16> = (0..n as u16).map(|i| launch::MAVLINK_PORT + 10 * (a.first_instance + i)).collect();
-    // Light drones have no wing for AGENT to fly: they are flown by the radio, in QLOITER.
-    let modes: Vec<u32> = (0..n)
-        .map(|i| if rules.class(i % rules.drones) == Class::Light { ground::QLOITER_MODE } else { ground::AGENT_MODE })
-        .collect();
-    let home = cognition_agent::parse_home(launch::HOME).expect("the SITL home");
-    let mut ground = ground::Ground::connect(&names, &modes, &ports, home);
     // A person who commands a team has an advisor.
     let mut advisors: Vec<(Team, Advisor)> =
         Team::BOTH.into_iter().filter(|t| a.people[t.index()]).map(|t| (t, Advisor::new(rules))).collect();
-    let mut commanders: Vec<(Team, Commander)> = Team::BOTH
-        .into_iter()
-        .filter(|t| !a.people[t.index()] && !a.nobody[t.index()])
-        .map(|t| (t, Commander::new(rules)))
-        .collect();
+    for t in Team::BOTH.into_iter().filter(|t| !a.people[t.index()]) {
+        spawn_commander(t, if a.nobody[t.index()] { Brain::Idle } else { Brain::Play });
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     if a.stop_with_stdin {
@@ -279,6 +417,13 @@ fn main() {
                 );
                 std::process::exit(2);
             }
+            // The executors' reports, for the track dump of a crash.
+            {
+                let status = tally.status.lock().unwrap();
+                for (i, st) in status.iter().enumerate().take(w.env.len()) {
+                    w.env[i] = *st;
+                }
+            }
             // GO waits for the people.
             if !seats.people_seated() && !w.started() {
                 w.go = w.go.max(w.now() + 1.0);
@@ -291,22 +436,15 @@ fn main() {
                         seats.advise(*team, &said);
                     }
                 }
-                for (team, c) in &mut commanders {
-                    let view = w.game.view(*team);
-                    for (k, order) in c.decide(&view) {
-                        let i = w.game.drone(*team, k);
-                        w.command(i, order, false);
-                    }
-                }
             }
         }
-        ground.tick(&world);
         if last_send.elapsed() >= SEND_EVERY {
             last_send = Instant::now();
             let mut w = world.lock().unwrap();
             // Each drone's physics moves it on its own: look again, so that every map is of this
             // moment, the moment the spectator gets.
             w.game.look();
+            w.expire_pilots();
             seats.send(&w);
         }
         let mut w = world.lock().unwrap();
@@ -318,6 +456,10 @@ fn main() {
                 .iter()
                 .map(|t| format!("{} {:+.0}%{}", t.name, 100.0 * t.control, if t.contested { "!" } else { "" }))
                 .collect();
+            println!(
+                "        air {:?}",
+                air.iter().map(|c| (c.counts.carried(), c.counts.dropped())).collect::<Vec<_>>()
+            );
             println!(
                 "[{:>3}s] t {:.0}s ({}) | Blue {:.0} Red {:.0} | {} | packets {:?}",
                 start.elapsed().as_secs(),
@@ -332,7 +474,7 @@ fn main() {
                 let d = &g.drones[i];
                 println!(
                     "        {} {:?} {:?}{} | at {:.0}, {:.0} {:.0} m, {:.0}, {:.0} m/s, heading {:.0}, roll {:.0}, airspeed {:.1}",
-                    ground.describe(i),
+                    tally.lines.lock().unwrap().get(i).cloned().unwrap_or_default(),
                     d.phase,
                     w.orders[i],
                     if w.lows[i] { " LOW" } else { "" },
@@ -350,8 +492,8 @@ fn main() {
         if let Some(outcome) = w.game.outcome {
             w.game.look();
             seats.send(&w);
-            let (in_agent, refused) = ground.results();
-            for line in ground.verdict() {
+            let (in_agent, refused) = (tally.in_agent(), tally.refused());
+            for line in tally.warnings() {
                 println!("{line}");
             }
             println!("game over: {outcome:?}, Blue {:.0} Red {:.0}", w.game.score[0], w.game.score[1]);
@@ -363,11 +505,29 @@ fn main() {
             println!("RESULT in_agent={in_agent}");
             println!("RESULT refused={refused}");
             println!("RESULT crashes={}", w.crashes);
+            println!("RESULT piloted_mapped={}", tally.piloted_mapped());
+            println!("RESULT piloted_in_agent={}", tally.piloted_in_agent());
+            println!("RESULT proposals={}", tally.proposals());
+            println!("RESULT proposals_taken={}", tally.taken());
             println!("RESULT taken_blue={}", w.taken[0]);
             println!("RESULT taken_red={}", w.taken[1]);
+            let light: Vec<usize> = w.of_class(Class::Light).collect();
+            let away = light.iter().filter_map(|&i| w.away[i]).reduce(f32::min).unwrap_or(f32::MAX);
+            println!("RESULT light_away={away:.1}");
+            println!("RESULT light_top_speed={:.1}", light.iter().map(|&i| w.top_speed[i]).fold(0.0, f32::max));
+            println!("RESULT light_low={}", light.iter().filter(|&&i| w.lows[i]).count());
+            println!("RESULT air_carried={}", air.iter().map(|c| c.counts.carried()).sum::<u64>());
+            println!("RESULT air_dropped={}", air.iter().map(|c| c.counts.dropped()).sum::<u64>());
+            println!("RESULT sensed={}", air.iter().map(|c| c.counts.sensed()).sum::<u64>());
+            if let Some(r) = &mut w.recording {
+                r.flush();
+            }
             drop(w);
             std::thread::sleep(Duration::from_millis(500));
             drop(fleet);
+            if let Some(dir) = &a.record {
+                keep_logs(&instances, n, dir);
+            }
             return;
         }
         if stop.load(Ordering::SeqCst) {
@@ -378,12 +538,46 @@ fn main() {
         }
         if start.elapsed().as_secs() > a.timeout {
             eprintln!("timed out after {} s", a.timeout);
-            for line in ground.verdict() {
+            for line in tally.warnings() {
                 eprintln!("{line}");
             }
             drop(w);
             drop(fleet);
             std::process::exit(1);
+        }
+    }
+}
+
+/// Deletes the ArduPilot logs in an instance's directory (`logs/*.BIN`, `LASTLOG.TXT`).
+fn clear_logs(instance: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(instance.join("logs")) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".BIN") || name == "LASTLOG.TXT" {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Copies each drone's ArduPilot log of the game into the recorder's directory, as
+/// `drone<i>.BIN` (drone `i` is instance `i + 1`).
+fn keep_logs(instances: &std::path::Path, n: usize, dir: &std::path::Path) {
+    for k in 1..=n {
+        let logs = instances.join(format!("instance{k}")).join("logs");
+        let newest = std::fs::read_dir(&logs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".BIN"))
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+        match newest {
+            Some(e) => {
+                if let Err(err) = std::fs::copy(e.path(), dir.join(format!("drone{}.BIN", k - 1))) {
+                    eprintln!("record: {}: {err}", e.path().display());
+                }
+            }
+            None => eprintln!("record: no ArduPilot log in {}", logs.display()),
         }
     }
 }

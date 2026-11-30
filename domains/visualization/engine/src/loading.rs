@@ -22,11 +22,13 @@ pub enum AppState {
 
 /// Everything heavy, produced off the main thread.
 pub struct WorldBuild {
-    terrain: Vec<(Mesh, Image)>,
+    terrain: Vec<terrain_render::Chunk>,
     trees: Vec<Tree>,
     plants: Vec<Plant>,
     obstacles: Vec<Obstacle>,
     vegetation: VegetationBuild,
+    /// The coarse terrain the winter sun's shadows are cast from.
+    sun_terrain: Option<Mesh>,
 }
 
 #[derive(Default)]
@@ -42,7 +44,7 @@ enum Phase {
     Generating,
     /// Uploading terrain chunks to the GPU, a texel budget per frame.
     Uploading {
-        terrain: Vec<(Mesh, Image)>,
+        terrain: Vec<terrain_render::Chunk>,
         total: usize,
         trees: Vec<Tree>,
         plants: Vec<Plant>,
@@ -104,15 +106,18 @@ fn start_loading(mut commands: Commands) {
             let terrain = terrain_render::build_terrain(|done, total| {
                 set(0.06 + 0.70 * done as f32 / total as f32, &format!("Baking terrain  {done}/{total}"));
             });
+            let sun_terrain = crate::field::long_shadows().then(terrain_render::sun_terrain);
             let mut step = 0.0;
-            let vegetation = vegetation::build_vegetation(|stage| {
+            let mut vegetation = vegetation::build_vegetation(|stage| {
                 step += 1.0;
                 set(0.76 + 0.04 * step, stage);
             });
+            set(0.86, "Merging the distant forest");
+            vegetation.merge_distant(&trees);
             let mut g = worker.lock().unwrap();
             g.fraction = 0.88;
             g.stage = "Uploading to the GPU".into();
-            g.result = Some(WorldBuild { terrain, trees, plants, obstacles, vegetation });
+            g.result = Some(WorldBuild { terrain, trees, plants, obstacles, vegetation, sun_terrain });
         })
         .expect("spawn world generation thread");
 
@@ -131,10 +136,13 @@ fn advance_loading(
     mut loading: ResMut<Loading>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cards: ResMut<Assets<crate::cards::CardMaterial>>,
+    mut impostors: ResMut<Assets<crate::impostor::ImpostorMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut render_scale: ResMut<RenderScale>,
     mut next_state: ResMut<NextState<AppState>>,
     settings: Res<crate::RenderSettings>,
+    mut cliff: Local<Option<Handle<StandardMaterial>>>,
 ) {
     let loading = &mut *loading;
     match &mut loading.phase {
@@ -144,6 +152,15 @@ fn advance_loading(
             let result = loading.shared.lock().unwrap().result.take();
             if let Some(build) = result {
                 commands.insert_resource(Obstacles(build.obstacles));
+                if let Some(mesh) = build.sun_terrain {
+                    commands.spawn((
+                        Name::new("terrain for the sun's shadows"),
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(materials.add(StandardMaterial::default())),
+                        Transform::IDENTITY,
+                        bevy::camera::visibility::RenderLayers::layer(crate::field::SUN_ONLY),
+                    ));
+                }
                 let total = build.terrain.len();
                 loading.phase = Phase::Uploading {
                     terrain: build.terrain.into_iter().rev().collect(),
@@ -158,15 +175,22 @@ fn advance_loading(
             // ~6 Mtexels per frame keeps upload hitches small (the centre chunk goes alone).
             let mut budget: u64 = 6_000_000;
             let mut batch = Vec::new();
-            while let Some((_, img)) = terrain.last() {
-                let texels = img.width() as u64 * img.height() as u64;
+            while let Some(chunk) = terrain.last() {
+                let texels = chunk.color.width() as u64 * chunk.color.height() as u64;
                 if !batch.is_empty() && texels > budget {
                     break;
                 }
                 budget = budget.saturating_sub(texels);
                 batch.push(terrain.pop().unwrap());
             }
-            terrain_render::spawn_terrain_chunks(batch, &mut commands, &mut meshes, &mut materials, &mut images);
+            terrain_render::spawn_terrain_chunks(
+                batch,
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+                &mut cliff,
+            );
             let done = *total - terrain.len();
             set_stage(
                 &loading.shared,
@@ -174,7 +198,7 @@ fn advance_loading(
                 &format!("Uploading terrain  {done}/{total}"),
             );
             if terrain.is_empty() {
-                let handles = vegetation::upload_vegetation(
+                let mut handles = vegetation::upload_vegetation(
                     vegetation.take().unwrap(),
                     settings.raytracing,
                     &mut commands,
@@ -182,21 +206,25 @@ fn advance_loading(
                     &mut materials,
                     &mut images,
                 );
+                handles.make_cards(&materials, &mut cards, &mut impostors);
                 set_stage(&loading.shared, 0.90, "Planting the forest");
                 loading.phase =
                     Phase::Planting { trees: std::mem::take(trees), plants: std::mem::take(plants), handles, next: 0 };
             }
         }
         Phase::Planting { trees, plants, handles, next } => {
-            let total = trees.len() + plants.len();
-            let end = (*next + TREES_PER_FRAME).min(total);
-            for i in *next..end {
-                match trees.get(i) {
-                    Some(tree) => vegetation::spawn_tree(&mut commands, handles, i, tree),
-                    None => vegetation::spawn_plant(&mut commands, handles, i, &plants[i - trees.len()]),
-                }
+            if *next == 0 {
+                plant_forest(&mut commands, handles, trees, plants);
             }
-            *next = end;
+            // What the ray tracer sees of every tree (its scene is the whole valley); nothing for
+            // the rasterized view, whose trees the layers stream.
+            let total = if handles.raytracing() { trees.len() } else { 0 };
+            let end = (*next + TREES_PER_FRAME).min(total);
+            let rt = vegetation::TreeParts { ray_traced: true, ..default() };
+            for (i, tree) in trees.iter().enumerate().take(end).skip(*next) {
+                vegetation::spawn_tree(&mut commands, handles, i, tree, rt);
+            }
+            *next = end.max(1);
             set_stage(
                 &loading.shared,
                 0.90 + 0.06 * end as f32 / total.max(1) as f32,
@@ -222,6 +250,84 @@ fn advance_loading(
         }
         Phase::Fading { .. } => {}
     }
+}
+
+/// The forest and the undergrowth as the rasterized view draws them: the distant forest merged by
+/// tile, and the trees' own entities streamed in and out round the cameras (`scatter`).
+fn plant_forest(commands: &mut Commands, handles: &VegetationHandles, trees: &[Tree], plants: &[Plant]) {
+    use crate::scatter::{MergedTile, StreamedLayer};
+    use vegetation::{FOREST_TILES, TreeParts};
+    for (key, spruce, aspen) in &handles.distant_tiles {
+        let centre = FOREST_TILES.centre(*key);
+        let tile = MergedTile { centre, shown_beyond: vegetation::FAR_TILES };
+        for (mesh, material) in [(spruce, &handles.spruce_distant_mat), (aspen, &handles.aspen_distant_mat)] {
+            if let Some(mesh) = mesh {
+                commands.spawn((
+                    Name::new("distant forest"),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    tile,
+                    // Kilometres away: far outside the sun's shadow maps.
+                    bevy::light::NotShadowCaster,
+                ));
+            }
+        }
+    }
+    let trees: Arc<Vec<Tree>> = Arc::new(trees.to_vec());
+    let plants: Arc<Vec<Plant>> = Arc::new(plants.to_vec());
+    let layer = |parts: TreeParts| -> crate::scatter::SpawnTile {
+        let (trees, v) = (trees.clone(), handles.clone());
+        Arc::new(move |c: &mut ChildSpawnerCommands, items: &[u32]| {
+            for &i in items {
+                vegetation::spawn_tree(c, &v, i as usize, &trees[i as usize], parts);
+            }
+        })
+    };
+    let points = || trees.iter().map(|t| t.pos);
+    let (detail_in, detail_out) = vegetation::DETAIL_STREAM;
+    let (far_in, far_out) = vegetation::FAR_STREAM;
+    commands.spawn(StreamedLayer::new(
+        "forest detail",
+        FOREST_TILES,
+        points(),
+        detail_in,
+        detail_out,
+        layer(TreeParts { detail: true, ..default() }),
+    ));
+    commands.spawn(
+        StreamedLayer::new(
+            "forest crowns",
+            FOREST_TILES,
+            points(),
+            far_in,
+            far_out,
+            layer(TreeParts { far: true, ..default() }),
+        )
+        .shown_within(vegetation::FAR_TILES),
+    );
+    let (v, under) = (handles.clone(), plants.clone());
+    let (under_in, under_out) = vegetation::UNDERGROWTH_STREAM;
+    commands.spawn(StreamedLayer::new(
+        "undergrowth",
+        vegetation::UNDERGROWTH_TILES,
+        plants.iter().map(|p| p.pos),
+        under_in,
+        under_out,
+        Arc::new(move |c: &mut ChildSpawnerCommands, items: &[u32]| {
+            for &i in items {
+                vegetation::spawn_plant(c, &v, i as usize, &under[i as usize]);
+            }
+        }),
+    ));
+    info!(
+        "the forest: {} trees in {} tiles ({} merged far), {} saplings and shrubs",
+        trees.len(),
+        FOREST_TILES.bucket(points()).len(),
+        handles.distant_tiles.len(),
+        plants.len()
+    );
 }
 
 fn set_stage(shared: &Arc<Mutex<Shared>>, f: f32, s: &str) {

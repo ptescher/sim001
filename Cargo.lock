@@ -2943,9 +2943,11 @@ dependencies = [
  "expectation_model",
  "expectation_story",
  "fastrand 2.5.0",
+ "libc",
  "recreation_towers",
  "serde",
  "serde_json",
+ "sim001_cli",
  "suite_budget",
 ]
 
@@ -2964,6 +2966,7 @@ dependencies = [
  "expectation_story",
  "glam",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -2977,8 +2980,10 @@ dependencies = [
  "fastrand 2.5.0",
  "glam",
  "recreation_towers",
+ "resvg",
  "serde",
  "serde_json",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -3039,6 +3044,9 @@ dependencies = [
 [[package]]
 name = "communication_remoteid"
 version = "0.1.0"
+dependencies = [
+ "remoteid",
+]
 
 [[package]]
 name = "communication_telemetry"
@@ -3359,7 +3367,7 @@ dependencies = [
  "jni 0.21.1",
  "js-sys",
  "libc",
- "mach2",
+ "mach2 0.5.0",
  "ndk",
  "ndk-context",
  "num-derive 0.4.2",
@@ -3945,7 +3953,7 @@ dependencies = [
 [[package]]
 name = "expectation_cli"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 dependencies = [
  "expectation_docs",
  "expectation_graph",
@@ -3957,7 +3965,7 @@ dependencies = [
 [[package]]
 name = "expectation_docs"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 dependencies = [
  "expectation_graph",
  "expectation_model",
@@ -3968,7 +3976,7 @@ dependencies = [
 [[package]]
 name = "expectation_graph"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 dependencies = [
  "expectation_model",
  "expectation_theme",
@@ -3977,7 +3985,7 @@ dependencies = [
 [[package]]
 name = "expectation_harness"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 dependencies = [
  "expectation_docs",
  "expectation_graph",
@@ -3990,7 +3998,7 @@ dependencies = [
 [[package]]
 name = "expectation_language"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 dependencies = [
  "expectation_model",
 ]
@@ -3998,17 +4006,17 @@ dependencies = [
 [[package]]
 name = "expectation_model"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 
 [[package]]
 name = "expectation_service"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 
 [[package]]
 name = "expectation_story"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 dependencies = [
  "expectation_graph",
  "expectation_model",
@@ -4017,7 +4025,7 @@ dependencies = [
 [[package]]
 name = "expectation_theme"
 version = "0.1.0"
-source = "git+https://github.com/ptescher/expectation#e3e38c2c850e49623bc3d37de27d5bc408bd60e1"
+source = "git+https://github.com/ptescher/expectation#8a1236ffc80fd49f553029cd1ad6382a6138750b"
 
 [[package]]
 name = "exr"
@@ -4454,6 +4462,16 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "color_quant",
+ "weezl",
 ]
 
 [[package]]
@@ -5404,7 +5422,7 @@ dependencies = [
  "byteorder-lite",
  "color_quant",
  "exr",
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -5414,8 +5432,8 @@ dependencies = [
  "rayon",
  "rgb",
  "tiff 0.11.3",
- "zune-core",
- "zune-jpeg",
+ "zune-core 0.5.3",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -5515,6 +5533,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "io-kit-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617ee6cf8e3f66f3b4ea67a4058564628cde41901316e19f559e14c7c72c5e7b"
+dependencies = [
+ "core-foundation-sys",
+ "mach2 0.4.3",
 ]
 
 [[package]]
@@ -6066,6 +6094,15 @@ checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
 
 [[package]]
 name = "mach2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "mach2"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a1b95cd5421ec55b445b5ae102f5ea0e768de1f82bd3001e11f426c269c3aea"
@@ -6126,6 +6163,7 @@ checksum = "3c71af820ebc18c4a21abe634bf297dc0dde578edc92e9b538c0c50c9ea4b69d"
 dependencies = [
  "crc-any",
  "memchr",
+ "serialport",
 ]
 
 [[package]]
@@ -6376,6 +6414,17 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nix"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "598beaf3cc6fdd9a5dfb1630c2800c7acd31df7aaf0f565796fba2b53ca1af1b"
+dependencies = [
+ "bitflags 1.3.2",
+ "cfg-if",
+ "libc",
+]
 
 [[package]]
 name = "nix"
@@ -8031,17 +8080,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "recreation_towers_ground"
+version = "0.1.0"
+dependencies = [
+ "cognition_agent",
+ "cognition_plan",
+ "glam",
+ "recreation_towers",
+ "serde",
+ "serde_json",
+ "sim001_cli",
+ "simulation_sitl",
+]
+
+[[package]]
 name = "recreation_towers_server"
 version = "0.1.0"
 dependencies = [
  "cognition_agent",
  "cognition_plan",
+ "communication_air",
+ "communication_radio",
  "expectation_harness",
  "expectation_model",
  "expectation_story",
  "glam",
  "recreation_games",
  "recreation_towers",
+ "recreation_towers_ground",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
@@ -8055,7 +8122,10 @@ dependencies = [
  "bevy",
  "glam",
  "recreation_towers",
+ "recreation_towers_ground",
+ "sim001_cli",
  "teleoperation_shared",
+ "visualization_battlefield",
  "visualization_engine",
  "visualization_world",
 ]
@@ -8163,6 +8233,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "remoteid"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "265f4316fa34247037d01a935a715e49397cbd3a2312dedc2e03e4ba31026d8b"
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8174,12 +8250,15 @@ version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
 dependencies = [
+ "gif 0.13.3",
+ "image-webp",
  "log",
  "pico-args",
  "rgb",
  "svgtypes",
  "tiny-skia",
  "usvg",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -8693,6 +8772,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "serialport"
+version = "4.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ba5f8f29aa20853c4e3e85a33ec580eb66be1f057142e77a333834a318bacf2"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "core-foundation 0.10.0",
+ "core-foundation-sys",
+ "io-kit-sys",
+ "mach2 0.4.3",
+ "nix 0.26.4",
+ "scopeguard",
+ "unescaper",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8753,7 +8850,7 @@ dependencies = [
 
 [[package]]
 name = "sim001"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aviation_computer",
  "aviation_crsf",
@@ -8773,19 +8870,28 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",
  "simulation_sitl",
  "suite_budget",
+ "teleoperation_launcher",
  "teleoperation_shared",
+ "visualization_battlefield",
  "visualization_engine",
 ]
+
+[[package]]
+name = "sim001_cli"
+version = "0.1.0"
 
 [[package]]
 name = "sim001_tasks"
 version = "0.1.0"
 dependencies = [
  "image",
+ "quick-xml",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -9375,9 +9481,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
+name = "teleoperation_battlefield"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "glam",
+ "gpui",
+ "illustration_theme",
+ "image",
+ "teleoperation_shared",
+]
+
+[[package]]
 name = "teleoperation_command"
 version = "0.1.0"
 dependencies = [
+ "cognition_plan",
  "expectation_harness",
  "expectation_model",
  "expectation_story",
@@ -9386,7 +9505,10 @@ dependencies = [
  "illustration_theme",
  "image",
  "recreation_towers",
+ "recreation_towers_ground",
+ "sim001_cli",
  "suite_budget",
+ "teleoperation_battlefield",
  "teleoperation_shared",
 ]
 
@@ -9399,6 +9521,7 @@ dependencies = [
  "expectation_harness",
  "expectation_model",
  "expectation_story",
+ "glam",
  "gpui",
  "illustration_theme",
  "image",
@@ -9407,9 +9530,11 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "raw-window-handle",
  "recreation_games",
+ "sim001_cli",
  "simulation_aircraft",
  "simulation_sitl",
  "suite_budget",
+ "teleoperation_battlefield",
  "teleoperation_core",
  "teleoperation_shared",
  "visualization_mappack",
@@ -9438,6 +9563,7 @@ dependencies = [
  "expectation_harness",
  "expectation_model",
  "expectation_story",
+ "sim001_cli",
 ]
 
 [[package]]
@@ -9452,6 +9578,7 @@ dependencies = [
  "illustration_theme",
  "image",
  "libc",
+ "sim001_cli",
  "suite_budget",
  "teleoperation_core",
 ]
@@ -9459,6 +9586,9 @@ dependencies = [
 [[package]]
 name = "teleoperation_shared"
 version = "0.1.0"
+dependencies = [
+ "glam",
+]
 
 [[package]]
 name = "tempfile"
@@ -9564,7 +9694,7 @@ dependencies = [
  "half",
  "quick-error",
  "weezl",
- "zune-jpeg",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -9946,6 +10076,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "unescaper"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7285e83a80ce76f5e7bce79fa41f68d78ba62d1003cf27bf748ab24413808cf4"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10209,6 +10348,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "visualization_battlefield"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "glam",
+ "teleoperation_shared",
+ "visualization_engine",
+ "wgpu",
+]
+
+[[package]]
 name = "visualization_engine"
 version = "0.1.0"
 dependencies = [
@@ -10226,6 +10376,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "serde_json",
+ "sim001_cli",
  "tiff 0.9.1",
  "ureq",
  "visualization_mappack",
@@ -10251,6 +10402,9 @@ name = "visualization_viewer"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "sim001_cli",
+ "teleoperation_shared",
+ "visualization_battlefield",
  "visualization_engine",
  "visualization_telemetry",
 ]
@@ -12098,6 +12252,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
+
+[[package]]
+name = "zune-core"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
@@ -12113,11 +12273,20 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
+dependencies = [
+ "zune-core 0.4.12",
+]
+
+[[package]]
+name = "zune-jpeg"
 version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
- "zune-core",
+ "zune-core 0.5.3",
 ]
 
 [[package]]

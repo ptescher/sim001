@@ -5,7 +5,7 @@
 //! strategy that improves commanders may change; the rules, the referee, the fog and the view
 //! are elsewhere.
 
-use crate::{Kind, Order, Phase, Rules, TeamView};
+use crate::{Advise, Board, Entry, Hand, Kind, Lookahead, Order, Phase, Proposal, Queued, Rules, TeamView};
 use serde::{Deserialize, Serialize};
 
 /// Declares the tunable numbers: for each, a constant (its default) and a field of
@@ -67,6 +67,12 @@ tunable! {
     /// A drone counts as behind at a contested tower when the control is more than this on the
     /// other team's side (0..1 of the bar).
     behind_by / BEHIND_BY = 0.0, 0.0, 0.9;
+    /// The seconds of the refuel margin a drone in a contested circle keeps at the faster drain
+    /// there, on top of the margin at the plain rate (s). 0: a contest is a war of batteries, and
+    /// the side that stays wins it when the other goes home; the bingo and the plain margin still
+    /// bring the drone home (15 kept the light drone out of every contest: it went home the moment
+    /// it saw an enemy in the circle). 0 beat 15 in 78 % of 2000 arena games (plans/towers-ai.md).
+    contest_margin / CONTEST_MARGIN = 0.0, 0.0, 30.0;
 }
 
 /// A drone flies about this fast (m/s), for the time it takes to get home.
@@ -75,6 +81,11 @@ const CRUISE: f32 = 16.0;
 /// this margin (s); it goes back to work when the battery is this much full.
 const REFUEL_MARGIN: f32 = 15.0;
 const BACK_TO_WORK: f32 = 0.9;
+/// A commander takes a proposal of an advisor only if it gains more than this many points.
+/// 40: with the lookahead, it beat 5 in 72 % of 2000 arena games, and 20 and 60 by less (the
+/// lookahead's small model is too sure of small gains; plans/towers-ai.md). 5 had beaten 2 on 800
+/// fresh seeds (plans/actors.md, step 4).
+pub const ADVICE_MARGIN: f32 = 40.0;
 
 /// A computer in a team's seat.
 #[derive(Clone, Debug)]
@@ -91,6 +102,24 @@ pub struct Commander {
     recharging: Vec<bool>,
     /// The game time of the last decision.
     last: Option<f32>,
+    /// The advisors that look at the map each time it decides, each with the delay (s of game
+    /// time) between the map it is shown and the moment its proposals reach the commander. A
+    /// commander with none does not think ahead.
+    advisors: Vec<(Box<dyn Advise>, f32)>,
+    /// What the advisors posted that is on its way: when each arrives (game time, s).
+    late: Vec<(f32, Entry)>,
+    /// The team's board: every entry that has arrived (`plans/advisors.md`).
+    board: Board,
+    /// For each advisor, the last entry on the board it was shown.
+    seen: Vec<u64>,
+    /// Proposals in hand, not yet taken and not yet stale.
+    proposals: Vec<Proposal>,
+    /// A proposal must gain more than this many points to be taken.
+    advice_margin: f32,
+    /// The queue that goes with the order a proposal gave a drone, while it still flies it.
+    queues: Vec<Option<(Order, Vec<Queued>)>>,
+    /// What the commander had in hand at its last decision (for advisors beside it).
+    hand: Option<Hand>,
 }
 
 impl Commander {
@@ -108,7 +137,84 @@ impl Commander {
             away: vec![None; n],
             recharging: vec![false; n],
             last: None,
+            advisors: vec![],
+            late: vec![],
+            board: Board::default(),
+            seen: vec![],
+            proposals: vec![],
+            advice_margin: ADVICE_MARGIN,
+            queues: vec![None; n],
+            hand: None,
         }
+        .with_lookahead(std::env::var("SIM001_LOOKAHEAD").as_deref() != Ok("0"))
+    }
+
+    /// Thinks ahead or not: with the [`Lookahead`] advisor, at no delay, or with no advisor at all
+    /// (this takes every advisor away). A commander has the lookahead unless `SIM001_LOOKAHEAD` is
+    /// `0`; with it set to `blind`, the lookahead never updates its belief.
+    pub fn with_lookahead(mut self, on: bool) -> Commander {
+        self.advisors.clear();
+        self.late.clear();
+        if on {
+            let blind = std::env::var("SIM001_LOOKAHEAD").as_deref() == Ok("blind");
+            self.advisors.push((Box::new(Lookahead::new(self.rules).blind(blind)), 0.0));
+        }
+        self
+    }
+
+    /// Adds an advisor. Its proposals reach the commander `delay` s of game time after the map it
+    /// was shown (the map of each decision), so a slow advisor is a late one.
+    pub fn with_advisor(mut self, advisor: impl Advise + 'static, delay: f32) -> Commander {
+        self.advisors.push((Box::new(advisor), delay.max(0.0)));
+        self
+    }
+
+    /// Adds an advisor that is already boxed (see [`Commander::with_advisor`]).
+    pub fn add_advisor(&mut self, advisor: Box<dyn Advise>, delay: f32) {
+        self.advisors.push((advisor, delay.max(0.0)));
+    }
+
+    /// How many advisors the commander has (none: it does not think ahead).
+    pub fn advisors(&self) -> usize {
+        self.advisors.len()
+    }
+
+    /// A proposal must gain more than `points` to be taken (default [`ADVICE_MARGIN`]).
+    pub fn with_advice_margin(mut self, points: f32) -> Commander {
+        self.advice_margin = points;
+        self
+    }
+
+    /// Puts proposals in hand, as if they had just arrived: from an advisor outside this process, or
+    /// one that a person accepted. The commander takes them at its next decision, or lets them go
+    /// if they are stale or do not fit then.
+    pub fn advise(&mut self, proposals: impl IntoIterator<Item = Proposal>) {
+        for p in proposals {
+            self.board.post(Entry::proposal("seat", p.clone()));
+            self.proposals.push(p);
+        }
+    }
+
+    /// The queue that goes with drone `k`'s order: the one a proposal gave it, while it flies that
+    /// order; else none.
+    pub fn advised_queue(&self, k: usize) -> Vec<Queued> {
+        match (self.queues.get(k), self.order(k)) {
+            (Some(Some((o, q))), Some(now)) if *o == now => q.clone(),
+            _ => vec![],
+        }
+    }
+
+    /// What the commander had in hand at its last decision: its orders after its own rules, the
+    /// drones it may still change and the towers each must stay away from. It is what an advisor
+    /// that runs beside the commander (at a seat) is shown with the map. `None` before the first
+    /// decision.
+    pub fn hand(&self) -> Option<&Hand> {
+        self.hand.as_ref()
+    }
+
+    /// The team's board: what the advisors posted and the seat passed on, in the order it arrived.
+    pub fn board(&self) -> &Board {
+        &self.board
     }
 
     pub fn tuning(&self) -> CommanderTuning {
@@ -128,9 +234,12 @@ impl Commander {
     /// Looks at the team's map and gives every drone its order: `(drone, order)` for each.
     ///
     /// First, a tower the team holds with an enemy drone in sight near it (within [`DEFEND_RANGE`])
-    /// gets the drone nearest to it, if no drone is on it already. Then each tower the team does not hold, nearest the
-    /// base first, gets the nearest drone with nothing to do; a drone keeps its tower until the
-    /// team holds it. Drones left over join the nearest tower the team does not hold. A drone that
+    /// gets the drone nearest to it, if no drone is on it already. Then the heavy drone, which
+    /// counts double, goes to the spire if the team does not hold it and nobody is on it. Then the
+    /// drones with nothing to do and the towers the team does not hold that nobody is on are
+    /// matched greedily, the pair that wins its tower soonest first (the flight, and the capture at
+    /// the drone's weight, per point the tower scores); a drone keeps its tower until the team
+    /// holds it. Drones left over join the nearest tower the team does not hold. A drone that
     /// has been behind at a contested tower for [`GIVE_UP`] gives it up, and is not sent back to
     /// it for [`STAY_AWAY`].
     pub fn decide(&mut self, view: &TeamView) -> Vec<(usize, Order)> {
@@ -171,7 +280,19 @@ impl Commander {
                 continue;
             }
             let home = d.at.distance(base);
-            let need = self.rules.bingo + home / CRUISE + REFUEL_MARGIN;
+            // In a tower's circle with enemies in it the battery drains faster (by their weight):
+            // the margin is kept in seconds at that rate.
+            let r = self.rules.circle_radius;
+            let enemy: f32 = view.towers.iter().find(|t| d.at.distance(t.at) <= r).map_or(0.0, |t| {
+                view.enemies
+                    .iter()
+                    .filter(|e| e.seen && e.at.distance(t.at) <= r)
+                    .map(|e| self.rules.class(e.k).weight())
+                    .sum()
+            });
+            let extra = self.rules.contest_drain * enemy;
+            let margin = REFUEL_MARGIN + self.tuning.contest_margin * extra;
+            let need = self.rules.bingo + home / CRUISE + margin;
             if self.recharging[d.k] {
                 self.recharging[d.k] = d.battery < BACK_TO_WORK * full;
             } else {
@@ -198,11 +319,38 @@ impl Commander {
                 *o = None;
             }
         }
+        // A held tower under threat keeps the weight that wins it, the enemy's seen near it and one
+        // drone's more, nearest first; the rest go to towers the team does not hold.
+        for t in (0..view.towers.len()).filter(|&t| threatened(t)) {
+            let at = view.towers[t].at;
+            let enemy: f32 = view
+                .enemies
+                .iter()
+                .filter(|e| e.seen && e.at.distance(at) <= near)
+                .map(|e| self.rules.class(e.k).weight())
+                .sum();
+            let mut on_it: Vec<usize> =
+                (0..self.orders.len()).filter(|&k| linked[k] && self.orders[k] == Some(Order::Take(t))).collect();
+            on_it.sort_by(|&a, &b| view.drones[a].at.distance(at).total_cmp(&view.drones[b].at.distance(at)));
+            let mut weight = 0.0;
+            for k in on_it {
+                if weight >= enemy + 1.0 {
+                    self.orders[k] = None;
+                } else {
+                    weight += self.rules.class(k).weight();
+                }
+            }
+        }
         let on = |orders: &[Option<Order>], t: usize| orders.contains(&Some(Order::Take(t)));
+        // A drone that flies an order it took from advice keeps it: the defence does not call it
+        // back (or the two would trade it at every decision the advisor sees its chance again).
+        let advised: Vec<bool> = (0..self.orders.len())
+            .map(|k| self.queues[k].as_ref().is_some_and(|(o, _)| self.orders[k] == Some(*o)))
+            .collect();
         let nearest = |orders: &[Option<Order>], t: usize, any: bool| {
             view.drones
                 .iter()
-                .filter(|d| up[d.k] && !away[d.k][t] && (any || orders[d.k].is_none()))
+                .filter(|d| up[d.k] && !away[d.k][t] && (orders[d.k].is_none() || (any && !advised[d.k])))
                 .min_by(|a, b| a.at.distance(view.towers[t].at).total_cmp(&b.at.distance(view.towers[t].at)))
                 .map(|d| d.k)
         };
@@ -213,13 +361,53 @@ impl Commander {
                 self.orders[k] = Some(Order::Take(t));
             }
         }
-        let mut targets: Vec<usize> = (0..view.towers.len()).filter(|&t| !ours(t)).collect();
-        targets.sort_by(|&a, &b| view.towers[a].at.distance(base).total_cmp(&view.towers[b].at.distance(base)));
-        for &t in &targets {
-            if !on(&self.orders, t)
-                && let Some(k) = nearest(&self.orders, t, false)
+        // The heavy, which counts double, goes to the spire, the tower most worth fighting for.
+        for t in (0..view.towers.len()).filter(|&t| view.towers[t].kind == Kind::Spire && !ours(t)) {
+            if let Some(d) = view.drones.iter().find(|d| {
+                self.rules.class(d.k) == crate::Class::Heavy && up[d.k] && !away[d.k][t] && self.orders[d.k].is_none()
+            }) && !on(&self.orders, t)
             {
-                self.orders[k] = Some(Order::Take(t));
+                self.orders[d.k] = Some(Order::Take(t));
+            }
+        }
+        let targets: Vec<usize> = (0..view.towers.len()).filter(|&t| !ours(t)).collect();
+        // Free drones and the towers nobody is sent to are matched greedily by the time the drone
+        // takes to win the tower (the flight and the capture at its weight) per point the tower
+        // scores: the quickest points first. A drone is not sent where its battery cannot cover
+        // the flight, the capture and the way home.
+        let time = |k: usize, t: usize| {
+            let tower = &view.towers[t];
+            let flight = view.drones[k].at.distance(tower.at) / CRUISE;
+            let need = 1.0 - tower.control * view.team.sign();
+            (flight, self.rules.capture_time * need / self.rules.class(k).weight())
+        };
+        let lasts = |k: usize, t: usize| {
+            let (flight, capture) = time(k, t);
+            self.rules.battery(self.rules.class(k)) <= 0.0
+                || view.drones[k].battery
+                    >= self.rules.bingo + flight + capture + view.towers[t].at.distance(base) / CRUISE + REFUEL_MARGIN
+        };
+        let cost = |k: usize, t: usize| {
+            let (flight, capture) = time(k, t);
+            (flight + capture) / self.rules.points(view.towers[t].kind)
+        };
+        loop {
+            let mut best: Option<(usize, usize)> = None;
+            for &t in targets.iter().filter(|&&t| !on(&self.orders, t)) {
+                for k in 0..self.orders.len() {
+                    if up[k]
+                        && !away[k][t]
+                        && self.orders[k].is_none()
+                        && lasts(k, t)
+                        && best.is_none_or(|(bk, bt)| cost(k, t) < cost(bk, bt))
+                    {
+                        best = Some((k, t));
+                    }
+                }
+            }
+            match best {
+                Some((k, t)) => self.orders[k] = Some(Order::Take(t)),
+                None => break,
             }
         }
         for (k, order) in self.orders.iter_mut().enumerate().filter(|(k, o)| up[*k] && o.is_none()) {
@@ -230,12 +418,83 @@ impl Commander {
                 .min_by(|&&a, &&b| view.towers[a].at.distance(at).total_cmp(&view.towers[b].at.distance(at)));
             *order = spare.map(|&t| Order::Take(t));
         }
+        let free: Vec<bool> = (0..self.orders.len()).map(|k| up[k] && charge[k].is_none()).collect();
+        self.hand = Some(Hand { orders: self.orders.clone(), free: free.clone(), away: away.clone() });
+        if !self.advisors.is_empty() || !self.late.is_empty() || !self.proposals.is_empty() {
+            self.take_advice(view, free, away);
+        }
         for (k, order) in charge.into_iter().enumerate() {
             if order.is_some() {
                 self.orders[k] = order;
             }
         }
         self.orders.iter().enumerate().filter(|(k, _)| linked[*k]).filter_map(|(k, o)| o.map(|o| (k, o))).collect()
+    }
+
+    /// Shows the advisors the map, collects the proposals that have reached the commander, and takes
+    /// the best one that can be taken: not stale, gaining more than the margin, and still fitting
+    /// (see [`Commander::fits`]). A proposal that is stale or does not fit is dropped; one that gains too
+    /// little waits for its time to run out.
+    fn take_advice(&mut self, view: &TeamView, free: Vec<bool>, away: Vec<Vec<bool>>) {
+        let hand = Hand { orders: self.orders.clone(), free, away };
+        // Each advisor is shown what went on the board since its last look, others' entries and
+        // its own, and what it posts reaches the board after its delay.
+        self.seen.resize(self.advisors.len(), 0);
+        for ((advisor, delay), seen) in self.advisors.iter_mut().zip(&mut self.seen) {
+            let shown = self.board.since(*seen);
+            *seen = self.board.last();
+            for e in advisor.look(view, &hand, shown) {
+                self.late.push((view.time + *delay, e));
+            }
+        }
+        let now = view.time;
+        let (arrived, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.late).into_iter().partition(|(at, _)| *at <= now);
+        self.late = waiting;
+        for (_, e) in arrived {
+            if let Some(p) = e.as_proposal() {
+                self.proposals.push(p.clone());
+            }
+            self.board.post(e);
+        }
+        self.proposals.retain(|p| p.until >= now);
+        let mut best: Option<usize> = None;
+        let mut keep = vec![true; self.proposals.len()];
+        for (i, p) in self.proposals.iter().enumerate() {
+            if !self.fits(p, view, &hand) {
+                keep[i] = false;
+            } else if p.gain > self.advice_margin && best.is_none_or(|b| p.gain > self.proposals[b].gain) {
+                best = Some(i);
+            }
+        }
+        if let Some(b) = best {
+            let p = self.proposals[b].clone();
+            self.board.took(now, &p);
+            self.orders[p.drone] = Some(p.order);
+            self.queues[p.drone] = Some((p.order, p.queue.clone()));
+            for (i, q) in self.proposals.iter().enumerate() {
+                keep[i] &= q.drone != p.drone;
+            }
+        }
+        let mut keep = keep.into_iter();
+        self.proposals.retain(|_| keep.next().unwrap_or(false));
+    }
+
+    /// Whether a proposal still makes sense: its drone is one of the team's and free, the order
+    /// is not the one the drone has, a tower it sends the drone to is not one the drone gave up, and
+    /// (for a proposal made on an earlier map) is not one the team holds now.
+    fn fits(&self, p: &Proposal, view: &TeamView, hand: &Hand) -> bool {
+        if p.drone >= self.orders.len() || !hand.free[p.drone] || hand.orders[p.drone] == Some(p.order) {
+            return false;
+        }
+        match p.order {
+            Order::Take(t) => {
+                t < view.towers.len()
+                    && !hand.away[p.drone][t]
+                    && !(p.made < view.time && view.towers[t].holder == Some(view.team))
+            }
+            _ => true,
+        }
     }
 }
 
@@ -248,6 +507,18 @@ mod tests {
     fn decide(c: &mut Commander, g: &Game) -> Vec<Option<Order>> {
         c.decide(&g.view(Team::Blue));
         (0..3).map(|k| c.order(k)).collect()
+    }
+
+    #[test]
+    fn after_a_decision_it_has_a_hand_for_the_advisors_beside_it() {
+        let g = Game::new(Rules { drones: 3, ..Rules::default() });
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        assert!(c.hand().is_none(), "no hand before the first decision");
+        c.decide(&g.view(Team::Blue));
+        let hand = c.hand().expect("a hand");
+        assert_eq!(hand.orders, (0..3).map(|k| c.order(k)).collect::<Vec<_>>());
+        assert_eq!(hand.free.len(), 3);
+        assert_eq!(hand.away.len(), 3);
     }
 
     #[test]
@@ -269,7 +540,8 @@ mod tests {
     fn a_tuning_changes_how_it_plays() {
         let (mut g, mut c) = fight(-0.2);
         let mut patient =
-            Commander::with_tuning(g.rules, CommanderTuning { give_up: 60.0, ..CommanderTuning::DEFAULT });
+            Commander::with_tuning(g.rules, CommanderTuning { give_up: 60.0, ..CommanderTuning::DEFAULT })
+                .with_lookahead(false);
         patient.assign(0, c.order(0));
         let west = Some(Order::Take(g.tower("west")));
         let mut g2 = g.clone();
@@ -278,26 +550,94 @@ mod tests {
     }
 
     #[test]
-    fn at_the_start_it_spreads_its_drones_over_the_neutral_towers_nearest_first() {
-        let g = Game::new(Rules::default());
+    fn at_the_start_it_spreads_its_drones_over_the_towers_it_can_win_soonest() {
+        let g = Game::new(Rules { drones: 3, ..Rules::default() });
         let mut c = Commander::new(g.rules);
         let (west, centre, east) = (g.tower("west"), g.tower("centre"), g.tower("east"));
         let orders = c.decide(&g.view(Team::Blue));
-        assert_eq!(orders, vec![(0, Order::Take(west)), (1, Order::Take(centre)), (2, Order::Take(east))]);
+        // The quickest win first, each drone and tower once: the centre's drone is the third.
+        assert_eq!(orders, vec![(0, Order::Take(west)), (1, Order::Take(east)), (2, Order::Take(centre))]);
+    }
+
+    #[test]
+    fn at_the_start_the_heavy_goes_to_the_spire() {
+        let g = Game::new(Rules::default());
+        let mut c = Commander::new(g.rules);
+        let centre = g.tower("centre");
+        assert_eq!(g.rules.class(3), crate::Class::Heavy);
+        c.decide(&g.view(Team::Blue));
+        assert_eq!(c.order(3), Some(Order::Take(centre)));
+    }
+
+    #[test]
+    fn a_held_tower_under_threat_keeps_enough_weight_to_win_and_lets_the_rest_go() {
+        // Blue holds the west tower with its three standard drones on it; one Red light drone is
+        // seen near it (a weight of 0.5). Two standard drones outweigh it by more than one drone's
+        // weight; the third goes for a tower Blue does not hold.
+        let mut g = Game::new(Rules { drones: 3, ..Rules::default() });
+        let west = g.tower("west");
+        (g.towers[west].holder, g.towers[west].control) = (Some(Team::Blue), 1.0);
+        let at = g.towers[west].at;
+        for k in 0..3 {
+            let i = g.drone(Team::Blue, k);
+            g.drones[i] = crate::Drone {
+                at: at + Vec2::new(10.0 * k as f32, 0.0),
+                alt: 17.0,
+                phase: Phase::Flying,
+                ..g.drones[i]
+            };
+        }
+        let red = g.drone(Team::Red, 0);
+        g.drones[red] = crate::Drone {
+            at: at + Vec2::new(0.0, 90.0),
+            alt: 50.0,
+            phase: Phase::Flying,
+            class: crate::Class::Light,
+            ..g.drones[red]
+        };
+        g.look();
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        for k in 0..3 {
+            c.assign(k, Some(Order::Take(west)));
+        }
+        let orders = decide(&mut c, &g);
+        let on = orders.iter().filter(|o| **o == Some(Order::Take(west))).count();
+        assert_eq!(on, 2, "{orders:?}");
+        assert!(orders.iter().all(|o| matches!(o, Some(Order::Take(_)))), "the third has a tower to take: {orders:?}");
+    }
+
+    /// Drone 0 flies over the west tower with `battery` s left; the others wait at the base.
+    fn over_the_west_tower(battery: f32) -> (Game, usize) {
+        let mut g = Game::new(Rules { drones: 3, ..Rules::default() });
+        let west = g.tower("west");
+        let i = g.drone(Team::Blue, 0);
+        g.drones[i] = crate::Drone { at: g.towers[west].at, alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+        g.battery[i] = battery;
+        g.reported[i] = battery;
+        (g, west)
+    }
+
+    #[test]
+    fn a_drone_over_a_tower_is_sent_to_the_tower_it_wins_soonest() {
+        // Nearest-first would send it to the centre, which is nearer the base. The west tower is
+        // won in a capture time; the centre needs a long flight first.
+        let (g, west) = over_the_west_tower(240.0);
+        let mut c = Commander::new(g.rules);
+        assert_eq!(decide(&mut c, &g)[0], Some(Order::Take(west)));
     }
 
     #[test]
     fn a_drone_keeps_its_tower_until_the_team_holds_it_then_goes_on() {
-        let mut g = Game::new(Rules::default());
+        let mut g = Game::new(Rules { drones: 3, ..Rules::default() });
         let mut c = Commander::new(g.rules);
         let (west, centre) = (g.tower("west"), g.tower("centre"));
         decide(&mut c, &g);
         // The drone for the centre flies off towards it: still its order, though the west tower is
         // now nearer to it than the centre is to the others.
-        let i = g.drone(Team::Blue, 1);
+        let i = g.drone(Team::Blue, 2);
         g.drones[i] = crate::Drone { at: Vec2::new(-50.0, -150.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
         g.step(0.1);
-        assert_eq!(decide(&mut c, &g)[1], Some(Order::Take(centre)));
+        assert_eq!(decide(&mut c, &g)[2], Some(Order::Take(centre)));
         // Blue takes the centre: that drone goes on to the nearest tower nobody is sent to.
         g.towers[centre].holder = Some(Team::Blue);
         g.towers[centre].control = 1.0;
@@ -305,12 +645,12 @@ mod tests {
         g.step(0.1);
         let orders = decide(&mut c, &g);
         assert_eq!(orders[0], Some(Order::Take(west)));
-        assert_eq!(orders[1], Some(Order::Take(g.tower("Red home"))));
+        assert_eq!(orders[2], Some(Order::Take(g.tower("Red home"))));
     }
 
     #[test]
     fn a_crashed_drone_gets_no_order_and_the_others_keep_theirs() {
-        let mut g = Game::new(Rules::default());
+        let mut g = Game::new(Rules { drones: 3, ..Rules::default() });
         let mut c = Commander::new(g.rules);
         let before = decide(&mut c, &g);
         let i = g.drone(Team::Blue, 1);
@@ -319,12 +659,12 @@ mod tests {
         assert_eq!(orders, vec![before[0], None, before[2]]);
         // Back at its base, it gets the tower nobody is on.
         g.drones[i].phase = Phase::Ground;
-        assert_eq!(decide(&mut c, &g)[1], Some(Order::Take(g.tower("centre"))));
+        assert_eq!(decide(&mut c, &g)[1], Some(Order::Take(g.tower("east"))));
     }
 
     #[test]
     fn spare_drones_join_the_nearest_tower_the_team_does_not_hold() {
-        let mut g = Game::new(Rules::default());
+        let mut g = Game::new(Rules { drones: 3, ..Rules::default() });
         for name in ["west", "east"] {
             let t = g.tower(name);
             g.towers[t].holder = Some(Team::Blue);
@@ -335,7 +675,7 @@ mod tests {
         // nearer one.
         let orders = decide(&mut Commander::new(g.rules), &g);
         let (centre, red) = (Some(Order::Take(g.tower("centre"))), Some(Order::Take(g.tower("Red home"))));
-        assert_eq!(orders, vec![red, centre, centre]);
+        assert_eq!(orders, vec![centre, red, centre]);
     }
 
     /// Blue's first drone and Red's second fight over the west tower, with its control at
@@ -348,9 +688,9 @@ mod tests {
         for (team, k) in [(Team::Blue, 0), (Team::Red, 1)] {
             let i = g.drone(team, k);
             g.drones[i] =
-                crate::Drone { at: at + Vec2::new(0.0, 40.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+                crate::Drone { at: at + Vec2::new(0.0, 40.0), alt: 15.0, phase: Phase::Flying, ..g.drones[i] };
         }
-        let mut c = Commander::new(g.rules);
+        let mut c = Commander::new(g.rules).with_lookahead(false);
         c.assign(0, Some(Order::Take(west)));
         (g, c)
     }
@@ -419,6 +759,31 @@ mod tests {
         assert_ne!(decide(&mut c, &g)[0], Some(Order::Take(home)));
     }
 
+    #[test]
+    fn a_drone_sent_away_by_advice_is_not_called_back_to_defend_at_the_next_decision() {
+        // The nearest drone defends the home tower; an advisor sends it to attack instead, and the
+        // commander takes it. At the next decision the defence must not take that drone back: the
+        // two would trade it every time the advisor sees the chance again, and a heavy drone that
+        // turns back and forth low at a tower ends up in the trees.
+        let mut g = Game::new(Rules::default());
+        let mut c = bare(&g);
+        decide(&mut c, &g);
+        let (home, red_home) = (g.tower("Blue home"), g.tower("Red home"));
+        let i = g.drone(Team::Blue, 0);
+        g.drones[i] = crate::Drone { at: Vec2::new(-400.0, -30.0), alt: 50.0, phase: Phase::Flying, ..g.drones[i] };
+        let scout = g.drone(Team::Red, 0);
+        g.drones[scout] =
+            crate::Drone { at: Vec2::new(-330.0, 0.0), alt: 50.0, phase: Phase::Flying, ..g.drones[scout] };
+        g.step(0.1);
+        assert_eq!(decide(&mut c, &g)[0], Some(Order::Take(home)), "it defends");
+        c.advise([Proposal { until: 100.0, ..proposal(0, Order::Take(red_home), ADVICE_MARGIN + 3.0) }]);
+        assert_eq!(decide(&mut c, &g)[0], Some(Order::Take(red_home)), "the advice is taken");
+        g.step(1.0);
+        let orders = decide(&mut c, &g);
+        assert_eq!(orders[0], Some(Order::Take(red_home)), "and kept: {orders:?}");
+        assert!(orders[1..].contains(&Some(Order::Take(home))), "another drone defends: {orders:?}");
+    }
+
     /// A game with the batteries on, Blue's first drone flying at `at` with `left` s of battery.
     fn tired_game(at: Vec2, left: f32) -> Game {
         let rules = Rules { light_battery: 150.0, standard_battery: 240.0, heavy_battery: 300.0, ..Rules::default() };
@@ -473,5 +838,312 @@ mod tests {
         g.rules = Rules::default().without_batteries();
         let mut c = Commander::new(g.rules);
         assert_ne!(decide(&mut c, &g)[0], Some(Order::Home));
+    }
+
+    /// An advisor that proposes the same thing on every map.
+    #[derive(Clone, Debug)]
+    struct Fixed(Proposal);
+
+    impl Advise for Fixed {
+        fn advise(&mut self, view: &TeamView, _: &Hand) -> Vec<Proposal> {
+            vec![Proposal { made: view.time, until: view.time + 5.0, ..self.0.clone() }]
+        }
+
+        fn clone_box(&self) -> Box<dyn Advise> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// An advisor that posts nothing and writes down what it was shown at each look.
+    #[derive(Clone, Debug, Default)]
+    struct Reader(std::sync::Arc<std::sync::Mutex<Vec<Shown>>>);
+
+    /// The entries an advisor was shown at one look: their ids and authors.
+    type Shown = Vec<(u64, String)>;
+
+    impl Advise for Reader {
+        fn look(&mut self, _: &TeamView, _: &Hand, board: &[Entry]) -> Vec<Entry> {
+            self.0.lock().unwrap().push(board.iter().map(|e| (e.id, e.author.clone())).collect());
+            vec![]
+        }
+
+        fn name(&self) -> String {
+            "reader".into()
+        }
+
+        fn clone_box(&self) -> Box<dyn Advise> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[test]
+    fn an_advisor_is_shown_what_the_others_posted_since_its_last_look() {
+        let g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let reader = Reader::default();
+        let shown = reader.0.clone();
+        let mut c = bare(&g).with_advisor(Fixed(proposal(0, red_home, 2.0)), 0.0).with_advisor(reader, 0.0);
+        c.decide(&g.view(Team::Blue));
+        c.decide(&g.view(Team::Blue));
+        c.decide(&g.view(Team::Blue));
+        let shown = shown.lock().unwrap().clone();
+        // The first look: nothing on the board yet. Then each time the proposal the other advisor
+        // posted at the decision before, and only that (not what it was shown already).
+        assert_eq!(shown, vec![vec![], vec![(1, "advisor".to_string())], vec![(2, "advisor".to_string())]]);
+        let board = c.board().entries();
+        assert_eq!(board.len(), 3);
+        assert_eq!(board[0].as_proposal().map(|p| p.order), Some(red_home));
+        assert_eq!(c.board().since(2).len(), 1);
+    }
+
+    #[test]
+    fn what_a_seat_passes_on_goes_on_the_board_too() {
+        let g = Game::new(Rules::default());
+        let mut c = bare(&g);
+        c.advise([proposal(0, Order::Take(g.tower("Red home")), ADVICE_MARGIN + 3.0)]);
+        assert_eq!(c.board().entries().iter().map(|e| (e.id, e.author.as_str())).collect::<Vec<_>>(), [(1, "seat")]);
+        assert_eq!(c.board().in_force(5.0).count(), 1);
+        assert_eq!(c.board().in_force(11.0).count(), 0, "a proposal holds until its time");
+    }
+
+    /// A game 12 s in, Blue's hand from a commander's first decision, and the map.
+    fn twelve_seconds_in() -> (Game, Hand, TeamView) {
+        let mut g = Game::new(Rules::default());
+        for _ in 0..120 {
+            g.step(0.1);
+        }
+        let mut c = bare(&g);
+        let view = g.view(Team::Blue);
+        c.decide(&view);
+        (g, c.hand().unwrap().clone(), view)
+    }
+
+    fn intent_of(author: &str, at: f32, aims: Vec<crate::Aim>) -> Entry {
+        Entry {
+            id: 1,
+            author: author.into(),
+            made: at,
+            until: at + 60.0,
+            confidence: 1.0,
+            kind: crate::EntryKind::Intent(crate::Intent { aims, why: "test".into() }),
+        }
+    }
+
+    fn proposed(e: &[Entry]) -> Option<Proposal> {
+        e.iter().find_map(|e| e.as_proposal().cloned())
+    }
+
+    #[test]
+    fn a_lookahead_follows_the_intent_on_the_board() {
+        let (g, hand, view) = twelve_seconds_in();
+        let rules = g.rules;
+        let towers = view.towers.len();
+        let mut alone = Lookahead::new(rules);
+        let first = proposed(&alone.look(&view, &hand, &[])).expect("a move on its own");
+        let t0 = match first.order {
+            Order::Take(t) => t,
+            o => panic!("{o:?}"),
+        };
+        // Told to leave that tower, it proposes another (or nothing), not that one.
+        let mut aims = vec![crate::Aim::Open; towers];
+        aims[t0] = crate::Aim::Leave;
+        let mut told = Lookahead::new(rules).following(FOLLOW_FOR_TESTS, FOLLOW_FOR_TESTS);
+        let moved = proposed(&told.look(&view, &hand, &[intent_of("deep", view.time, aims)]));
+        assert_ne!(moved.as_ref().map(|p| p.order), Some(Order::Take(t0)), "{moved:?}");
+        // Told to take another tower it may send a drone to, it proposes that, says whose intent
+        // it follows, and reports the model's gain, not the bias.
+        let other = (0..towers).find(|&t| t != t0 && view.towers[t].holder != Some(Team::Blue)).unwrap();
+        let mut aims = vec![crate::Aim::Open; towers];
+        aims[other] = crate::Aim::Take(1.0);
+        let mut told = Lookahead::new(rules).following(FOLLOW_FOR_TESTS, FOLLOW_FOR_TESTS);
+        let p = proposed(&told.look(&view, &hand, &[intent_of("deep", view.time, aims.clone())])).unwrap();
+        assert_eq!(p.order, Order::Take(other));
+        assert!(p.why.contains("deep's intent"), "{}", p.why);
+        assert!(p.gain < FOLLOW_FOR_TESTS / 2.0, "the gain is the model's: {}", p.gain);
+        // An intent that no longer holds is not followed.
+        let mut stale = intent_of("deep", view.time - 100.0, aims);
+        stale.until = view.time - 1.0;
+        let mut late = Lookahead::new(rules).following(FOLLOW_FOR_TESTS, FOLLOW_FOR_TESTS);
+        assert_eq!(proposed(&late.look(&view, &hand, &[stale])).map(|p| p.order), Some(first.order));
+    }
+
+    #[test]
+    fn a_lookahead_draws_other_futures_in_another_game() {
+        // Two games that differ only in where the drones have got to by the first look: the key
+        // the belief is seeded with differs, so its draws do too.
+        let (_, _, view) = twelve_seconds_in();
+        let mut moved = view.clone();
+        moved.drones[0].at.x += 1.0;
+        assert_ne!(crate::advice::game_key(&view), crate::advice::game_key(&moved));
+        assert_eq!(crate::advice::game_key(&view), crate::advice::game_key(&view.clone()));
+    }
+
+    /// A bias that outweighs any gain in these games.
+    const FOLLOW_FOR_TESTS: f32 = 1000.0;
+
+    #[test]
+    fn the_deep_thinker_posts_an_intent_and_no_orders() {
+        let (g, hand, view) = twelve_seconds_in();
+        let mut deep = crate::Deep::new(g.rules);
+        let said = deep.look(&view, &hand, &[]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let e = &said[0];
+        assert_eq!((e.author.as_str(), e.made, e.until), ("deep", view.time, view.time + crate::advice::DEEP_HOLDS));
+        let intent = e.as_intent().expect("an intent");
+        assert_eq!(intent.aims.len(), view.towers.len());
+        for (t, a) in intent.aims.iter().enumerate() {
+            if view.towers[t].holder == Some(Team::Blue) {
+                assert_eq!(*a, crate::Aim::Open, "a tower Blue holds is not one to take");
+            }
+            // A tower to leave is one the commander sends a drone to.
+            if *a == crate::Aim::Leave {
+                assert!(hand.orders.contains(&Some(Order::Take(t))), "{intent:?} {:?}", hand.orders);
+            }
+        }
+        assert!(!intent.why.is_empty());
+        // It thinks again only after its time.
+        assert!(deep.look(&view, &hand, &[]).is_empty());
+    }
+
+    fn proposal(drone: usize, order: Order, gain: f32) -> Proposal {
+        Proposal { drone, order, queue: vec![], gain, made: 0.0, until: 10.0, why: "test".into() }
+    }
+
+    fn bare(g: &Game) -> Commander {
+        Commander::new(g.rules).with_lookahead(false)
+    }
+
+    #[test]
+    fn a_proposal_with_enough_gain_is_taken() {
+        let g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let mut c = bare(&g);
+        c.advise([proposal(0, red_home, ADVICE_MARGIN + 3.0)]);
+        c.decide(&g.view(Team::Blue));
+        assert_eq!(c.order(0), Some(red_home));
+    }
+
+    #[test]
+    fn a_proposal_that_gains_little_is_not_taken() {
+        let g = Game::new(Rules::default());
+        let mut c = bare(&g);
+        c.advise([proposal(0, Order::Take(g.tower("Red home")), ADVICE_MARGIN)]);
+        let advised = c.decide(&g.view(Team::Blue));
+        assert_eq!(advised, bare(&g).decide(&g.view(Team::Blue)));
+    }
+
+    #[test]
+    fn a_stale_proposal_is_not_taken() {
+        let mut g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let mut c = bare(&g);
+        c.decide(&g.view(Team::Blue));
+        let before = c.order(0);
+        g.step(10.0);
+        c.advise([Proposal { made: 0.0, until: 5.0, ..proposal(0, red_home, ADVICE_MARGIN + 4.0) }]);
+        c.decide(&g.view(Team::Blue));
+        assert_eq!(c.order(0), before);
+    }
+
+    #[test]
+    fn a_proposal_for_a_drone_that_is_not_free_is_dropped() {
+        let mut g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let i = g.drone(Team::Blue, 0);
+        g.drones[i].phase = Phase::Down;
+        let mut c = bare(&g);
+        c.advise([proposal(0, Order::Hold, ADVICE_MARGIN + 4.0), proposal(99, red_home, ADVICE_MARGIN + 4.0)]);
+        c.decide(&g.view(Team::Blue));
+        assert_ne!(c.order(0), Some(Order::Hold));
+        // It is not kept for later either: the drone is up again, and the proposal is gone.
+        g.drones[i].phase = Phase::Ground;
+        c.decide(&g.view(Team::Blue));
+        assert_ne!(c.order(0), Some(Order::Hold));
+    }
+
+    #[test]
+    fn a_proposal_made_on_an_old_map_is_not_taken_for_a_tower_that_the_team_holds_now() {
+        let mut g = Game::new(Rules::default());
+        let west = g.tower("west");
+        let mut c = bare(&g);
+        c.decide(&g.view(Team::Blue));
+        g.step(1.0);
+        g.towers[west].holder = Some(Team::Blue);
+        g.towers[west].control = 1.0;
+        g.look();
+        c.advise([proposal(1, Order::Take(west), ADVICE_MARGIN + 4.0)]);
+        c.decide(&g.view(Team::Blue));
+        assert_ne!(c.order(1), Some(Order::Take(west)));
+    }
+
+    #[test]
+    fn the_best_proposal_is_taken_first_and_one_at_a_decision() {
+        let g = Game::new(Rules::default());
+        let (a, b) = (Order::Take(g.tower("Red home")), Order::Take(g.tower("east")));
+        let mut c = bare(&g);
+        c.advise([
+            proposal(0, a, ADVICE_MARGIN + 2.0),
+            proposal(0, b, ADVICE_MARGIN + 4.0),
+            proposal(2, Order::Hold, ADVICE_MARGIN + 1.0),
+        ]);
+        c.decide(&g.view(Team::Blue));
+        assert_eq!((c.order(0), c.order(2) == Some(Order::Hold)), (Some(b), false));
+        c.decide(&g.view(Team::Blue));
+        assert_eq!(c.order(2), Some(Order::Hold));
+    }
+
+    #[test]
+    fn a_taken_proposal_gives_its_queue_to_the_drone() {
+        let g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let mut c = bare(&g);
+        let q = vec![Queued::done(Order::Home)];
+        c.advise([Proposal { queue: q.clone(), ..proposal(0, red_home, ADVICE_MARGIN + 3.0) }]);
+        c.decide(&g.view(Team::Blue));
+        assert_eq!(c.advised_queue(0), q);
+        assert!(c.advised_queue(1).is_empty());
+    }
+
+    #[test]
+    fn an_advisor_that_is_late_is_taken_when_its_proposal_arrives() {
+        let mut g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let mut c = bare(&g).with_advisor(Fixed(proposal(0, red_home, ADVICE_MARGIN + 3.0)), 3.0);
+        for _ in 0..3 {
+            c.decide(&g.view(Team::Blue));
+            assert_ne!(c.order(0), Some(red_home), "at {}", g.time);
+            g.step(1.0);
+        }
+        c.decide(&g.view(Team::Blue));
+        assert_eq!(c.order(0), Some(red_home));
+    }
+
+    #[test]
+    fn an_advisor_with_no_delay_is_taken_at_once_and_one_that_is_later_than_its_proposal_lasts_is_not() {
+        let mut g = Game::new(Rules::default());
+        let red_home = Order::Take(g.tower("Red home"));
+        let mut now = bare(&g).with_advisor(Fixed(proposal(0, red_home, ADVICE_MARGIN + 3.0)), 0.0);
+        now.decide(&g.view(Team::Blue));
+        assert_eq!(now.order(0), Some(red_home));
+        // Good for 5 s, and 8 s late: stale when it arrives.
+        let mut late = bare(&g).with_advisor(Fixed(proposal(0, red_home, ADVICE_MARGIN + 3.0)), 8.0);
+        for _ in 0..30 {
+            late.decide(&g.view(Team::Blue));
+            assert_ne!(late.order(0), Some(red_home), "at {}", g.time);
+            g.step(1.0);
+        }
+    }
+
+    #[test]
+    fn the_lookahead_as_an_advisor_is_the_commander_that_thinks_ahead() {
+        let mut g = Game::new(Rules::default());
+        let mut inside = Commander::new(g.rules);
+        let mut advised = bare(&g).with_advisor(Lookahead::new(g.rules), 0.0);
+        for _ in 0..120 {
+            let view = g.view(Team::Blue);
+            let (a, b) = (inside.decide(&view), advised.decide(&view));
+            assert_eq!(a, b, "at {}", g.time);
+            g.step(1.0);
+        }
     }
 }
