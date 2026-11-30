@@ -48,19 +48,25 @@ impl MaterialExtension for Cards {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // The prepass's pipeline (which the shadow maps use too) keeps the cut.
-        let main = descriptor.label.as_deref().is_none_or(|l| !l.contains("prepass"));
-        if main && lit_once() && key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
-            if let Some(depth) = descriptor.depth_stencil.as_mut() {
-                depth.depth_compare = Some(CompareFunction::Equal);
-                depth.depth_write_enabled = Some(false);
-            }
-            let may_discard: ShaderDefVal = "MAY_DISCARD".into();
-            if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.retain(|d| *d != may_discard);
-            }
-        }
+        lit_once_pipeline(descriptor, key.mesh_key);
         Ok(())
+    }
+}
+
+/// A masked material's main pass, where the view has a depth prepass: drawn only where its depth
+/// equals the prepass's, with no cut (`MAY_DISCARD` off). The prepass's pipeline (which the shadow
+/// maps use too) keeps the cut.
+pub fn lit_once_pipeline(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
+    let main = descriptor.label.as_deref().is_none_or(|l| !l.contains("prepass"));
+    if main && lit_once() && key.contains(MeshPipelineKey::DEPTH_PREPASS) {
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.depth_compare = Some(CompareFunction::Equal);
+            depth.depth_write_enabled = Some(false);
+        }
+        let may_discard: ShaderDefVal = "MAY_DISCARD".into();
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.retain(|d| *d != may_discard);
+        }
     }
 }
 

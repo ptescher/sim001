@@ -18,6 +18,7 @@ pub mod capture;
 pub mod cards;
 pub mod cliff;
 pub mod clouds;
+pub mod impostor;
 
 pub mod field;
 pub mod foam;
@@ -184,6 +185,7 @@ impl Plugin for EnginePlugin {
         skylight::skylight_plugin(app);
         scatter::scatter_plugin(app);
         cards::cards_plugin(app);
+        impostor::impostor_plugin(app);
     }
 }
 

@@ -184,3 +184,63 @@ Full scale, mean ms a frame, before (`SIM001_CARDS=cut`) and after:
 | lift | 25.6 → 23.9 | 24.1 → 22.8 | 24.0 → 22.9 |
 | field | 27.6 → 25.6 | 26.8 → 24.9 | 26.0 → 24.4 |
 | forest | 32.3 → 29.2 | 33.0 → 29.3 | 32.1 → 28.6 |
+
+### Where the GPU goes now, and the clouds capped (same branch)
+
+`tasks bench --gpu`, with the cards lit once, ms a frame at full scale: the main pass 6 to 12.6, the
+prepass 2.5 to 9.4 (the forest view 9.3 in every scene, the valley's meadow 8.9: the cards' cut is
+still in the prepass), and `clouds_march` 7 to 9 in every view with much sky in it. The meadow is
+about 5 ms of the main pass and 6 of the prepass (the valley's street against the winter one).
+
+The clouds were marched on a grid half the view's size each way, so a bigger view marched more of
+them: 1600 by 900 at full scale, four times what the sim's usual half scale needs. They are soft, so
+the grid is now at most 960 wide (`clouds::divisor`): the same as before at half scale, a quarter of
+the work at full scale, and the picture is the same but for a slightly softer wisp. Full scale, mean
+ms a frame (cards lit once, then also the clouds capped):
+
+| View | valley | village | winter |
+| --- | --- | --- | --- |
+| overview | 29.2 → 26.0 | 22.4 → 20.3 | 22.3 → 20.1 |
+| street | 28.0 → 26.5 | 22.7 → 19.1 | 19.7 → 16.7 |
+| lift | 24.3 → 18.2 | 23.3 → 17.2 | 23.5 → 16.7 |
+| field | 26.1 → 21.2 | 25.8 → 20.8 | 25.3 → 19.2 |
+| forest | 29.5 → 24.8 | 29.5 → 24.9 | 29.5 → 24.6 |
+
+## Impostors for the middle distance (2026-11-29, branch perf-impostors)
+
+The clouds' cap above missed #175 (it was merged before that commit was pushed); it is in this
+branch.
+
+From 90 to 700 m a tree is now an impostor (`impostor.rs`, `impostor.wesl`): each of the 16 spruce
+and aspen variants is drawn beforehand, on the CPU while the loading screen shows (about a second on
+all cores), from 8 directions round it at 0°, 20° and 40° above it, into a layer of a texture array:
+its colour, and its normals in its own frame. In the view the tree is one quad that turns about the
+vertical to face the camera and shows the picture taken from nearest the camera's direction, lit by
+those normals and drawn lit-once like the cards. A picture from above is the oblique projection of
+the tree onto the upright plane through its axis, so the upright quad covers what the tree would.
+The pictures are taken of the full trees, so the treeline is fuller than the reduced trees' (which
+had a tenth of the branches). The ray-traced view and the snags keep the reduced trees.
+`SIM001_IMPOSTORS=0` draws the reduced trees, to compare.
+
+With the impostors the full trees hand over at 90 m, not 140: the forest view went 22.3 → 16.7 ms
+and the pictures look the same. Trees between 90 and 150 m no longer cast into the sun's shadow
+maps (a few pixels each, under their neighbours' crowns).
+
+The meadow was not what it looked like: with the solid meadow off the valley street is unchanged,
+and the grass cards cut back to 7 m save under 1 ms. The valley's "street" is in the woods (there is
+no town in that scene), and its cost is the full trees round the camera.
+
+Full scale, mean ms a frame, master (no clouds cap, no impostors) and this branch. 16.7 is the
+display's 60 Hz: those views are now paced, not drawn, at that.
+
+| View | valley | village | winter |
+| --- | --- | --- | --- |
+| overview | 27.1 → 17.3 | 21.6 → 16.8 | 21.4 → 16.7 |
+| street | 27.5 → 22.1 | 22.0 → 17.9 | 18.8 → 16.7 |
+| lift | 24.0 → 16.7 | 23.0 → 16.7 | 22.7 → 16.7 |
+| field | 25.4 → 18.4 | 25.0 → 18.0 | 24.3 → 16.7 |
+| forest | 29.5 → 16.7 | 29.5 → 16.8 | 28.6 → 16.7 |
+
+Next: the benchmark should report GPU time as well as frame time, now that most views are held at
+the display's rate (`--gpu` does, slowly); the full trees round a camera in the woods (valley street,
+22 ms) are the dearest left.
