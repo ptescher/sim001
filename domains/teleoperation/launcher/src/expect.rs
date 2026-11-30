@@ -38,6 +38,8 @@ type Job = Box<dyn FnOnce(&mut App, WindowHandle<Launcher>) + Send>;
 /// The launcher polls its program four times a second, and repaints.
 const SETTLE: Duration = Duration::from_millis(700);
 const POLL: Duration = Duration::from_millis(250);
+/// The log takes this long to slide up (its animation is 220 ms).
+const SLIDE: Duration = Duration::from_millis(300);
 
 const STATES: &[&str] = &[
     "the launch target",
@@ -47,6 +49,8 @@ const STATES: &[&str] = &[
     "the red team",
     "the drone cameras choice",
     "the launch button",
+    "the log",
+    "the place pictures",
     "the program in the log",
     "the program",
     "the plane of the started sim",
@@ -67,6 +71,8 @@ const ARRANGED: &[&str] = &[
     "the place choice",
     "the ray tracing choice",
     "the launch button",
+    "the log",
+    "the place pictures",
     "the program in the log",
     "the program",
     "the controls file",
@@ -88,6 +94,8 @@ const EVENTS: &[&str] = &[
     "the pilot sets up the controller",
     "the radio wizard saves controls.cfg and closes",
     "the pilot renders the docs",
+    "the pilot closes the log",
+    "the pilot opens the log",
 ];
 
 fn is(v: &str, subject: &str) -> bool {
@@ -121,10 +129,14 @@ struct Seen {
     target: Target,
     flight_controller: bool,
     map: Option<String>,
+    scene: &'static str,
     raytrace: bool,
     red_computer: bool,
     cameras: bool,
     busy: bool,
+    log_open: bool,
+    /// The pictures under Place, by name.
+    places: Vec<String>,
     /// The job's title, command line and whether it still runs.
     job: Option<(String, String, bool)>,
     mapped: bool,
@@ -136,12 +148,15 @@ impl Seen {
             target: l.choices.target,
             flight_controller: l.choices.flight_controller,
             map: l.choices.map.clone(),
+            scene: l.choices.scene,
             raytrace: l.choices.raytrace,
             red_computer: l.choices.red_computer,
             cameras: l.choices.cameras,
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
+            log_open: l.log_open,
+            places: l.place_tiles().into_iter().map(|t| t.name).collect(),
         }
     }
 
@@ -158,7 +173,7 @@ impl Seen {
         let s = |v: &str| Ok(Value::from(v));
         match subject.to_lowercase().as_str() {
             "the launch target" => s(match self.target {
-                Target::Sim => "SIMULATOR ONLY",
+                Target::Sim => "FLY",
                 Target::Station => "GROUND STATION",
                 Target::Towers => "TOWERS",
             }),
@@ -167,9 +182,20 @@ impl Seen {
             "the flight controller choice" => {
                 s(if self.flight_controller { "WITH ARDUPILOT" } else { "WITHOUT ARDUPILOT" })
             }
-            "the place choice" => Ok(Value::from(self.map.as_deref().unwrap_or("alpine valley").to_uppercase())),
+            "the place choice" => Ok(Value::from(match (&self.map, self.scene) {
+                (Some(m), _) => m.to_uppercase(),
+                (None, "village") => "SKI VILLAGE".into(),
+                (None, "winter") => "WINTER VILLAGE".into(),
+                (None, _) => "ALPINE VALLEY".into(),
+            })),
             "the ray tracing choice" => s(if self.raytrace { "on" } else { "off" }),
             "the launch button" => s(if self.busy { "STOP" } else { "LAUNCH" }),
+            "the log" => s(if self.log_open { "open" } else { "closed" }),
+            "the place pictures" => s(match self.places.as_slice() {
+                [only] if only == "THE VALLEY OF TOWERS" => "the valley of Towers",
+                p if p.iter().any(|n| n == "ALPINE VALLEY") => "the places",
+                p => return Err(format!("the pictures under Place are {}", p.join(", "))),
+            }),
             "the program in the log" => s(match self.job.as_ref().map(|(t, _, _)| t.as_str()) {
                 None => "nothing",
                 Some(t) if t.starts_with("Simulator") => "the simulator",
@@ -201,6 +227,10 @@ impl Seen {
                 "Cypress"
             } else if self.has("--map berkeley") {
                 "Berkeley"
+            } else if self.has("--scene winter") {
+                "the winter village"
+            } else if self.has("--scene village") {
+                "the ski village"
             } else {
                 "the Alpine Valley"
             }),
@@ -299,7 +329,7 @@ impl LauncherDriver {
         let want = text(value);
         let id = match var.subject.to_lowercase().as_str() {
             "the launch target" => match want.as_str() {
-                "SIMULATOR ONLY" => "t-sim",
+                "FLY" => "t-sim",
                 "TOWERS" => "t-towers",
                 _ => "t-station",
             }
@@ -313,6 +343,8 @@ impl LauncherDriver {
             }
             "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
             "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
+            "the place choice" if want == "SKI VILLAGE" => "scene-village".to_string(),
+            "the place choice" if want == "WINTER VILLAGE" => "scene-winter".to_string(),
             "the place choice" => format!("map-{}", want.to_lowercase()),
             "the ray tracing choice" => {
                 if self.seen()?.raytrace == (want == "on") {
@@ -344,6 +376,22 @@ impl Driver for LauncherDriver {
         let want = text(value);
         match subject.as_str() {
             s if SETTABLE.contains(&s) => self.choose(var, value),
+            "the log" => {
+                if self.seen()?.log_open == (want == "open") {
+                    return Ok(());
+                }
+                self.click_button(if want == "open" { "log-open" } else { "log-close" }.into())?;
+                self.until(&format!("the log to be {want}"), |s| s.log_open == (want == "open"))
+            }
+            // What a fresh launcher shows (GROUND STATION offers the places).
+            "the place pictures" => {
+                let seen = self.seen()?.read(&subject)?;
+                if text(&seen) == want {
+                    Ok(())
+                } else {
+                    Err(format!("the launcher can't arrange that the place pictures are {want}"))
+                }
+            }
             "the controls file" => {
                 if want == "mapped" {
                     Self::write_controls()?;
@@ -371,6 +419,7 @@ impl Driver for LauncherDriver {
                     return Err(format!("a program already runs, so {button} can't start another"));
                 }
                 self.click_button(button.into())?;
+                std::thread::sleep(SLIDE);
                 self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))
             }
             s => Err(format!("the launcher can't arrange {s}")),
@@ -383,10 +432,13 @@ impl Driver for LauncherDriver {
 
     fn perform(&mut self, event: &Event) -> Result<(), String> {
         match event.text.to_lowercase().as_str() {
-            "the pilot launches" => self.click_button("launch".into()),
+            // The log slides up as the program starts: let it, before the screenshot.
+            "the pilot launches" => self.click_button("launch".into()).map(|()| std::thread::sleep(SLIDE)),
             "the pilot stops the program" => self.click_button("stop".into()),
             "the pilot sets up the controller" => self.click_button("calibrate".into()),
             "the pilot renders the docs" => self.click_button("render".into()),
+            "the pilot closes the log" => self.click_button("log-close".into()),
+            "the pilot opens the log" => self.click_button("log-open".into()).map(|()| std::thread::sleep(SLIDE)),
             "the radio wizard saves controls.cfg and closes" => {
                 Self::write_controls()?;
                 // The sim closes: the stand-in ends as the sim does when its window is closed.

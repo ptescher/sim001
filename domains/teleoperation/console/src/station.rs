@@ -21,6 +21,8 @@ pub struct Options {
     pub direct: bool,
     /// A real place from `maps/<name>` (None: the procedural Alpine Valley).
     pub map: Option<String>,
+    /// The Alpine Valley's scene (`sim001 --scene`): None is the valley as it is.
+    pub scene: Option<String>,
     /// The plane to fly (`sim001 --aircraft`); None is the sim's default.
     pub aircraft: Option<String>,
     /// The sim takes its radio from the console (`--test-radio`), for acceptance tests.
@@ -628,6 +630,9 @@ pub fn start_sim(opts: &Options, rect: Option<Rect>, home: (f64, f64, f32)) -> R
     }
     if let Some(m) = &opts.map {
         cmd.args(["--map", m]);
+    }
+    if let Some(s) = &opts.scene {
+        cmd.args(["--scene", s]);
     }
     if let Some(a) = &opts.aircraft {
         cmd.args(["--aircraft", a]);

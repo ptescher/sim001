@@ -213,16 +213,18 @@ fn layers(
     parents: Query<&ChildOf>,
     planes: Query<(), With<PlaneRoot>>,
 ) {
+    // `try_insert`: a mesh can be despawned later in the same frame (the forest streams its trees
+    // in and out round the camera, and a capture moves the camera far at once).
     for e in &meshes {
         let on_a_plane = parents.iter_ancestors(e).any(|a| planes.contains(a));
         let mut ec = commands.entity(e);
-        ec.insert(Layered);
+        ec.try_insert(Layered);
         if on_a_plane {
-            ec.insert(RenderLayers::layer(DRONES));
+            ec.try_insert(RenderLayers::layer(DRONES));
         }
     }
     for e in &cameras {
-        commands.entity(e).insert(RenderLayers::from_layers(&[0, DRONES]));
+        commands.entity(e).try_insert(RenderLayers::from_layers(&[0, DRONES]));
     }
 }
 
@@ -325,6 +327,30 @@ fn on_readback(i: usize, r: &Request, ev: &ReadbackComplete, links: &Links, cams
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tree the forest streams out in the same frame that it was streamed in (a capture moves
+    /// the camera kilometres at once): the planes' layering must not stop the view.
+    #[test]
+    fn a_mesh_despawned_in_the_frame_it_appeared_does_not_stop_the_view() {
+        #[derive(Component)]
+        struct Streamed;
+        let mut app = App::new();
+        app.add_systems(
+            Update,
+            (
+                (|mut c: Commands, q: Query<Entity, With<Streamed>>| {
+                    for e in &q {
+                        c.entity(e).despawn();
+                    }
+                }),
+                layers,
+            )
+                .chain_ignore_deferred(),
+        );
+        app.world_mut().spawn((Mesh3d(Handle::default()), Streamed));
+        app.update();
+        assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(), 0);
+    }
     use std::io::Write;
     use teleoperation_shared::battlefield::Eye;
 

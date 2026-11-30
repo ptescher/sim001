@@ -10,7 +10,7 @@ You fly the T1-S Ranger by hand first. Then you fly the T1-S VTOL, which has a f
 2. [[Your first flight from the launcher]]: start the sim from the launcher.
 3. [[Controls]]: the keys, the gamepad and the radio. Set up a radio or a gamepad now, if you have one: [[Setting up your radio]].
 4. [[Your first throw]], then [[Watching from every view]], [[Crashing and starting again]] and [[Taking a break]].
-5. [[Your first hover]] and [[Learning with self-levelling]]: the VTOL, and the modes that its flight controller adds. Start the sim again for these: in the launcher, click SIMULATOR ONLY, then WITH ARDUPILOT, then LAUNCH.
+5. [[Your first hover]] and [[Learning with self-levelling]]: the VTOL, and the modes that its flight controller adds. Start the sim again for these: in the launcher, click FLY, then WITH ARDUPILOT, then LAUNCH.
 6. [[Flying a VTOL]]: take off, fly forward, hover and land. This tutorial uses the ground station: in the launcher, click GROUND STATION, then WITH ARDUPILOT, then LAUNCH.
 7. With a TX15: [[Setting up the TX15]], then [[Taking off with the TX15]].
 
