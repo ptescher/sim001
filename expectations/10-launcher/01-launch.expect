@@ -6,7 +6,10 @@ Feature: Launching
   reports. TOWERS starts the commander app of [[Towers]] on a game of your own, in the valley
   of the game: you command Blue, and Red is the computer, or nobody for a practice game.
   DRONE CAMERAS turns the 3D view of the game, and the pictures from the drones, on or off.
-  The launcher opens on the station with ArduPilot, in the Alpine Valley.
+  The launcher opens on the station with ArduPilot, in the Alpine Valley. Under Place, SKI
+  VILLAGE is the same valley with its ski town and chairlift, and WINTER VILLAGE is the town on
+  a December afternoon: snow, the sun behind the peaks, and the houses lit up for the holidays.
+  The other places are real ones, from their map packs.
 
   [[Running and stopping a program]] tells you what LAUNCH does next.
 
@@ -76,6 +79,18 @@ Feature: Launching
     Given the place choice is CYPRESS
     When the pilot launches
     Then the place of the started program is Cypress
+
+  Expectation: WINTER VILLAGE goes to the sim
+    Given the launch target is SIMULATOR ONLY
+    And the place choice is WINTER VILLAGE
+    When the pilot launches
+    Then the place of the started program is the winter village
+
+  Expectation: WINTER VILLAGE goes to the station
+    Given the launch target is GROUND STATION
+    And the place choice is WINTER VILLAGE
+    When the pilot launches
+    Then the place of the started program is the winter village
 
   Expectation: RAY TRACING goes to the program
     Given the ray tracing choice is on

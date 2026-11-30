@@ -52,6 +52,9 @@ pub struct Choices {
     pub no_build: bool,
     /// `None` is the Alpine Valley.
     pub map: Option<String>,
+    /// Without a map: the Alpine Valley as it is (`valley`), with its ski village (`village`), or
+    /// the village in winter (`winter`): the sim's `--scene`.
+    pub scene: &'static str,
     /// Station only: the TX15 on its serial line carries the sticks, telemetry and MAVLink.
     pub use_serial: bool,
     pub serial: Vec<SerialRadio>,
@@ -79,6 +82,7 @@ impl Default for Choices {
             fullscreen: false,
             no_build: false,
             map: None,
+            scene: "valley",
             use_serial: true,
             serial: vec![],
             red_computer: true,
@@ -88,14 +92,21 @@ impl Default for Choices {
 }
 
 impl Choices {
+    /// Where to fly: a real place's map, or the Alpine Valley's scene (none for the plain valley).
+    fn place_args(&self) -> Vec<String> {
+        match &self.map {
+            Some(m) => vec!["--map".into(), m.clone()],
+            None if self.scene != "valley" => vec!["--scene".into(), self.scene.into()],
+            None => vec![],
+        }
+    }
+
     /// The sim's own arguments.
     pub fn sim_args(&self) -> Vec<String> {
         let mut a: Vec<String> = vec![];
         a.push("--aircraft".into());
         a.push(if self.flight_controller { self.plane } else { "t1s-ranger" }.into());
-        if let Some(m) = &self.map {
-            a.extend(["--map".into(), m.clone()]);
-        }
+        a.extend(self.place_args());
         if self.raytrace {
             a.push("--raytrace".into());
         }
@@ -115,9 +126,7 @@ impl Choices {
     /// to build.
     pub fn station_args(&self, bundled: bool) -> Vec<String> {
         let mut a: Vec<String> = vec!["--station".into()];
-        if let Some(m) = &self.map {
-            a.extend(["--map".into(), m.clone()]);
-        }
+        a.extend(self.place_args());
         if self.raytrace {
             a.push("--raytrace".into());
         }
@@ -593,8 +602,22 @@ impl Launcher {
                 "The station with the sticks flying the plane through the sim's own modes. ArduPilot still runs for telemetry, but its outputs are ignored."
             }
         };
-        let mut maps = row()
-            .child(self.choice("map-none", "ALPINE VALLEY", self.choices.map.is_none(), cx, |t| t.choices.map = None));
+        // The Alpine Valley's three scenes on one row, the real places (map packs) on the next.
+        let valley = |c: &Choices, scene: &str| c.map.is_none() && c.scene == scene;
+        let scenes = row()
+            .child(self.choice("map-none", "ALPINE VALLEY", valley(&self.choices, "valley"), cx, |t| {
+                t.choices.map = None;
+                t.choices.scene = "valley";
+            }))
+            .child(self.choice("scene-village", "SKI VILLAGE", valley(&self.choices, "village"), cx, |t| {
+                t.choices.map = None;
+                t.choices.scene = "village";
+            }))
+            .child(self.choice("scene-winter", "WINTER VILLAGE", valley(&self.choices, "winter"), cx, |t| {
+                t.choices.map = None;
+                t.choices.scene = "winter";
+            }));
+        let mut maps = row();
         for m in &self.maps {
             let name = m.clone();
             let id: SharedString = format!("map-{m}").into();
@@ -610,7 +633,12 @@ impl Launcher {
                 })),
             );
         }
-        let maps = self.fit("r-maps", maps, cx);
+        let maps = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.fit("r-scenes", scenes, cx))
+            .children((!self.maps.is_empty()).then(|| self.fit("r-maps", maps, cx)));
         let go = if busy {
             button("stop", "STOP", Style::Danger).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(j) = &mut this.job {
@@ -859,6 +887,18 @@ mod tests {
         assert_eq!(c.sim_args(), ["--aircraft", "seeker3"]);
         c.flight_controller = false;
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger"], "without ArduPilot it is the Ranger");
+    }
+
+    #[test]
+    fn the_winter_village_goes_to_the_sim_and_the_station_as_a_scene() {
+        let c = Choices { scene: "winter", ..Choices::default() };
+        assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--scene", "winter"]);
+        assert_eq!(c.station_args(false), ["--station", "--scene", "winter"]);
+        let valley = Choices::default();
+        assert!(!valley.sim_args().contains(&"--scene".to_string()), "the plain valley needs no scene");
+        // A real place has no ski village: its map wins.
+        let c = Choices { scene: "winter", map: Some("cypress".into()), ..Choices::default() };
+        assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--map", "cypress"]);
     }
 
     #[test]

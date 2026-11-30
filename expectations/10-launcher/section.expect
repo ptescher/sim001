@@ -38,7 +38,7 @@ Vocabulary:
   State: the flight controller choice is WITH ARDUPILOT | WITHOUT ARDUPILOT
     Set: click {value}
     Shows: the {value} button is lit green
-  State: the place choice is ALPINE VALLEY | CYPRESS | BERKELEY
+  State: the place choice is ALPINE VALLEY | SKI VILLAGE | WINTER VILLAGE | CYPRESS | BERKELEY
     Set: click {value} under Place
     Shows: the {value} button is lit green
   State: the ray tracing choice is on | off
@@ -73,8 +73,10 @@ Vocabulary:
   State: the drone cameras of the started game are on | off
     Shows: on: the command in the first line of the log has `--serve`, and not `--no-cameras`
     Shows: off: the command in the first line of the log has `--no-cameras`
-  State: the place of the started program is the Alpine Valley | Cypress | Berkeley
-    Shows: the Alpine Valley: the command in the first line of the log has no `--map`
+  State: the place of the started program is the Alpine Valley | the ski village | the winter village | Cypress | Berkeley
+    Shows: the Alpine Valley: the command in the first line of the log has no `--map` and no `--scene`
+    Shows: the ski village: the command in the first line of the log has `--scene village`
+    Shows: the winter village: the command in the first line of the log has `--scene winter`
     Shows: Cypress: the command in the first line of the log has `--map cypress`
     Shows: Berkeley: the command in the first line of the log has `--map berkeley`
   State: the ray tracing of the started program is on | off

@@ -121,6 +121,7 @@ struct Seen {
     target: Target,
     flight_controller: bool,
     map: Option<String>,
+    scene: &'static str,
     raytrace: bool,
     red_computer: bool,
     cameras: bool,
@@ -136,6 +137,7 @@ impl Seen {
             target: l.choices.target,
             flight_controller: l.choices.flight_controller,
             map: l.choices.map.clone(),
+            scene: l.choices.scene,
             raytrace: l.choices.raytrace,
             red_computer: l.choices.red_computer,
             cameras: l.choices.cameras,
@@ -167,7 +169,12 @@ impl Seen {
             "the flight controller choice" => {
                 s(if self.flight_controller { "WITH ARDUPILOT" } else { "WITHOUT ARDUPILOT" })
             }
-            "the place choice" => Ok(Value::from(self.map.as_deref().unwrap_or("alpine valley").to_uppercase())),
+            "the place choice" => Ok(Value::from(match (&self.map, self.scene) {
+                (Some(m), _) => m.to_uppercase(),
+                (None, "village") => "SKI VILLAGE".into(),
+                (None, "winter") => "WINTER VILLAGE".into(),
+                (None, _) => "ALPINE VALLEY".into(),
+            })),
             "the ray tracing choice" => s(if self.raytrace { "on" } else { "off" }),
             "the launch button" => s(if self.busy { "STOP" } else { "LAUNCH" }),
             "the program in the log" => s(match self.job.as_ref().map(|(t, _, _)| t.as_str()) {
@@ -201,6 +208,10 @@ impl Seen {
                 "Cypress"
             } else if self.has("--map berkeley") {
                 "Berkeley"
+            } else if self.has("--scene winter") {
+                "the winter village"
+            } else if self.has("--scene village") {
+                "the ski village"
             } else {
                 "the Alpine Valley"
             }),
@@ -313,6 +324,8 @@ impl LauncherDriver {
             }
             "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
             "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
+            "the place choice" if want == "SKI VILLAGE" => "scene-village".to_string(),
+            "the place choice" if want == "WINTER VILLAGE" => "scene-winter".to_string(),
             "the place choice" => format!("map-{}", want.to_lowercase()),
             "the ray tracing choice" => {
                 if self.seen()?.raytrace == (want == "on") {
