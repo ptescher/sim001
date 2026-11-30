@@ -13,10 +13,16 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use visualization_world::village::{self, CENTRE, SQUARE_RADIUS, STREET_HALF_WIDTH};
 
-/// The bulbs' colours: red, green, blue, amber, and warm white.
-pub const COLOURS: [[f32; 3]; 5] =
-    [[1.0, 0.04, 0.02], [0.04, 1.0, 0.08], [0.08, 0.22, 1.0], [1.0, 0.45, 0.04], [1.0, 0.72, 0.42]];
+/// The bulbs' colours: red, green, blue, amber, warm white, and the street trees' gold.
+pub const COLOURS: [[f32; 3]; 6] =
+    [[1.0, 0.04, 0.02], [0.04, 1.0, 0.08], [0.08, 0.22, 1.0], [1.0, 0.45, 0.04], [1.0, 0.72, 0.42], [1.0, 0.55, 0.16]];
 const WARM: usize = 4;
+/// The gold of the lights wrapped round the trees along the streets: bigger bulbs, so that a lit
+/// tree glows from far off.
+const GOLD: usize = 5;
+const GOLD_BULB: f32 = 0.12;
+/// Dimmer than the other bulbs, so that the trees stay gold instead of washing to white.
+const GOLD_GLOW: f32 = 120.0;
 /// A bulb's radius, and how far apart they hang along a string (m).
 const BULB: f32 = 0.08;
 const SPACING: f32 = 0.4;
@@ -35,6 +41,8 @@ const LAMP_HEIGHT: f32 = 4.4;
 const TREE_HEIGHT: f32 = 14.0;
 const TREE_RADIUS: f32 = 4.6;
 const TREE_BULBS: usize = 520;
+/// The bulbs on each tree along the streets.
+const TREE_LIGHTS: usize = 160;
 
 /// Whether the village is dressed: the winter scene, with a village.
 pub fn festive() -> bool {
@@ -44,7 +52,7 @@ pub fn festive() -> bool {
 /// Where the bulbs hang, by colour.
 #[derive(Default)]
 pub struct Bulbs {
-    pub at: [Vec<Vec3>; 5],
+    pub at: [Vec<Vec3>; 6],
 }
 
 /// Which colours a string cycles through.
@@ -78,6 +86,24 @@ impl Bulbs {
         let down = Vec3::Y * (BULB + 0.03);
         for &(a, b) in edges {
             self.string(at.transform_point(a) - down, at.transform_point(b) - down, 0.06, palette);
+        }
+    }
+
+    /// A tree wrapped in gold lights: bulbs all over its crown, an upright ellipsoid from a
+    /// quarter of its height to its top.
+    pub fn lit_tree(&mut self, t: &crate::terrain::Tree) {
+        let (lo, hi) = (0.3 * t.height, t.height);
+        let centre = t.pos + Vec3::Y * (lo + hi) / 2.0;
+        let (rx, ry) = (0.24 * t.height, (hi - lo) / 2.0);
+        let n = TREE_LIGHTS;
+        for k in 0..n {
+            // Evenly over the ellipsoid (a golden spiral), a little in or out.
+            let f = (k as f32 + 0.5) / n as f32;
+            let y = 1.0 - 2.0 * f;
+            let r = (1.0 - y * y).sqrt();
+            let a = k as f32 * 2.399_963;
+            let depth = 0.8 + 0.2 * ((k * 7919) % 97) as f32 / 97.0;
+            self.at[GOLD].push(centre + Vec3::new(a.cos() * r * rx, y * ry, a.sin() * r * rx) * depth);
         }
     }
 
@@ -120,13 +146,14 @@ pub fn spawn_bulbs(
     materials: &mut Assets<StandardMaterial>,
     bulbs: &Bulbs,
 ) {
-    for (points, c) in bulbs.at.iter().zip(COLOURS) {
+    for (i, (points, c)) in bulbs.at.iter().zip(COLOURS).enumerate() {
         if points.is_empty() {
             continue;
         }
+        let (radius, bright) = if i == GOLD { (GOLD_BULB, GOLD_GLOW) } else { (BULB, BULB_GLOW) };
         commands.spawn((
             Name::new("holiday lights"),
-            rt(meshes.add(bulb_mesh(points, BULB)), glow(materials, c, BULB_GLOW), Transform::IDENTITY),
+            rt(meshes.add(bulb_mesh(points, radius)), glow(materials, c, bright), Transform::IDENTITY),
             NotShadowCaster,
         ));
     }
@@ -202,6 +229,10 @@ pub fn spawn_festive(
         }
     }
     spawn_tree(commands, meshes, materials, bulbs);
+    // The trees along the streets near the square, wrapped in warm lights.
+    for t in village::street_trees() {
+        bulbs.lit_tree(&t);
+    }
 }
 
 /// Where the square's tree stands.
@@ -311,6 +342,23 @@ mod tests {
         assert!(all.len() > 80, "{} bulbs", all.len());
         assert!(all.iter().all(|p| p.y < 14.0 && p.y > 6.0), "under the roof, above the ground floor");
         assert_eq!(b.at[WARM].len(), all.len(), "house 0 has warm white lights");
+    }
+
+    /// A tree along the street is wrapped in gold lights, all through its crown.
+    #[test]
+    fn a_street_tree_is_wrapped_in_warm_lights() {
+        let tree =
+            crate::terrain::Tree { pos: Vec3::new(10.0, 2.0, 5.0), height: 9.0, conifer: false, shade: 0, dead: false };
+        let mut b = Bulbs::default();
+        b.lit_tree(&tree);
+        let warm = &b.at[GOLD];
+        assert!(warm.len() >= 120, "{} bulbs", warm.len());
+        assert_eq!(b.count(), warm.len(), "all gold");
+        for p in warm {
+            let up = p.y - tree.pos.y;
+            assert!((0.25 * tree.height..=tree.height + 0.3).contains(&up), "a bulb {up:.1} m up");
+            assert!(p.xz().distance(tree.pos.xz()) < 0.3 * tree.height, "a bulb out of the crown");
+        }
     }
 
     #[test]

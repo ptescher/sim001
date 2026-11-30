@@ -255,7 +255,7 @@ pub fn spruce_spray_texture(seed: u32) -> Image {
     }
     // In winter the sprays carry snow.
     if crate::environment::winter() {
-        c.snow(0.45, seed);
+        c.snow(0.52, seed);
     }
     c.into_image(0.5)
 }
