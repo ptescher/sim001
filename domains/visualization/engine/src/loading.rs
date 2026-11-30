@@ -27,6 +27,8 @@ pub struct WorldBuild {
     plants: Vec<Plant>,
     obstacles: Vec<Obstacle>,
     vegetation: VegetationBuild,
+    /// The coarse terrain the winter sun's shadows are cast from.
+    sun_terrain: Option<Mesh>,
 }
 
 #[derive(Default)]
@@ -104,6 +106,7 @@ fn start_loading(mut commands: Commands) {
             let terrain = terrain_render::build_terrain(|done, total| {
                 set(0.06 + 0.70 * done as f32 / total as f32, &format!("Baking terrain  {done}/{total}"));
             });
+            let sun_terrain = crate::field::long_shadows().then(terrain_render::sun_terrain);
             let mut step = 0.0;
             let mut vegetation = vegetation::build_vegetation(|stage| {
                 step += 1.0;
@@ -114,7 +117,7 @@ fn start_loading(mut commands: Commands) {
             let mut g = worker.lock().unwrap();
             g.fraction = 0.88;
             g.stage = "Uploading to the GPU".into();
-            g.result = Some(WorldBuild { terrain, trees, plants, obstacles, vegetation });
+            g.result = Some(WorldBuild { terrain, trees, plants, obstacles, vegetation, sun_terrain });
         })
         .expect("spawn world generation thread");
 
@@ -149,6 +152,15 @@ fn advance_loading(
             let result = loading.shared.lock().unwrap().result.take();
             if let Some(build) = result {
                 commands.insert_resource(Obstacles(build.obstacles));
+                if let Some(mesh) = build.sun_terrain {
+                    commands.spawn((
+                        Name::new("terrain for the sun's shadows"),
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(materials.add(StandardMaterial::default())),
+                        Transform::IDENTITY,
+                        bevy::camera::visibility::RenderLayers::layer(crate::field::SUN_ONLY),
+                    ));
+                }
                 let total = build.terrain.len();
                 loading.phase = Phase::Uploading {
                     terrain: build.terrain.into_iter().rev().collect(),

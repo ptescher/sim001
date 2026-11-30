@@ -8,6 +8,18 @@ use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{Atmosphere, SunDisk, light_consts::lux};
 use bevy::prelude::*;
 
+/// How far the winter sun's shadow maps reach (m).
+const WINTER_SHADOWS: f32 = 3500.0;
+/// The render layer only the sun sees: the coarse terrain that casts the winter sun's long
+/// shadows (`terrain_render::sun_terrain`). (The battlefield's drones are on layer 1.)
+pub const SUN_ONLY: usize = 7;
+
+/// Whether the sun's shadows reach kilometres (the winter sun, behind the peaks), cast by the
+/// coarse terrain rather than the drawn one.
+pub fn long_shadows() -> bool {
+    crate::environment::winter()
+}
+
 #[derive(Component)]
 pub struct Windsock;
 
@@ -22,11 +34,27 @@ pub fn spawn_world(
     // Sky + sun. Raw sunlight is filtered by the atmosphere for sky colour; Solari uses the
     // directional light directly and the atmosphere's environment map for sky lighting.
     commands.spawn(Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256))));
-    commands.spawn((
-        DirectionalLight { illuminance: lux::RAW_SUNLIGHT, shadow_maps_enabled: !settings.raytracing, ..default() },
-        SunDisk::EARTH,
-        Transform::IDENTITY.looking_to(-sun_dir(), Vec3::Y),
-    ));
+    let sun = commands
+        .spawn((
+            DirectionalLight { illuminance: lux::RAW_SUNLIGHT, shadow_maps_enabled: !settings.raytracing, ..default() },
+            SunDisk::EARTH,
+            Transform::IDENTITY.looking_to(-sun_dir(), Vec3::Y),
+        ))
+        .id();
+    // The December sun is behind the ridge: its shadow covers the valley floor for kilometres, so
+    // the shadow maps reach that far (the default stops at 150 m, and the town beyond it is lit).
+    if long_shadows() {
+        commands.entity(sun).insert((
+            bevy::camera::visibility::RenderLayers::from_layers(&[0, SUN_ONLY]),
+            bevy::light::CascadeShadowConfigBuilder {
+                num_cascades: 2,
+                first_cascade_far_bound: 150.0,
+                maximum_distance: WINTER_SHADOWS,
+                ..default()
+            }
+            .build(),
+        ));
+    }
 
     // Terrain, trees and boulders are generated in the background (see `loading`).
 
@@ -90,6 +118,15 @@ pub fn spawn_world(
     // share their meshes.
     let plaster = images.add(crate::building::wall_texture());
     let timber_tex = images.add(crate::building::timber_texture());
+    // In the winter village the rooms are lit behind the windows (`festive`).
+    let festive = crate::festive::festive();
+    let lit = |w: crate::building::Window, images: &mut Assets<Image>| {
+        festive.then(|| images.add(crate::building::window_light_texture(w)))
+    };
+    let (plaster_light, timber_light) =
+        (lit(crate::building::PLASTER_WINDOW, images), lit(crate::building::TIMBER_WINDOW, images));
+    let room = crate::festive::WINDOW_LIGHT.map(|c| c * crate::festive::WINDOW_GLOW);
+    let room = if festive { LinearRgba::rgb(room[0], room[1], room[2]) } else { LinearRgba::BLACK };
     // Matte roofs of clay tile, slate and old wood, and walls of white, cream and ochre plaster,
     // picked per house.
     let roofs: Vec<Handle<StandardMaterial>> = [[0.36, 0.13, 0.08], [0.16, 0.16, 0.17], [0.27, 0.17, 0.11]]
@@ -106,6 +143,8 @@ pub fn spawn_world(
             materials.add(StandardMaterial {
                 base_color: Color::srgb(c[0], c[1], c[2]),
                 base_color_texture: Some(plaster.clone()),
+                emissive: room,
+                emissive_texture: plaster_light.clone(),
                 perceptual_roughness: 0.85,
                 ..default()
             })
@@ -127,6 +166,8 @@ pub fn spawn_world(
             materials.add(StandardMaterial {
                 base_color: Color::srgb(c[0], c[1], c[2]),
                 base_color_texture: Some(timber_tex.clone()),
+                emissive: room,
+                emissive_texture: timber_light.clone(),
                 perceptual_roughness: 0.9,
                 ..default()
             })
@@ -138,7 +179,9 @@ pub fn spawn_world(
         perceptual_roughness: 0.7,
         ..default()
     });
-    let mut houses: std::collections::HashMap<[i32; 4], (Handle<Mesh>, Handle<Mesh>)> = Default::default();
+    let mut houses: std::collections::HashMap<[i32; 4], (Handle<Mesh>, Handle<Mesh>, Vec<(Vec3, Vec3)>)> =
+        Default::default();
+    let mut bulbs = crate::festive::Bulbs::default();
     for b in terrain::buildings() {
         // A tower or a pylon: the scene's own module draws it.
         let pitch = match b.roof {
@@ -147,6 +190,7 @@ pub fn spawn_world(
             terrain::Roof::Gable(p) => p,
         };
         let rot = Quat::from_rotation_y(b.yaw);
+        let pick = (b.center.x * 0.37 + b.center.z * 0.61).abs() as usize;
         let (wall, roof) = match terrain::real() {
             Some(site) => {
                 let c = site.color(b.center.x, b.center.z);
@@ -165,7 +209,6 @@ pub fn spawn_world(
                 (real_wall.clone(), mat)
             }
             None => {
-                let pick = (b.center.x * 0.37 + b.center.z * 0.61).abs() as usize;
                 let chalet = (38.0..=47.0).contains(&pitch);
                 let wall = if chalet { &timber[pick % timber.len()] } else { &walls[pick % walls.len()] };
                 let roof = if crate::environment::winter() { &snow_roof } else { &roofs[(pick / 3) % roofs.len()] };
@@ -174,20 +217,23 @@ pub fn spawn_world(
         };
         let size = (b.size * 10.0).round().as_ivec3();
         let key = [size.x, size.y, size.z, pitch.round() as i32];
-        let (walls, top) = houses
-            .entry(key)
-            .or_insert_with(|| {
-                let h = crate::building::house_with(size.as_vec3() / 10.0, pitch);
-                (meshes.add(h.walls), meshes.add(h.roof))
-            })
-            .clone();
+        let (walls, top, edges) = houses.entry(key).or_insert_with(|| {
+            let h = crate::building::house_with(size.as_vec3() / 10.0, pitch);
+            (meshes.add(h.walls), meshes.add(h.roof), h.edges)
+        });
+        let (walls, top) = (walls.clone(), top.clone());
         let at = Transform::from_translation(b.center).with_rotation(rot);
+        if festive {
+            bulbs.house(edges, &at, pick);
+        }
         commands.spawn(rt(walls, wall, at));
         commands.spawn(rt(top, roof, at));
     }
 
     // ---- the village's tower and lift (its houses are buildings, above) ----
     crate::village::spawn_village(commands, meshes, materials, images);
+    crate::festive::spawn_festive(commands, meshes, materials, &mut bulbs);
+    crate::festive::spawn_bulbs(commands, meshes, materials, &bulbs);
 
     // ---- field furniture: pylons, pilot, windsock ----
     let orange = materials.add(StandardMaterial {
@@ -267,9 +313,17 @@ pub fn update_windsock(scene: Res<Scene>, mut socks: Query<&mut Transform, With<
 /// Direction *towards* the sun: a mid-afternoon sun (38 deg) in the west-south-west. The views
 /// up the valley (north) are side-lit, so trees, buildings and ridges throw their shadows across
 /// the picture, and the long shadows model the ground.
+///
+/// In winter it is a December afternoon: the sun is 6 deg up in the south-south-west, where the
+/// peaks stand close (at least 10 deg high from anywhere in the village), so the town is in the
+/// mountain's shadow and only the peaks still catch the light.
 pub fn sun_dir() -> Vec3 {
-    // A summer afternoon's sun, or a winter one: lower, and further south.
-    let (elevation, azimuth) = if crate::environment::winter() { (21f32, 215f32) } else { (38f32, 250f32) };
+    sun_at(crate::environment::winter())
+}
+
+/// The summer or the winter sun (`sun_dir`).
+pub fn sun_at(winter: bool) -> Vec3 {
+    let (elevation, azimuth) = if winter { (6f32, 200f32) } else { (38f32, 250f32) };
     let elevation = elevation.to_radians();
     let azimuth = azimuth.to_radians(); // clockwise from north (-Z)
     Vec3::new(azimuth.sin() * elevation.cos(), elevation.sin(), -azimuth.cos() * elevation.cos()).normalize()
@@ -277,7 +331,9 @@ pub fn sun_dir() -> Vec3 {
 
 #[cfg(test)]
 mod tests {
-    use super::sun_dir;
+    use super::{sun_at, sun_dir};
+    use crate::terrain;
+    use bevy::prelude::*;
 
     /// Elevation and azimuth (clockwise from north) of the sun, in degrees.
     fn sun() -> (f32, f32) {
@@ -295,5 +351,44 @@ mod tests {
         let (elevation, azimuth) = sun();
         assert!((30.0..=45.0).contains(&elevation), "the sun is {elevation:.0} deg high");
         assert!((235.0..=285.0).contains(&azimuth), "the sun is at {azimuth:.0} deg, not in the west");
+    }
+
+    /// How high the ground stands against the sky from `p` (2 m up), looking along `towards` (deg).
+    fn horizon(p: Vec2, towards: Vec3) -> f32 {
+        let h0 = terrain::ground_height(p.x, p.y) + 2.0;
+        let d = Vec2::new(towards.x, towards.z).normalize();
+        let mut best = -90f32;
+        let mut t = 20.0;
+        while t < 5000.0 {
+            let q = p + d * t;
+            best = best.max(((terrain::ground_height(q.x, q.y) - h0) / t).atan().to_degrees());
+            t += 5.0;
+        }
+        best
+    }
+
+    /// The December sun is behind the mountains from anywhere in the village (not only from the
+    /// square: the peaks have gaps the sun shines through), and still on the peaks.
+    #[test]
+    fn the_winter_sun_is_behind_the_mountains_from_the_village_and_on_the_peaks() {
+        let sun = sun_at(true);
+        let elevation = sun.y.asin().to_degrees();
+        let centre = visualization_world::village::CENTRE;
+        for i in -6..=6 {
+            for j in -6..=6 {
+                let p = centre + Vec2::new(i as f32, j as f32) * 45.0;
+                let h = horizon(p, sun);
+                assert!(h > elevation + 2.0, "from {p} the ridge is {h:.1} deg high, the sun {elevation:.1}");
+            }
+        }
+        // The highest peaks, up the valley from the town, face the sun across the valley.
+        let peak = (0..360)
+            .map(|k| {
+                let a = (k as f32).to_radians();
+                Vec2::new(a.cos(), a.sin()) * 2300.0
+            })
+            .max_by(|a, b| terrain::ground_height(a.x, a.y).total_cmp(&terrain::ground_height(b.x, b.y)))
+            .unwrap();
+        assert!(horizon(peak, sun) < elevation, "the highest peak, at {peak}, is in the sun");
     }
 }

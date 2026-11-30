@@ -20,6 +20,7 @@ pub mod cliff;
 pub mod clouds;
 pub mod impostor;
 
+pub mod festive;
 pub mod field;
 pub mod foam;
 pub mod foliage;
