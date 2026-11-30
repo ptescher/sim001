@@ -81,10 +81,58 @@ impl Lift {
     }
 }
 
+/// The car park by the lift: a paved rectangle, `half` its half size along and across its own
+/// axes, turned by `yaw` like a building.
+#[derive(Clone, Copy, Debug)]
+pub struct CarPark {
+    pub centre: Vec2,
+    pub half: Vec2,
+    pub yaw: f32,
+}
+
+impl CarPark {
+    /// From the car park's own frame (x along it, y across) to the ground's (x, z).
+    pub fn to_world(&self, local: Vec2) -> Vec2 {
+        let (sin, cos) = self.yaw.sin_cos();
+        self.centre + Vec2::new(local.x * cos + local.y * sin, -local.x * sin + local.y * cos)
+    }
+
+    pub fn corners(&self) -> [Vec2; 4] {
+        let h = self.half;
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| self.to_world(Vec2::new(a * h.x, b * h.y)))
+    }
+
+    /// Whether `p` is on the car park, or within `margin` of it (inside it by -`margin`).
+    pub fn contains(&self, p: Vec2, margin: f32) -> bool {
+        let d = p - self.centre;
+        let (sin, cos) = self.yaw.sin_cos();
+        let local = Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
+        local.x.abs() < self.half.x + margin && local.y.abs() < self.half.y + margin
+    }
+}
+
+/// A parked car: where it stands on the ground, which way it points (yaw about +Y, its length
+/// along its own x), and which of a few colours it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Car {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub colour: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct Village {
-    /// Street segments on the ground (x, z).
+    /// The main street and the cross street as straight lines through the square: the houses, the
+    /// lamp posts and the trees are laid out along them.
+    pub avenues: [(Vec2, Vec2); 2],
+    /// The paved streets on the ground (x, z), in segments: the main street, the cross street
+    /// (round the east end of the church), the road out to the field and the road up to the car
+    /// park.
     pub streets: Vec<(Vec2, Vec2)>,
+    /// The road out to the field (its segments are among the streets too).
+    pub road_to_field: Vec<(Vec2, Vec2)>,
+    pub car_park: CarPark,
+    pub cars: Vec<Car>,
     pub structures: Vec<Structure>,
     pub lift: Lift,
     /// The piste: a strip down the slope (x, z), `PISTE_HALF_WIDTH` either side.
@@ -123,11 +171,34 @@ fn lay_out() -> Village {
     let across = Vec2::new(-along.y, along.x);
     let main = (CENTRE - along * 270.0, CENTRE + along * 260.0);
     let cross = (CENTRE - across * 170.0, CENTRE + across * 190.0);
-    // The road out to the field, joining the main street at its west end.
-    let road = (Vec2::new(70.0, 110.0), main.0);
+    // The road out to the field: it leaves the field to the north-east, swings round, and comes
+    // into the main street at its west end along the street.
+    let road = bezier(Vec2::new(70.0, 110.0), Vec2::new(230.0, 200.0), main.0 - along * 170.0, main.0, 24);
     let mut structures: Vec<Structure> = vec![];
     let yaw_of = |dir: Vec2| (-dir.y).atan2(dir.x);
     let street_yaw = yaw_of(along);
+
+    // The car park, beyond the main street's east end and toward the lift, and the road that
+    // curves up to it from the street.
+    let car_park =
+        CarPark { centre: CENTRE + along * 300.0 + across * 55.0, half: Vec2::new(22.0, 14.0), yaw: street_yaw };
+    let entrance = car_park.to_world(Vec2::new(-car_park.half.x, 0.0));
+    let lift_road = bezier(main.1, main.1 + along * 30.0, entrance - along * 25.0, entrance, 12);
+    let cars = park_cars(&car_park);
+    // The cross street goes round the church: from the square, past the east end of the nave, and
+    // on north behind it.
+    let mut streets = vec![main, (cross.0, CENTRE)];
+    let behind = CENTRE + across * 85.0;
+    streets.extend(bezier(
+        CENTRE + along * 20.0 + across * 18.0,
+        CENTRE + along * 26.0 + across * 48.0,
+        CENTRE + along * 12.0 + across * 72.0,
+        behind,
+        10,
+    ));
+    streets.push((behind, cross.1));
+    streets.extend(road.iter().copied());
+    streets.extend(lift_road);
 
     // The square: the church on its north side (the nave across the square, the tower at its
     // west end), two hotels and the shops round the rest.
@@ -153,11 +224,24 @@ fn lay_out() -> Village {
     // Along both streets: lodges (hotels and flats, four storeys and more) near the square, and
     // chalets beyond them, two rows deep, a garden apart. None on the square.
     let mut n = 0u32;
-    let clear_of = |structures: &[Structure], at: Vec2, size: Vec3| {
-        structures.iter().all(|s| {
-            let room = 0.5 * (size.x.max(size.z) + s.size.x.max(s.size.z)) * 0.85;
-            at.distance(s.center.xz()) > room.max(12.0)
+    // A house goes where it is clear of the paving (every street and the car park, a pavement's
+    // width off) and of the houses there already.
+    let paving: Vec<Vec2> = streets
+        .iter()
+        .flat_map(|&(a, b)| {
+            let n = (a.distance(b) / 2.0).ceil().max(1.0) as usize;
+            (0..=n).map(move |k| a.lerp(b, k as f32 / n as f32))
         })
+        .collect();
+    let clear_of = |structures: &[Structure], house: &Structure| {
+        let at = house.center.xz();
+        paving.iter().all(|&p| !inside(house, p, STREET_HALF_WIDTH + 1.0))
+            && car_park.corners().iter().chain([&car_park.centre]).all(|&c| !inside(house, c, 3.0))
+            && !car_park.contains(at, 0.5 * house.size.x.max(house.size.z) + 2.0)
+            && structures.iter().all(|s| {
+                let room = 0.5 * (house.size.x.max(house.size.z) + s.size.x.max(s.size.z)) * 0.85;
+                at.distance(s.center.xz()) > room.max(12.0)
+            })
     };
     for (a, b) in [main, cross] {
         let dir = (b - a).normalize();
@@ -181,10 +265,11 @@ fn lay_out() -> Village {
                         (Kind::Chalet, size, yaw_of(dir) + std::f32::consts::FRAC_PI_2, roof, offset)
                     };
                     let at = a + dir * t + side_dir * side * offset;
-                    if at.distance(CENTRE) < 62.0 || !clear_of(&structures, at, size) {
+                    let house = standing(kind, at, size, yaw, roof);
+                    if at.distance(CENTRE) < 62.0 || !clear_of(&structures, &house) {
                         continue;
                     }
-                    structures.push(standing(kind, at, size, yaw, roof));
+                    structures.push(house);
                 }
             }
             t += 16.0 + 5.0 * rnd(n, 8);
@@ -238,7 +323,38 @@ fn lay_out() -> Village {
     // The piste: down beside the lift, a little to its right as one looks down.
     let right = Vec2::new(-dir.y, dir.x) * 45.0;
     let piste = (head + right, foot + right);
-    Village { streets: vec![main, cross, road], structures, lift, piste }
+    Village { avenues: [main, cross], streets, road_to_field: road, car_park, cars, structures, lift, piste }
+}
+
+/// A cubic Bézier curve from `p0` to `p3`, as `n` straight segments.
+fn bezier(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, n: usize) -> Vec<(Vec2, Vec2)> {
+    let at = |t: f32| {
+        let u = 1.0 - t;
+        p0 * u * u * u + p1 * 3.0 * u * u * t + p2 * 3.0 * u * t * t + p3 * t * t * t
+    };
+    (0..n).map(|k| (at(k as f32 / n as f32), at((k + 1) as f32 / n as f32))).collect()
+}
+
+/// The cars in the car park: two rows, nose in to the aisle down its middle, most bays taken.
+fn park_cars(cp: &CarPark) -> Vec<Car> {
+    let mut cars = vec![];
+    let bay = 2.8;
+    let mut n = 500u32;
+    for row in [-1.0f32, 1.0] {
+        let y = row * (cp.half.y - 3.2);
+        let mut x = -cp.half.x + 2.0;
+        while x < cp.half.x - 1.5 {
+            n += 1;
+            if rnd(n, 40) < 0.82 {
+                let p = cp.to_world(Vec2::new(x, y));
+                let pos = Vec3::new(p.x, terrain::ground_height(p.x, p.y), p.y);
+                // Parked across the rows: the car's length runs across the car park.
+                cars.push(Car { pos, yaw: cp.yaw + std::f32::consts::FRAC_PI_2, colour: (rnd(n, 41) * 8.0) as u8 });
+            }
+            x += bay;
+        }
+    }
+    cars
 }
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -276,7 +392,7 @@ fn town_tree(p: Vec2, height: f32, conifer: bool, n: u32) -> terrain::Tree {
 fn street_trees_of(v: &Village) -> Vec<terrain::Tree> {
     let mut out = vec![];
     let mut n = 9000u32;
-    for &(a, b) in v.streets.iter().take(2) {
+    for &(a, b) in &v.avenues {
         let dir = (b - a).normalize();
         let side = Vec2::new(-dir.y, dir.x) * (STREET_HALF_WIDTH + 2.0);
         let mut t = 0.0;
@@ -289,7 +405,8 @@ fn street_trees_of(v: &Village) -> Vec<terrain::Tree> {
             }
             for p in [mid + side, mid - side] {
                 n += 1;
-                if v.structures.iter().any(|s| s.kind != Kind::Pylon && inside(s, p, 1.5)) {
+                let on_paving = street_of(v, p) < STREET_HALF_WIDTH + 1.5 || v.car_park.contains(p, 2.0);
+                if on_paving || v.structures.iter().any(|s| s.kind != Kind::Pylon && inside(s, p, 1.5)) {
                     continue;
                 }
                 out.push(town_tree(p, 7.5 + 2.5 * rnd(n, 22), false, n));
@@ -316,6 +433,7 @@ fn garden_trees_of(v: &Village) -> Vec<terrain::Tree> {
                 && p.distance(CENTRE) > SQUARE_RADIUS + 2.0
                 && seg_dist(p, lift.0, lift.1) > 15.0
                 && seg_dist(p, v.piste.0, v.piste.1) > PISTE_HALF_WIDTH
+                && !v.car_park.contains(p, 3.0)
                 && !v.structures.iter().any(|o| o.kind != Kind::Pylon && inside(o, p, 2.0))
                 && out.iter().all(|t: &terrain::Tree| t.pos.xz().distance(p) > 4.0);
             if clear {
@@ -340,14 +458,16 @@ pub fn street_trees() -> Vec<terrain::Tree> {
 /// The town's square: paved, this far round its middle (m).
 pub const SQUARE_RADIUS: f32 = 30.0;
 
-/// How much of (x, z) is paved, 0 to 1: the streets and the square (with a soft edge).
+/// How much of (x, z) is paved, 0 to 1: the streets and the square (with a soft edge), and the car
+/// park.
 pub fn paved(x: f32, z: f32) -> f32 {
     if village().is_none() || Vec2::new(x, z).distance(CENTRE) > RADIUS + 900.0 {
         return 0.0;
     }
     let street = 1.0 - terrain::smoothstep(STREET_HALF_WIDTH - 0.5, STREET_HALF_WIDTH + 0.5, street(x, z));
     let square = 1.0 - terrain::smoothstep(SQUARE_RADIUS - 1.0, SQUARE_RADIUS + 1.0, Vec2::new(x, z).distance(CENTRE));
-    street.max(square)
+    let car_park = village().map_or(0.0, |v| if v.car_park.contains(Vec2::new(x, z), 0.0) { 1.0 } else { 0.0 });
+    street.max(square).max(car_park)
 }
 
 /// Whether (x, z) is inside one of the town's houses (with half a metre to spare): nothing grows
@@ -390,7 +510,8 @@ pub fn clearing(x: f32, z: f32) -> f32 {
             )
         })
         .fold(0.0f32, f32::max);
-    (town * 0.85).max(streets).max(lift).max(piste(x, z)).max(houses).clamp(0.0, 1.0)
+    let car_park = if v.car_park.contains(p, 6.0) { 1.0 } else { 0.0 };
+    (town * 0.85).max(streets).max(lift).max(piste(x, z)).max(houses).max(car_park).clamp(0.0, 1.0)
 }
 
 /// The town's structures as buildings: what the drone can hit, and (all but the tower and the
@@ -447,6 +568,49 @@ mod tests {
         let lining = street_trees_of(&v);
         assert!(lining.len() >= 12, "{} trees line the streets", lining.len());
         assert!(lining.iter().all(|t| t.pos.xz().distance(CENTRE) < 200.0));
+    }
+
+    /// The road out to the field curves, and no street runs through a house.
+    #[test]
+    fn the_roads_curve_and_run_through_no_house() {
+        let v = layout();
+        let road = &v.road_to_field;
+        let (a, b) = (road.first().unwrap().0, road.last().unwrap().1);
+        let off = road.iter().map(|s| seg_dist(s.1, a, b)).fold(0.0, f32::max);
+        assert!(off > 25.0, "the road to the field bends {off:.0} m off a straight line");
+        for &(a, b) in &v.streets {
+            let n = (a.distance(b) / 2.0).ceil() as usize;
+            for k in 0..=n {
+                let p = a.lerp(b, k as f32 / n.max(1) as f32);
+                for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                    assert!(!inside(s, p, 0.0), "a street runs through a house at {p}");
+                }
+            }
+        }
+    }
+
+    /// By the lift's foot there is a car park, clear of the houses, full of cars parked apart.
+    #[test]
+    fn a_car_park_by_the_lift_is_full_of_cars() {
+        let v = layout();
+        let cp = &v.car_park;
+        assert!(
+            cp.centre.distance(v.lift.bottom.xz()) < 120.0,
+            "the car park is {:.0} m from the lift",
+            cp.centre.distance(v.lift.bottom.xz())
+        );
+        for c in cp.corners().into_iter().chain([cp.centre]) {
+            for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                assert!(!inside(s, c, 1.0), "a house in the car park at {c}");
+            }
+        }
+        assert!(v.cars.len() >= 20, "{} cars", v.cars.len());
+        for (i, a) in v.cars.iter().enumerate() {
+            assert!(cp.contains(a.pos.xz(), -1.0), "a car outside the car park at {}", a.pos);
+            for b in &v.cars[i + 1..] {
+                assert!(a.pos.xz().distance(b.pos.xz()) > 2.4, "cars on each other at {}", a.pos);
+            }
+        }
     }
 
     /// The town stands on the valley floor, keeps off the runway and its approaches and the lake,

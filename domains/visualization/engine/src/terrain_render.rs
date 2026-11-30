@@ -338,7 +338,10 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, blade: f32) ->
     let snow = mix(snow, [0.50, 0.50, 0.50], under * 0.35);
     let cover = (1.0 - cliff) * (1.0 - 0.35 * under);
     let c = mix(c, snow, cover);
-    mix(c, scale([0.34, 0.33, 0.32], 0.9 + 0.2 * blade.abs()), paved * 0.85)
+    // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.
+    let packed = smoothstep(0.62, 0.8, fbm(x / 3.0 + 7.0, z / 3.0 - 2.0, 2)) * 0.35;
+    let road = mix(scale([0.10, 0.095, 0.09], 0.9 + 0.2 * blade.abs()), [0.55, 0.56, 0.58], packed);
+    mix(c, road, paved * 0.95)
 }
 
 /// Linear albedo of the ground at (x, z), given height and surface normal.
