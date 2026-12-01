@@ -340,8 +340,98 @@ pub fn normal_map(size: u32, strength: f32, height: impl Fn(f32, f32) -> f32 + S
     image
 }
 
+/// The side of the tiles a town-wide merged mesh is cut into (m): small enough that the camera
+/// and the sun's cascades skip what they do not see (and the mountain's shade takes whole tiles
+/// out of the shadow maps, `shade`), big enough to stay a few dozen draws.
+pub const TOWN_TILE: f32 = 128.0;
+
+/// A merged mesh cut into square tiles `size` metres a side (in x and z), each triangle going to
+/// the tile its centre is in, with every vertex attribute carried over. A mesh with attributes
+/// of a kind this does not know is left whole.
+pub fn tiles(mesh: Mesh, size: f32) -> Vec<Mesh> {
+    use bevy::mesh::VertexAttributeValues as V;
+    let Some(Indices::U32(idx)) = mesh.indices() else { return vec![mesh] };
+    let Some(V::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return vec![mesh] };
+    let known =
+        |v: &V| matches!(v, V::Float32(_) | V::Float32x2(_) | V::Float32x3(_) | V::Float32x4(_) | V::Unorm8x4(_));
+    if !mesh.attributes().all(|(_, v)| known(v)) {
+        return vec![mesh];
+    }
+    let mut groups: std::collections::BTreeMap<(i32, i32), Vec<u32>> = Default::default();
+    for t in idx.as_chunks::<3>().0 {
+        let c = t.iter().fold(Vec3::ZERO, |a, &i| a + Vec3::from(pos[i as usize])) / 3.0;
+        groups.entry(((c.x / size).floor() as i32, (c.z / size).floor() as i32)).or_default().extend_from_slice(t);
+    }
+    if groups.len() <= 1 {
+        return vec![mesh];
+    }
+    groups
+        .into_values()
+        .map(|tri| {
+            // The tile's own vertices, in the order its triangles first use them.
+            let mut map = std::collections::HashMap::new();
+            let mut keep: Vec<usize> = Vec::new();
+            let idx: Vec<u32> = tri
+                .iter()
+                .map(|&i| {
+                    *map.entry(i).or_insert_with(|| {
+                        keep.push(i as usize);
+                        (keep.len() - 1) as u32
+                    })
+                })
+                .collect();
+            let mut out = Mesh::new(PrimitiveTopology::TriangleList, mesh.asset_usage);
+            for (attr, values) in mesh.attributes() {
+                let picked = match values {
+                    V::Float32(a) => V::Float32(keep.iter().map(|&i| a[i]).collect()),
+                    V::Float32x2(a) => V::Float32x2(keep.iter().map(|&i| a[i]).collect()),
+                    V::Float32x3(a) => V::Float32x3(keep.iter().map(|&i| a[i]).collect()),
+                    V::Float32x4(a) => V::Float32x4(keep.iter().map(|&i| a[i]).collect()),
+                    V::Unorm8x4(a) => V::Unorm8x4(keep.iter().map(|&i| a[i]).collect()),
+                    _ => unreachable!("only known attributes are tiled"),
+                };
+                out.insert_attribute(*attr, picked);
+            }
+            out.insert_indices(Indices::U32(idx));
+            out
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_merged_mesh_is_cut_into_tiles_with_every_triangle_kept() {
+        use super::*;
+        // Quads every 50 m along x: 500 m of them in 128 m tiles is four tiles.
+        let mut b = GeoBuilder::default();
+        for k in 0..10 {
+            let x = k as f32 * 50.0 + 1.0;
+            let v: Vec<u32> = [
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(x + 1.0, 0.0, 0.0),
+                Vec3::new(x + 1.0, 1.0, 0.0),
+                Vec3::new(x, 1.0, 0.0),
+            ]
+            .iter()
+            .map(|p| b.vert(*p, Vec2::ZERO))
+            .collect();
+            b.quad(v[0], v[1], v[2], v[3], Vec3::Z);
+        }
+        let whole = b.build();
+        let names: Vec<_> = whole.attributes().map(|(a, _)| a.id).collect();
+        let tiles = tiles(whole, TOWN_TILE);
+        assert_eq!(tiles.len(), 4);
+        assert_eq!(tiles.iter().map(|t| t.indices().unwrap().len()).sum::<usize>(), 60);
+        for t in &tiles {
+            assert_eq!(t.attributes().map(|(a, _)| a.id).collect::<Vec<_>>(), names);
+            let pos = t.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap();
+            let lo = pos.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+            let hi = pos.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+            assert!(hi - lo < TOWN_TILE, "a tile spans {lo}..{hi}");
+        }
+    }
+
     /// Parts of a model in metres have triangles of a few square millimetres. Their vertices
     /// still get unit normals: a zero one turns the shading into a hole.
     #[test]

@@ -47,6 +47,7 @@ pub mod rooftops;
 pub mod scatter;
 pub mod scenery;
 pub mod sensor;
+pub mod shade;
 pub mod skylight;
 pub mod stream;
 pub mod streetscape;
@@ -207,6 +208,7 @@ impl Plugin for EnginePlugin {
         cards::cards_plugin(app);
         impostor::impostor_plugin(app);
         rooftops::rooftops_plugin(app);
+        shade::shade_plugin(app);
     }
 }
 

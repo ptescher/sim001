@@ -7,8 +7,11 @@
 //! mesh, see `lakeside`), sledges have worn tracks out to the ice-fishing huts, footpaths are
 //! trodden from the shore to the rink, and the snow round the huts is trampled.
 //!
-//! All of that is painted, once, into two textures laid over the whole lake: the colour, and the
-//! roughness (matte snow, glossy ice). [`ice_at`] is what they sample.
+//! All of that is painted, once, into three textures laid over the whole lake: the colour, the
+//! roughness (matte snow, smoother swept ice) and the snow's drifts as a normal map. [`ice_at`] and
+//! [`drift_height`] are what they sample. Nothing is tiled: a texture repeated every few metres
+//! shows as a checker from the air. And nothing off the rink is glossy: the swept ice is dusted
+//! and scuffed, so the low winter sun does not glare off it.
 
 use crate::terrain::{self, fbm, gradient_noise, smoothstep};
 use bevy::asset::RenderAssetUsages;
@@ -28,8 +31,10 @@ pub struct Ice {
 /// meets at the shore.
 const SNOW: [f32; 3] = [0.76, 0.80, 0.86];
 const LAND_SNOW: [f32; 3] = [0.80, 0.82, 0.86];
-/// Clear black ice, where the wind has swept the snow off.
-const CLEAR: [f32; 3] = [0.035, 0.055, 0.075];
+/// Dark ice, where the wind has swept the snow off: grey-blue under a dusting of snow.
+const CLEAR: [f32; 3] = [0.09, 0.12, 0.155];
+/// The swept ice's roughness: dusted and scuffed, not a mirror (only the rink is polished).
+const SWEPT_ROUGH: f32 = 0.38;
 /// Snow packed down by boots and runners: greyer, and smoother.
 const TRODDEN: [f32; 3] = [0.56, 0.59, 0.64];
 /// Slush in a crack or round a hole.
@@ -83,20 +88,54 @@ fn crack_dist(p: Vec2, c: Vec2, r: f32) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
+/// The wind (from the west-north-west) and across it: `p` on those axes.
+fn wind_axes(p: Vec2) -> (f32, f32) {
+    let wind = Vec2::new(0.94, -0.34);
+    (p.dot(wind), p.dot(wind.perp()))
+}
+
+/// Smooth noise in about -1 to 1 with no grid to it: three octaves of gradient noise, each turned
+/// and shifted (one lattice, unturned, shows as faint squares across a flat white lake).
+fn soft_noise(p: Vec2) -> f32 {
+    let mut sum = 0.0;
+    for (k, (turn, scale, amp)) in [(0.0f32, 1.0f32, 0.55f32), (1.13, 2.17, 0.3), (2.41, 4.63, 0.15)].iter().enumerate()
+    {
+        let q = Vec2::from_angle(*turn).rotate(p * *scale) + Vec2::new(17.3 * k as f32, -9.1 * k as f32);
+        sum += amp * gradient_noise(q.x, q.y);
+    }
+    sum * 1.6
+}
+
+/// The snow's drifts at `p`: the ripples across the wind (-1 to 1), their crests wandering and
+/// their spacing changing from place to place, and the broader lumps (about -1 to 1).
+fn drifts(p: Vec2) -> (f32, f32) {
+    let (a, b) = wind_axes(p);
+    let spacing = 1.0 + 0.35 * soft_noise(Vec2::new(a / 40.0 - 6.0, b / 25.0 + 2.0));
+    let wander = 3.0 * soft_noise(Vec2::new(a / 15.0 + 3.0, b / 6.0 - 2.0));
+    let ripple = (a / (1.9 * spacing) + wander).sin();
+    let lumps = soft_noise(Vec2::new(a / 21.0 + 5.0, b / 10.0 - 3.0));
+    (ripple, lumps)
+}
+
+/// The height of the snow's drifts over the ice at (x, z) (m, about ±0.05): the frozen lake's
+/// normal map.
+pub fn drift_height(x: f32, z: f32) -> f32 {
+    let (ripple, lumps) = drifts(Vec2::new(x, z));
+    0.018 * ripple + 0.035 * lumps
+}
+
 /// The frozen lake's top at (x, z), with the lakeside's rink, tracks, paths and huts if `l`.
 pub fn ice_at(x: f32, z: f32, l: Option<&Lakeside>) -> Ice {
     let p = Vec2::new(x, z);
     let (c, r) = lake_of(p);
     let shore = terrain::lake_factor(x, z);
 
-    // Snow, rippled across the wind (from the west-north-west) into low drifts.
-    let wind = Vec2::new(0.94, -0.34);
-    let (a, b) = (p.dot(wind), p.dot(wind.perp()));
-    let ripple = (a / 1.9 + 3.0 * gradient_noise(a / 15.0 + 3.0, b / 6.0 - 2.0)).sin();
-    // (Gradient noise on the wind's axes: value noise shows its grid across a flat white lake.)
-    let lumps =
-        0.6 * gradient_noise(a / 23.0 + 5.0, b / 11.0 - 3.0) + 0.4 * gradient_noise(b / 7.0 - 1.0, a / 9.0 + 2.0);
-    let drift = 0.97 + 0.06 * lumps + 0.03 * ripple;
+    // Snow, rippled across the wind into low drifts: brighter on their crests, and thinner, a
+    // little greyer, in broad patches where the wind has scoured it.
+    let (a, b) = wind_axes(p);
+    let (ripple, lumps) = drifts(p);
+    let thin = smoothstep(0.15, 0.6, soft_noise(p / 55.0 + Vec2::new(4.0, -7.0)));
+    let drift = (0.97 + 0.05 * lumps + 0.03 * ripple) * (1.0 - 0.09 * thin);
     let mut col = scale(SNOW, drift);
     let mut rough = 0.88;
 
@@ -107,12 +146,12 @@ pub fn ice_at(x: f32, z: f32, l: Option<&Lakeside>) -> Ice {
     // Wind-cleared ice, away from the shore: long patches along the wind, a skim of snow streaking
     // across them and thinning out at their edges.
     let field = fbm(a / 60.0 + 11.0, b / 24.0 - 5.0, 3);
-    let open = smoothstep(0.62, 0.68, field) * (1.0 - smoothstep(0.72, 0.84, shore));
-    let streak = smoothstep(0.45, 0.85, fbm(a / 7.0 + 1.0, b / 0.8, 2));
-    let skim = (streak * 0.55 + (1.0 - smoothstep(0.62, 0.67, field)) * 0.6).min(1.0);
+    let open = smoothstep(0.61, 0.69, field) * (1.0 - smoothstep(0.72, 0.84, shore));
+    let streak = smoothstep(0.1, 0.7, soft_noise(Vec2::new(a / 9.0 + 1.0, b / 2.2)));
+    let skim = (streak * 0.45 + (1.0 - smoothstep(0.61, 0.68, field)) * 0.6).min(1.0);
     let cleared = mix(CLEAR, scale(SNOW, 0.85), skim);
     col = mix(col, cleared, open);
-    rough += (0.10 + 0.6 * skim - rough) * open;
+    rough += (SWEPT_ROUGH + 0.5 * skim - rough) * open;
 
     // Pressure cracks: a grey line of slush, white where it crosses black ice, with the snow pushed
     // up in a low ridge either side.
@@ -152,6 +191,8 @@ pub fn ice_at(x: f32, z: f32, l: Option<&Lakeside>) -> Ice {
             col = mix(col, scale(TRODDEN, 0.8), groove * 0.8);
             rough -= 0.25 * lane;
         }
+        // Packed snow and scuffed ice where paths cross: smoother, but still no mirror.
+        rough = rough.max(SWEPT_ROUGH - 0.05);
         // The rink: swept black ice, the snow off it banked round it.
         let rink = l.rink;
         if rink.contains(p, 4.0) {
@@ -180,13 +221,13 @@ pub fn extent(centre: Vec2, radius: f32) -> (Vec2, f32) {
 /// Pixels across the lake's textures.
 pub const TEXELS: u32 = 2048;
 
-/// The lake's colour (sRGB) and roughness (linear, in green) textures, over [`extent`], `size`
-/// pixels across.
-pub fn textures(centre: Vec2, radius: f32, size: u32) -> (Image, Image) {
+/// The lake's colour (sRGB), roughness (linear, in green) and normal map (its drifts) textures,
+/// over [`extent`], `size` pixels across.
+pub fn textures(centre: Vec2, radius: f32, size: u32) -> (Image, Image, Image) {
     let (lo, side) = extent(centre, radius);
     let l = lakeside::lakeside().filter(|l| lake_of(l.rink.centre).0 == centre);
     let n = size as usize;
-    let mut px = vec![Ice { colour: [0.0; 3], rough: 0.0 }; n * n];
+    let mut px = vec![(Ice { colour: [0.0; 3], rough: 0.0 }, 0.0f32); n * n];
     let rows_per = n.div_ceil(crate::terrain_render::worker_threads());
     std::thread::scope(|s| {
         for (t, chunk) in px.chunks_mut(rows_per * n).enumerate() {
@@ -196,14 +237,27 @@ pub fn textures(centre: Vec2, radius: f32, size: u32) -> (Image, Image) {
                     let (row, col) = (t * rows_per + k / n, k % n);
                     let x = lo.x + (col as f32 + 0.5) / size as f32 * side;
                     let z = lo.y + (row as f32 + 0.5) / size as f32 * side;
-                    *out = ice_at(x, z, l);
+                    *out = (ice_at(x, z, l), drift_height(x, z));
                 }
             });
         }
     });
-    let colour = image(size, px.iter().map(|i| i.colour).collect(), true);
-    let rough = image(size, px.iter().map(|i| [0.0, i.rough, 0.0]).collect(), false);
-    (colour, rough)
+    let colour = image(size, px.iter().map(|i| i.0.colour).collect(), true);
+    let rough = image(size, px.iter().map(|i| [0.0, i.0.rough, 0.0]).collect(), false);
+    // The drifts' slopes (the texel is `side / size` metres), as a normal map in the mesh's
+    // tangent frame (u along x, v along z).
+    let h: Vec<f32> = px.iter().map(|i| i.1).collect();
+    let at = |x: usize, y: usize| h[y.min(n - 1) * n + x.min(n - 1)];
+    let k = size as f32 / side / 2.0;
+    let normals: Vec<[f32; 3]> = (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let dx = (at(x + 1, y) - at(x.saturating_sub(1), y)) * k;
+            let dy = (at(x, y + 1) - at(x, y.saturating_sub(1))) * k;
+            Vec3::new(-dx, -dy, 1.0).normalize().to_array().map(|c| c * 0.5 + 0.5)
+        })
+        .collect();
+    (colour, rough, image(size, normals, false))
 }
 
 /// The swept rink's ice: dark, with the faint white arcs skates scratch into it. Tiles; laid at
@@ -434,6 +488,62 @@ mod tests {
         }
     }
 
+    /// Even the swept ice is dusted and scuffed, not a mirror: off the rink nothing on the lake is
+    /// glossy enough to glare back at the low sun.
+    #[test]
+    fn nothing_but_the_rink_glares() {
+        let r = l().rink;
+        for j in -60..=60 {
+            for i in -60..=60 {
+                let p = LAKE_CENTER + Vec2::new(i as f32, j as f32) * LAKE_RADIUS / 60.0;
+                if terrain::lake_factor(p.x, p.y) > 1.0 || r.contains(p, 0.5) {
+                    continue;
+                }
+                let ice = ice_at(p.x, p.y, Some(l()));
+                assert!(ice.rough >= 0.3, "glossy ice at {p}: {ice:?}");
+            }
+        }
+    }
+
+    fn texel(img: &Image, size: u32, x: u32, y: u32) -> [u8; 4] {
+        let k = ((y * size + x) * 4) as usize;
+        let d = img.data.as_ref().unwrap();
+        [d[k], d[k + 1], d[k + 2], d[k + 3]]
+    }
+
+    /// The snow's drifts and grain (the normal map) and its colour are laid over the whole lake,
+    /// not tiled: no stretch of the lake repeats another a tile away, which from the air shows
+    /// as a checker.
+    #[test]
+    fn the_snow_does_not_repeat_across_the_lake() {
+        let size = 512u32;
+        let (colour, _, normals) = textures(LAKE_CENTER, LAKE_RADIUS, size);
+        let (_, side) = extent(LAKE_CENTER, LAKE_RADIUS);
+        let diff = |img: &Image, (dx, dy): (u32, u32)| {
+            let mut sum = 0.0f32;
+            let mut n = 0;
+            // The middle of the lake, clear of the shore.
+            for y in (size * 3 / 8..size * 5 / 8).step_by(3) {
+                for x in (size * 3 / 8..size * 5 / 8).step_by(3) {
+                    let (a, b) = (texel(img, size, x, y), texel(img, size, x + dx, y + dy));
+                    sum += (0..3).map(|i| (a[i] as f32 - b[i] as f32).abs()).sum::<f32>();
+                    n += 1;
+                }
+            }
+            sum / n as f32
+        };
+        let px = |m: f32| (m / side * size as f32).round() as u32;
+        for img in [&normals, &colour] {
+            let far = diff(img, (px(37.0), px(23.0)));
+            for lag in [6.0, 12.0, 24.0] {
+                for off in [(px(lag), 0), (0, px(lag))] {
+                    let near = diff(img, off);
+                    assert!(near > 0.5 * far, "it repeats {lag} m away ({off:?}): {near} against {far}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_textures_cover_the_lake_and_the_rink_tiles() {
         let (lo, side) = extent(LAKE_CENTER, LAKE_RADIUS);
@@ -442,7 +552,7 @@ mod tests {
             let (w, _) = lakeside::shore((deg as f32).to_radians());
             assert!(w.x > lo.x && w.y > lo.y && w.x < lo.x + side && w.y < lo.y + side, "the shore at {w} off the map");
         }
-        let (c, r) = textures(LAKE_CENTER, LAKE_RADIUS, 32);
+        let (c, r, _) = textures(LAKE_CENTER, LAKE_RADIUS, 32);
         assert_eq!(c.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
         assert_eq!(r.texture_descriptor.format, TextureFormat::Rgba8Unorm);
         let rink = rink_texture(64);

@@ -409,9 +409,9 @@ pub fn spawn_streetscape(
         perceptual_roughness: 0.9,
         ..default()
     });
-    commands.spawn((Name::new("fences"), rt(meshes.add(fences.wood), larch, Transform::IDENTITY)));
+    crate::model::spawn_tiled(commands, meshes, fences.wood, &larch, Name::new("fences"));
     if let Some(cap) = fences.snow {
-        commands.spawn((rt(meshes.add(cap), snow.clone(), Transform::IDENTITY), NotShadowCaster));
+        crate::model::spawn_tiled(commands, meshes, cap, &snow, (Name::new("fence snow"), NotShadowCaster));
     }
 
     // The low lamps along the walks: lit at dusk in winter, dark glass in summer's day.
@@ -469,7 +469,7 @@ pub fn spawn_streetscape(
     }
 
     if winter {
-        commands.spawn((Name::new("snow banks"), rt(meshes.add(bank_mesh(&bank_lines())), snow, Transform::IDENTITY)));
+        crate::model::spawn_tiled(commands, meshes, bank_mesh(&bank_lines()), &snow, Name::new("snow banks"));
     }
 }
 

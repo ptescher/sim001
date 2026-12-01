@@ -18,7 +18,7 @@ In winter it is a December afternoon: snow on the ground and the spruce, a froze
 
 ### The lakeside
 
-On the lake's south shore, west of the runway's approaches, there is a restaurant with a terrace over the water, two wooden jetties, a dark timber boathouse on stilts, and a path along the shore with benches. In summer people sunbathe on a little beach and swim off it, rowing and pedal boats are moored at the jetties, and a few drift and bob out on the water. In winter the lake is frozen: a rink is swept on the ice with skaters going round it, coloured ice-fishing huts stand out on it with people at their holes and sledge tracks out to them, the boats lie upside down on the shore under snow, the jetties are snowed over, and at dusk the restaurant and one of the huts are lit. Only the restaurant is solid for the drone.
+On the lake's south shore, west of the runway's approaches, there is a restaurant with a terrace over the water, two wooden jetties, a dark timber boathouse on stilts, and a path along the shore with benches. In summer people sunbathe on a little beach and swim off it, rowing and pedal boats are moored at the jetties, and a few drift and bob out on the water. In winter the lake is frozen and snowed on, with darker patches where the wind has swept the ice: a rink is swept on the ice with skaters going round it, coloured ice-fishing huts stand out on it with people at their holes and sledge tracks out to them, the boats lie upside down on the shore under snow, the jetties are snowed over, and at dusk the restaurant and one of the huts are lit. Only the restaurant is solid for the drone.
 
 ### The mountainside
 
@@ -26,7 +26,7 @@ Hiking trails leave the ends of the farm tracks and climb the slopes, zig-zaggin
 
 ### The mountain stream
 
-A stream rises in a gully high on the south-western mountains, comes down the slope in small cascades with white water, wanders across the valley floor west of the airfield (well clear of the runway and its approaches) between gravel banks lined with willows and alders, and runs into the lake at the west end of the lakeside. A timber footbridge carries the shore path over its mouth and another carries a hiking trail over it; a road or farm track that crosses it gets a stone or timber bridge, solid for the drone. In winter its banks are under snow and it is mostly frozen and snowed over, with dark open water here and there.
+A stream rises in a gully high on the south-western mountains, comes down the slope in small cascades with white water, wanders across the valley floor west of the airfield (well clear of the runway and its approaches) between gravel banks lined with willows and alders, and runs into the lake at the west end of the lakeside. A timber footbridge carries the shore path over its mouth and another carries a hiking trail over it; a road or farm track that crosses it gets a stone or timber bridge, solid for the drone. In winter its banks are under snow and, from the air, it is a dark winding line of open water with shelf ice along its edges and a snow bridge across it here and there.
 
 ## Real places
 
