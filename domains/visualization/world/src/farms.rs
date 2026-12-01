@@ -227,8 +227,54 @@ const HUTS: usize = 24;
 const HUTS_APART: f32 = 80.0;
 const COWS: usize = 12;
 
+fn sites() -> [Site; 3] {
+    [WEST, SOUTH, EAST].map(|(centre, dir)| Site { centre, dir: dir.normalize() })
+}
+
+/// The farm tracks and where they meet the roads.
+struct Tracks {
+    tracks: Vec<Vec<Vec2>>,
+    road: Vec<Vec2>,
+    joins: Vec2,
+    from_west: Vec2,
+    junction: Vec2,
+    out: Vec2,
+    side: Vec2,
+}
+
+/// The tracks: the west farm's out to the road to the field, and from the end of the cross
+/// street out to a junction where the south and the east farms' tracks part.
+fn tracks_of(road_to_field: &[(Vec2, Vec2)], cross: (Vec2, Vec2), sites: &[Site; 3]) -> Tracks {
+    let [west, south, east] = sites;
+    let road: Vec<Vec2> = road_to_field.iter().map(|s| s.0).chain(road_to_field.last().map(|s| s.1)).collect();
+    let joins = *road.iter().min_by(|a, b| a.distance(WEST_JOINS).total_cmp(&b.distance(WEST_JOINS))).unwrap();
+    let from_west = (west.out(60.0) - joins).normalize();
+    let to_road = curve(west.yard_end(), west.out(90.0), joins + from_west * 90.0, joins, 40);
+    let (street_end, street_far) = cross;
+    let out = (street_end - street_far).normalize();
+    let junction = street_end + out * JUNCTION_OUT;
+    let side = out.perp();
+    let from_town = curve(street_end, street_end + out * 60.0, junction - out * 60.0 + side * 12.0, junction, 24);
+    let to_farm = |s: &Site| curve(junction, junction + out * 40.0, s.out(70.0), s.yard_end(), 36);
+    let tracks = vec![to_road, from_town, to_farm(south), to_farm(east)];
+    Tracks { tracks, road, joins, from_west, junction, out, side }
+}
+
+/// The farms' ground plan, which the town keeps its houses off: the tracks (polylines) and the
+/// yards, the pasture and the meadow (closed rings), from the town's road to the field and its
+/// cross street, from which the tracks leave. The chapel stands beside the tracks' junction.
+pub fn ground_plan(road_to_field: &[(Vec2, Vec2)], cross: (Vec2, Vec2)) -> (Vec<Vec<Vec2>>, Vec<Vec<Vec2>>) {
+    let sites = sites();
+    let [west, south, _] = &sites;
+    let tracks = tracks_of(road_to_field, cross, &sites).tracks;
+    let mut rings: Vec<Vec<Vec2>> = sites.iter().map(|s| rect(|a, b| s.at(a, b), (-26.0, 28.0), (-15.0, 13.5))).collect();
+    rings.push(rect(|a, b| west.at(a, b), (-40.0, 50.0), (20.0, 85.0)));
+    rings.push(rect(|a, b| south.at(a, b), (-45.0, 45.0), (22.0, 80.0)));
+    (tracks, rings)
+}
+
 fn lay_out(v: &Village) -> Outskirts {
-    let sites = [WEST, SOUTH, EAST].map(|(centre, dir)| Site { centre, dir: dir.normalize() });
+    let sites = sites();
     let mut sheds = vec![];
     let mut yards = vec![];
     let mut tractors = vec![];
@@ -248,19 +294,7 @@ fn lay_out(v: &Village) -> Outskirts {
     }
     let [west, south, east] = &sites;
 
-    // The tracks: the west farm's out to the road to the field, and from the end of the cross
-    // street out to a junction where the south and the east farms' tracks part.
-    let road: Vec<Vec2> = v.road_to_field.iter().map(|s| s.0).chain(v.road_to_field.last().map(|s| s.1)).collect();
-    let joins = *road.iter().min_by(|a, b| a.distance(WEST_JOINS).total_cmp(&b.distance(WEST_JOINS))).unwrap();
-    let from_west = (west.out(60.0) - joins).normalize();
-    let to_road = curve(west.yard_end(), west.out(90.0), joins + from_west * 90.0, joins, 40);
-    let (street_end, street_far) = v.avenues[1];
-    let out = (street_end - street_far).normalize();
-    let junction = street_end + out * JUNCTION_OUT;
-    let side = out.perp();
-    let from_town = curve(street_end, street_end + out * 60.0, junction - out * 60.0 + side * 12.0, junction, 24);
-    let to_farm = |s: &Site| curve(junction, junction + out * 40.0, s.out(70.0), s.yard_end(), 36);
-    let tracks = vec![to_road, from_town, to_farm(south), to_farm(east)];
+    let Tracks { tracks, road, joins, from_west, junction, out, side } = tracks_of(&v.road_to_field, v.avenues[1], &sites);
 
     // A chapel beside the junction, away from the farms, its door to the tracks; a wayside cross
     // where the west farm's track meets the road.
