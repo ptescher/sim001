@@ -20,15 +20,19 @@ const LIFT_TOWARDS: Vec2 = Vec2::new(1400.0, 1450.0);
 /// The lift climbs this much (m) or runs this far (m), whichever comes first.
 const LIFT_RISE: f32 = 230.0;
 const LIFT_LENGTH: f32 = 1100.0;
-/// A pylon every this many metres, at least this tall (m); the cable hangs this far above a station.
+/// A pylon every this many metres, at least this tall (m); the cable hangs this far above a station,
+/// and at least this far (m) above the ground between supports, so that a chair clears it.
 const PYLON_EVERY: f32 = 110.0;
 const PYLON_MIN: f32 = 9.0;
+/// A pylon is raised up to this height (m) before another is put up beside it.
+const PYLON_TALL: f32 = 18.0;
+const CABLE_CLEARANCE: f32 = 7.0;
 const CABLE_ABOVE_STATION: f32 = 7.0;
 /// Half the width of a street (m), and of the piste.
 pub const STREET_HALF_WIDTH: f32 = 4.0;
 /// Half the width of a footpath (m).
 pub const PATH_HALF_WIDTH: f32 = 1.3;
-const PISTE_HALF_WIDTH: f32 = 30.0;
+pub const PISTE_HALF_WIDTH: f32 = 30.0;
 
 /// What a structure of the town is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,9 +81,24 @@ pub struct Lift {
 }
 
 impl Lift {
-    /// The cable's height (m) at a point `t` of the way from the bottom station to the top (0 to 1).
+    /// The cable's supports: (share of the way up, height), from the bottom station over each
+    /// pylon's top to the top station.
+    fn supports(&self) -> Vec<(f32, f32)> {
+        let (a, b) = (self.bottom.xz(), self.top.xz());
+        let length = a.distance(b);
+        let mut out = vec![(0.0, self.cable_bottom)];
+        out.extend(self.pylons.iter().map(|&(foot, h)| (foot.xz().distance(a) / length, foot.y + h)));
+        out.push((1.0, self.cable_top));
+        out
+    }
+
+    /// The cable's height (m) at a point `t` of the way from the bottom station to the top (0 to 1):
+    /// straight from one support to the next (it sags a little more as drawn).
     pub fn cable_at(&self, t: f32) -> f32 {
-        self.cable_bottom + (self.cable_top - self.cable_bottom) * t
+        let s = self.supports();
+        let i = s.partition_point(|&(f, _)| f <= t).clamp(1, s.len() - 1);
+        let ((f0, h0), (f1, h1)) = (s[i - 1], s[i]);
+        h0 + (h1 - h0) * ((t - f0) / (f1 - f0).max(1e-6)).clamp(0.0, 1.0)
     }
 }
 
@@ -345,15 +364,46 @@ fn lay_out() -> Village {
     let bottom = Vec3::new(foot.x, terrain::ground_height(foot.x, foot.y), foot.y);
     let top = Vec3::new(head.x, terrain::ground_height(head.x, head.y), head.y);
     let (cable_bottom, cable_top) = (bottom.y + CABLE_ABOVE_STATION, top.y + CABLE_ABOVE_STATION);
+    // The pylons follow the slope, each as short as it can be while the cable clears the ground
+    // from one support to the next: raised a metre at a time where a span runs too low.
     let spans = (length / PYLON_EVERY).round().max(1.0) as u32;
-    let mut pylons = vec![];
-    for k in 1..spans {
-        let f = k as f32 / spans as f32;
-        let p = foot + dir * length * f;
-        let ground = terrain::ground_height(p.x, p.y);
-        let cable = cable_bottom + (cable_top - cable_bottom) * f;
-        let height = (cable + 1.0 - ground).max(PYLON_MIN);
-        pylons.push((Vec3::new(p.x, ground, p.y), height));
+    let mut pylons: Vec<(Vec3, f32)> = (1..spans)
+        .map(|k| {
+            let p = foot + dir * length * k as f32 / spans as f32;
+            (Vec3::new(p.x, terrain::ground_height(p.x, p.y), p.y), PYLON_MIN)
+        })
+        .collect();
+    for _ in 0..200 {
+        let lift = Lift { bottom, top, pylons: pylons.clone(), cable_bottom, cable_top };
+        let mut low = None;
+        for k in 0..=200 {
+            let t = k as f32 / 200.0;
+            let p = foot + dir * length * t;
+            // Lower by the stations, where the chairs come down to the skiers.
+            let from_station = (t * length).min((1.0 - t) * length);
+            let clearance = (4.0 + from_station * 0.1).min(CABLE_CLEARANCE);
+            if lift.cable_at(t) < terrain::ground_height(p.x, p.y) + clearance {
+                low = Some(t);
+                break;
+            }
+        }
+        let Some(t) = low else { break };
+        // Raise the pylons either side of the low point, up to a height; past it, a new pylon at
+        // the low point, if the supports either side are far enough off.
+        let i = pylons.partition_point(|(f, _)| f.xz().distance(foot) / length <= t);
+        let before = if i == 0 { 0.0 } else { pylons[i - 1].0.xz().distance(foot) / length };
+        let after = pylons.get(i).map_or(1.0, |p| p.0.xz().distance(foot) / length);
+        let tall = [i.wrapping_sub(1), i].iter().all(|&j| pylons.get(j).is_none_or(|p| p.1 >= PYLON_TALL));
+        if tall && (t - before).min(after - t) * length > 25.0 {
+            let p = foot + dir * length * t;
+            pylons.insert(i, (Vec3::new(p.x, terrain::ground_height(p.x, p.y), p.y), PYLON_MIN));
+        } else {
+            for j in [i.wrapping_sub(1), i] {
+                if let Some(p) = pylons.get_mut(j) {
+                    p.1 += 1.0;
+                }
+            }
+        }
     }
     structures.push(bottom_station);
     structures.push(top_station);
@@ -911,7 +961,7 @@ mod tests {
     }
 
     /// The lift climbs the slope behind the town, its cable never touches the ground, and its
-    /// pylons are spread along it.
+    /// pylons are spread along it, following the slope.
     #[test]
     fn the_lift_climbs_the_slope_and_its_cable_clears_the_ground() {
         let v = layout();
@@ -925,7 +975,8 @@ mod tests {
             assert!(l.cable_at(t) > terrain::ground_height(p.x, p.y) + 2.0, "the cable touches the ground at {p}");
         }
         for &(foot, h) in &l.pylons {
-            assert!(h >= PYLON_MIN);
+            // Pylons follow the slope: none towers over the others.
+            assert!((PYLON_MIN..30.0).contains(&h), "a pylon {h:.0} m tall: {:?}", l.pylons);
             assert!((foot.y - terrain::ground_height(foot.x, foot.z)).abs() < 0.01, "a pylon's foot is on the ground");
         }
     }
