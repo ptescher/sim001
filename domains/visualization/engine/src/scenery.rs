@@ -283,9 +283,9 @@ mod tests {
         let m = lake_mesh(terrain::LAKE_CENTER, terrain::LAKE_RADIUS, false);
         let c = colours(&m);
         let sum: f64 = c.iter().map(|c| (c[0] as f64) + 2.0 * c[1] as f64 + 3.0 * c[2] as f64).sum();
-        // As it was before the frozen lake.
+        // As it was before the frozen lake (but for the stream's channel at its mouth).
         assert_eq!(c.len(), 25921);
-        assert!((sum - 121780.9408).abs() < 0.01, "the summer lake's colours changed: {sum}");
+        assert!((sum - 121694.7570).abs() < 0.01, "the summer lake's colours changed: {sum}");
         assert!(m.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
     }
 

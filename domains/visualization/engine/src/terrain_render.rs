@@ -89,7 +89,12 @@ const F_SNOW: usize = 13;
 const F_CANOPY: usize = 14;
 const F_DOWN_X: usize = 15;
 const F_DOWN_Z: usize = 16;
-const NF: usize = 17;
+/// How far from the stream's water's edge (m; past `STREAM_FAR`, or no stream near), and its
+/// water's level there.
+const F_STREAM: usize = 17;
+const F_STREAM_LEVEL: usize = 18;
+const NF: usize = 19;
+const STREAM_FAR: f32 = 8.0;
 
 /// Which way is downhill at (x, z), on the ground, seen at the scale of a rock face (60 m), not
 /// of every bump in it.
@@ -123,6 +128,11 @@ fn coarse_fields(x: f32, z: f32, h: f32, n: Vec3) -> [f32; NF] {
         };
     }
     f[F_CANOPY] = terrain::canopy(x, z);
+    f[F_STREAM] = STREAM_FAR;
+    if let Some((d, n)) = visualization_world::stream::stream().and_then(|s| s.nearest(Vec2::new(x, z))) {
+        f[F_STREAM] = (d - n.half_width).min(STREAM_FAR);
+        f[F_STREAM_LEVEL] = n.surface;
+    }
     f[F_MOSS] = if f[F_FOREST] > 0.0 { smoothstep(0.55, 0.75, fbm(x / 6.0 + 9.0, z / 6.0, 3)) } else { 0.0 };
     f[F_DRIFT] = smoothstep(0.50, 0.75, fbm(x / 18.0 + 3.0, z / 18.0 - 8.0, 3));
     f[F_KIND] = fbm(x / 40.0 - 2.0, z / 40.0 + 5.0, 2);
@@ -298,6 +308,17 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
             let wet = 1.0 - smoothstep(0.04, 0.30 + 0.1 * wobble, above);
             c = mix(c, scale([0.028, 0.030, 0.012], 0.8 + 0.4 * blade.abs()), wet);
         }
+    }
+
+    // The stream's banks: gravel and stones down to the water, dark and wet at its edge.
+    if f[F_STREAM] < 3.0 {
+        let wobble = gradient_noise(x * 0.7, z * 0.7) * 0.5;
+        let cell = terrain::hash_pub((x * 4.0).floor() as i32, (z * 4.0).floor() as i32);
+        let stone = scale(mix([0.13, 0.12, 0.10], [0.24, 0.22, 0.19], cell), 0.8 + 0.3 * blade.abs());
+        let bank = 1.0 - smoothstep(1.0, 2.8, f[F_STREAM] + wobble);
+        c = mix(c, stone, bank);
+        let wet = 1.0 - smoothstep(0.05, 0.4, f[F_H] - f[F_STREAM_LEVEL]);
+        c = mix(c, scale(stone, 0.4), wet * bank);
     }
 
     // A summer meadow under a high sun is a warm yellow-green, less saturated than paint: warm

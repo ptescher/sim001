@@ -269,11 +269,11 @@ pub fn lake_factor(x: f32, z: f32) -> f32 {
 }
 
 pub fn ground_height(x: f32, z: f32) -> f32 {
-    crate::village::benched(x, z, natural_height(x, z))
+    crate::village::benched(x, z, crate::stream::carved(x, z, natural_height(x, z)))
 }
 
-/// The ground as the land lies, before the town's lift cuts a bench into the slope for its top
-/// station (`village::benched`).
+/// The ground as the land lies, before the stream cuts its channel (`stream::carved`) and the
+/// town's lift cuts a bench into the slope for its top station (`village::benched`).
 pub fn natural_height(x: f32, z: f32) -> f32 {
     if let Some(r) = real() {
         return r.height(x, z);
@@ -363,7 +363,10 @@ pub struct Plant {
 /// Deterministic tree scatter. Keeps the field, runway approaches and lake clear.
 /// Probability of a tree at a spot: patchy woods plus a ring around the field edge.
 pub fn forest_density(x: f32, z: f32) -> f32 {
-    wild_forest(x, z) - 3.0 * crate::farms::clearing(x, z) - 3.0 * crate::trails::clearing(x, z)
+    wild_forest(x, z)
+        - 3.0 * crate::farms::clearing(x, z)
+        - 3.0 * crate::trails::clearing(x, z)
+        - 3.0 * crate::stream::clearing(x, z)
 }
 
 /// [`forest_density`] without the farms' clearings, by which the farms are laid out.
@@ -538,7 +541,7 @@ pub fn undergrowth() -> Vec<Plant> {
             }
             let h = ground_height(x, z);
             let slope = 1.0 - ground_normal(x, z).y;
-            if h <= WATER_LEVEL + 0.2 || slope > 0.5 {
+            if h <= WATER_LEVEL + 0.2 || slope > 0.5 || crate::stream::clearing(x, z) > 0.3 {
                 continue;
             }
             let lake = lake_factor(x, z);
@@ -580,6 +583,8 @@ pub fn undergrowth() -> Vec<Plant> {
             }
         }
     }
+    // Willows and alders along the stream.
+    out.extend(crate::stream::shrubs());
     out
 }
 
@@ -646,6 +651,7 @@ pub fn buildings() -> Vec<Building> {
     all.extend(crate::farms::buildings());
     all.extend(crate::lakeside::buildings());
     all.extend(crate::trails::buildings());
+    all.extend(crate::stream::buildings());
     all
 }
 

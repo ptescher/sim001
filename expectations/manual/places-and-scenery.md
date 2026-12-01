@@ -22,6 +22,10 @@ On the lake's south shore, west of the runway's approaches, there is a restauran
 
 Hiking trails leave the ends of the farm tracks and climb the slopes, zig-zagging in switchbacks where the ground is steep: one behind the lift to an alpine hut and on to a summit with a wooden cross, one on the far side of the valley up to a high pasture and a viewpoint with a cross and a bench. Red-white-red waymarks are painted on rocks and posts beside them, and yellow signposts stand where they start, meet and end. The hut has a stone ground floor, timber above, shutters, a flag, and a terrace with tables and parasols in summer; a goods cableway runs down from it over steel pylons to a shed on the valley floor. Log shepherds' huts with dry-stone pens stand on the high pastures, and cairns mark the high ground. In winter the trails are faint snowshoe tracks, snow lies on the walls and roofs, and the hut's windows are lit at dusk. The hut, the shepherds' huts, the cableway's pylons and its shed are solid for the drone; its cable is not.
 
+### The mountain stream
+
+A stream rises in a gully high on the south-western mountains, comes down the slope in small cascades with white water, wanders across the valley floor west of the airfield (well clear of the runway and its approaches) between gravel banks lined with willows and alders, and runs into the lake at the west end of the lakeside. A timber footbridge carries the shore path over its mouth and another carries a hiking trail over it; a road or farm track that crosses it gets a stone or timber bridge, solid for the drone. In winter its banks are under snow and it is mostly frozen and snowed over, with dark open water here and there.
+
 ## Real places
 
 Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:

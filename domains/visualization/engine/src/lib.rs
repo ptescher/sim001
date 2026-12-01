@@ -48,6 +48,7 @@ pub mod scenery;
 pub mod sensor;
 pub mod shade;
 pub mod skylight;
+pub mod stream;
 pub mod streetscape;
 pub mod terrain_render;
 pub mod theme;
@@ -185,6 +186,7 @@ impl Plugin for EnginePlugin {
                     model::sync_plane,
                     field::update_windsock,
                     scenery::animate_scenery,
+                    stream::flow,
                     people::move_people,
                     traffic::move_traffic,
                     camera::unpark_main_camera,
