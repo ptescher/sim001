@@ -327,6 +327,10 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     c = mix([lum, lum, lum], [c[0] * 1.25, c[1], c[2] * 0.9], 0.88);
     // The ski run, mown (under the snow in winter).
     c = crate::piste::paint_summer(c, x, z);
+    // The loop over the meadows, mown, worn bare down its middle (under the snow in winter).
+    if !crate::environment::winter() {
+        c = crate::recreation::paint_summer(c, x, z);
+    }
 
     // The village's asphalt streets and paved square, with gravel at their edges.
     let paved = visualization_world::village::paved(x, z);
@@ -373,6 +377,8 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, bla
     let c = mix(c, snow, cover);
     // The ski run, groomed, and ski tracks under the lift.
     let c = crate::piste::paint_winter(c, x, z);
+    // The cross-country trail and the sledging hill.
+    let c = crate::recreation::paint_winter(c, x, z);
     // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.
     let packed = smoothstep(0.62, 0.8, fbm(x / 3.0 + 7.0, z / 3.0 - 2.0, 2)) * 0.35;
     let road = mix(scale([0.10, 0.095, 0.09], 0.9 + 0.2 * blade.abs()), [0.55, 0.56, 0.58], packed);
@@ -917,10 +923,12 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
     let path = 1.0 - smoothstep(0.6, 1.1, seg_dist(p, pilot, Vec2::new(34.0, 36.0)) + wobble);
     let pad = 1.0 - smoothstep(2.5, 4.5, p.distance(pilot) + wobble * 2.0);
     let rock = smoothstep(0.30, 0.45, slope) + smoothstep(180.0, 240.0, h);
-    let bare = path.max(pad).max(rock).clamp(0.0, 1.0);
+    // The loop over the meadows: worn bare down its middle, mown short either side.
+    let (worn, mown) = crate::recreation::mown(x, z);
+    let bare = path.max(pad).max(rock).max(worn).clamp(0.0, 1.0);
     let dryness = smoothstep(0.35, 0.75, fbm(x / 90.0 + 7.0, z / 90.0 - 3.0, 4));
     let meadow_h = 0.22 + 0.25 * fbm(x / 9.0, z / 9.0, 2);
-    let height = meadow_h + (0.075 - meadow_h) * field;
+    let height = meadow_h + (0.075 - meadow_h) * field.max(mown);
     // Grass grows in the light: in the gaps between the crowns, hardly under them.
     let density = (1.0 - bare) * (9.0 + 9.0 * field) * (1.0 - 0.25 * forest) * (1.0 - 0.9 * terrain::canopy(x, z));
     let drift = smoothstep(0.50, 0.75, fbm(x / 18.0 + 3.0, z / 18.0 - 8.0, 3)) * (1.0 - field) * (1.0 - forest);
