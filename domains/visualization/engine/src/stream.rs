@@ -4,8 +4,9 @@
 //! In summer the water is a ribbon along the channel a little below its banks, its ripples
 //! drifting down the stream (the material's UVs scroll along it, `flow`), with white water where
 //! it comes down its cascades. It runs out at the lake's own level, where the lake's surface takes
-//! over. In winter it is frozen and snowed over, banks and all, with dark open water here and
-//! there where it runs too fast to freeze.
+//! over. In winter its banks are under snow and it shows from the air as a real mountain stream
+//! does: a dark winding line of open water down its middle, shelf ice along its edges, and here
+//! and there, where it runs slow, a snow bridge across it.
 //!
 //! The bridges: a stone road bridge with parapets, a timber track bridge with kerbs, timber
 //! footbridges with handrails; snow on their decks in winter.
@@ -46,11 +47,48 @@ pub fn wet_nodes(nodes: &[Node]) -> &[Node] {
     &nodes[..(shore + 2).min(nodes.len())]
 }
 
-/// Whether, in winter, the stream is open water at node `k` (`a` across it, -1 to 1): where it runs
-/// fast, in patches along it, and more in its middle than at its edges.
-pub fn open_in_winter(k: &Node, a: f32) -> bool {
-    let patch = terrain::fbm(k.along / 22.0 + 3.0, 7.5, 2) + 0.25 * k.fall.min(1.0);
-    patch - 0.12 * a * a > 0.6
+/// What covers the stream in winter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// Open water: it runs too fast to freeze.
+    Open,
+    /// Shelf ice grown out from the banks: grey, the snow blown off it.
+    Ice,
+    /// Snow lying on ice that has bridged the stream.
+    Snow,
+}
+
+impl Cover {
+    /// Its colour (linear) and how far over the water's level it lies (m).
+    pub fn colour(self) -> [f32; 4] {
+        match self {
+            Cover::Open => [0.012, 0.016, 0.018, 1.0],
+            Cover::Ice => [0.30, 0.36, 0.42, 1.0],
+            Cover::Snow => [0.74, 0.78, 0.84, 1.0],
+        }
+    }
+
+    fn lift(self) -> f32 {
+        match self {
+            Cover::Open => LIFT,
+            Cover::Ice => LIFT + 0.04,
+            Cover::Snow => SNOW_BRIDGE,
+        }
+    }
+}
+
+/// What covers the stream in winter at node `k` (`a` across it, -1 to 1): open water down its
+/// middle, shelf ice at its edges (wider where it runs slow), and a snow bridge right across it in
+/// a few slow stretches.
+pub fn cover_in_winter(k: &Node, a: f32) -> Cover {
+    let fast = (k.fall / WHITE_WATER).min(1.0);
+    let calm = terrain::fbm(k.along / 22.0 + 3.0, 7.5, 2) - 0.3 * fast;
+    if calm > 0.66 {
+        return Cover::Snow;
+    }
+    // The shelf ice reaches in from the banks by a share of the width that wanders along it.
+    let shelf = 0.55 + 0.4 * terrain::fbm(k.along / 9.0 - 4.0, 2.5, 2) - 0.35 * fast + 0.2 * calm;
+    if a.abs() > 1.0 - shelf.clamp(0.1, 0.75) { Cover::Ice } else { Cover::Open }
 }
 
 /// A ribbon along `nodes`, `ACROSS` vertices across the water (a little wider: the banks hide its
@@ -149,14 +187,10 @@ pub fn spawn_stream(
     let winter = crate::environment::winter();
     let all = |_: &Node, _: &Node| true;
     if winter {
-        // Frozen and snowed over; open water, dark, where it runs too fast to freeze.
-        let mesh = ribbon(
-            nodes,
-            |k, a| k.surface + if open_in_winter(k, a) { LIFT } else { SNOW_BRIDGE },
-            all,
-            |k, a| if open_in_winter(k, a) { [0.025, 0.03, 0.035, 1.0] } else { [0.70, 0.75, 0.82, 1.0] },
-        );
-        let mat = materials.add(StandardMaterial { perceptual_roughness: 0.55, reflectance: 0.4, ..default() });
+        // Open water down its middle, ice at its edges, snow bridges here and there.
+        let mesh =
+            ribbon(nodes, |k, a| k.surface + cover_in_winter(k, a).lift(), all, |k, a| cover_in_winter(k, a).colour());
+        let mat = materials.add(StandardMaterial { perceptual_roughness: 0.4, reflectance: 0.3, ..default() });
         if let Some(mesh) = mesh {
             commands.spawn(rt(meshes.add(mesh), mat, Transform::IDENTITY));
         }
@@ -384,12 +418,35 @@ mod tests {
         assert!(quads > 20 && quads < all / 2, "{quads} of {all} quads are white water");
     }
 
-    /// In winter it is mostly snowed over, with open water in places.
+    fn lum(c: [f32; 4]) -> f32 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// In winter it is a dark winding line of open water down its middle, with shelf ice at its
+    /// edges and a few snow bridges across it: from the air it is much darker than the snow round
+    /// it, as a real winter stream is.
     #[test]
-    fn in_winter_it_is_mostly_frozen_with_open_water_in_places() {
+    fn in_winter_it_is_a_dark_line_of_open_water_with_ice_at_its_edges() {
         let n = nodes();
-        let open = n.iter().filter(|k| open_in_winter(k, 0.0)).count() as f32 / n.len() as f32;
-        assert!(open > 0.05 && open < 0.4, "{:.0}% open", open * 100.0);
+        let share = |a: f32, c: Cover| n.iter().filter(|k| cover_in_winter(k, a) == c).count() as f32 / n.len() as f32;
+        let open = share(0.0, Cover::Open);
+        assert!(open > 0.75, "{:.0}% of its middle is open", open * 100.0);
+        let bridged = share(0.0, Cover::Snow);
+        assert!(bridged > 0.03 && bridged < 0.2, "{:.0}% of it is snowed over", bridged * 100.0);
+        let edge_ice = share(1.0, Cover::Ice) + share(1.0, Cover::Snow);
+        assert!(edge_ice > 0.8, "{:.0}% of its edges are ice", edge_ice * 100.0);
+        // Ice darker than the snow and paler than the water.
+        let (water, ice, snow) = (lum(Cover::Open.colour()), lum(Cover::Ice.colour()), lum(Cover::Snow.colour()));
+        assert!(water < 0.05 && water < ice && ice < 0.7 * snow, "{water} {ice} {snow}");
+        // Seen from above, across its width, it is far darker than the snow on its banks.
+        let mean = n
+            .iter()
+            .flat_map(|k| {
+                (0..ACROSS).map(move |j| lum(cover_in_winter(k, 2.0 * j as f32 / (ACROSS - 1) as f32 - 1.0).colour()))
+            })
+            .sum::<f32>()
+            / (n.len() * ACROSS) as f32;
+        assert!(mean < 0.45 * snow, "the stream's mean albedo {mean} against the snow's {snow}");
     }
 
     /// The bridges' decks are at their roads' level, and in winter snow lies on them.
