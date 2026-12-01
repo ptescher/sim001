@@ -174,6 +174,90 @@ impl Lift {
     }
 }
 
+/// The top station's bench: where the slope is gentlest near the height the lift climbs to, a level
+/// shelf cut into the mountainside (cut on the uphill side, filled on the downhill one, with banks
+/// round it) for the terminal, the restaurant and its terrace, as real summit stations stand on a
+/// shoulder of the slope. In the top station's frame ([`Lift::at_station`]) it is level from
+/// `BENCH_OUT.0` to `.1` and `BENCH_ACROSS.0` to `.1`, and blends into the slope over `BENCH_BANK`.
+#[derive(Clone, Copy, Debug)]
+pub struct Bench {
+    /// The lift's foot, its direction up the slope and its length (m), to the top bullwheel.
+    pub foot: Vec2,
+    pub dir: Vec2,
+    pub length: f32,
+    /// The level of the shelf (m).
+    pub height: f32,
+}
+
+pub const BENCH_OUT: (f32, f32) = (-11.0, 31.0);
+pub const BENCH_ACROSS: (f32, f32) = (-9.0, 15.0);
+pub const BENCH_BANK: f32 = 24.0;
+
+static BENCH: OnceLock<Bench> = OnceLock::new();
+
+/// The lift's line, worked out on the ground as it lies (`terrain::natural_height`): from the
+/// town's north-east edge toward the slope, the top where the land is gentlest among the places
+/// that have climbed about `LIFT_RISE`, the bench at the natural ground's height there.
+fn bench_of() -> Bench {
+    *BENCH.get_or_init(|| {
+        let along = Vec2::new(1.0, 0.35).normalize();
+        let foot = CENTRE + along * 250.0 + along.perp() * 90.0;
+        let dir = (LIFT_TOWARDS - foot).normalize();
+        let natural = |p: Vec2| terrain::natural_height(p.x, p.y);
+        let h0 = natural(foot);
+        let at = |t: f32, out: f32, across: f32| station_point(foot + dir * t, dir, 1, out, across);
+        // How much the ground rises and falls under the bench: what would have to be cut and filled.
+        let spread = |t: f32| {
+            let mut hs = vec![];
+            for i in 0..=6 {
+                for j in 0..=4 {
+                    let out = BENCH_OUT.0 + (BENCH_OUT.1 - BENCH_OUT.0) * i as f32 / 6.0;
+                    let across = BENCH_ACROSS.0 + (BENCH_ACROSS.1 - BENCH_ACROSS.0) * j as f32 / 4.0;
+                    hs.push(natural(at(t, out, across)));
+                }
+            }
+            hs.iter().fold(f32::MIN, |a, &b| a.max(b)) - hs.iter().fold(f32::MAX, |a, &b| a.min(b))
+        };
+        let mut best: Option<(f32, f32)> = None;
+        let mut t = 300.0;
+        // The highest the line has climbed so far: the top is never below a ridge it crossed.
+        let mut highest = f32::MIN;
+        while t < LIFT_LENGTH {
+            let rise = natural(foot + dir * t) - h0;
+            highest = highest.max(rise);
+            if (LIFT_RISE - 40.0..LIFT_RISE + 40.0).contains(&rise) && rise > highest - 3.0 {
+                let s = spread(t);
+                if best.is_none_or(|(_, b)| s < b) {
+                    best = Some((t, s));
+                }
+            }
+            t += 5.0;
+        }
+        let length = best.map_or(LIFT_LENGTH, |b| b.0);
+        let mid = at(length, (BENCH_OUT.0 + BENCH_OUT.1) / 2.0, (BENCH_ACROSS.0 + BENCH_ACROSS.1) / 2.0);
+        Bench { foot, dir, length, height: natural(mid) }
+    })
+}
+
+/// The ground at (x, z), `natural` as the land lies, with the top station's bench cut into it.
+pub fn benched(x: f32, z: f32, natural: f32) -> f32 {
+    if !crate::environment::has_village() {
+        return natural;
+    }
+    let b = bench_of();
+    let head = b.foot + b.dir * b.length;
+    let d = Vec2::new(x, z) - head;
+    // Out toward the bottom station, across to the right looking up.
+    let (out, across) = (-d.dot(b.dir), d.dot(b.dir.perp()));
+    let gap = |v: f32, (lo, hi): (f32, f32)| (lo - v).max(v - hi).max(0.0);
+    let off = gap(out, BENCH_OUT).hypot(gap(across, BENCH_ACROSS));
+    if off >= BENCH_BANK {
+        return natural;
+    }
+    let w = 1.0 - terrain::smoothstep(0.0, BENCH_BANK, off);
+    natural + (b.height - natural) * w
+}
+
 fn station_point(wheel: Vec2, dir: Vec2, end: usize, out: f32, across: f32) -> Vec2 {
     let toward = if end == 0 { dir } else { -dir };
     wheel + toward * out + dir.perp() * across
@@ -447,28 +531,17 @@ fn lay_out() -> Village {
         }
     }
 
-    // The chairlift, from the town's north-east edge up the slope: the top station where it has
-    // climbed LIFT_RISE, or LIFT_LENGTH out.
-    let foot = CENTRE + along * 250.0 + across * 90.0;
-    let dir = (LIFT_TOWARDS - foot).normalize();
-    let h0 = terrain::ground_height(foot.x, foot.y);
-    let mut length = LIFT_LENGTH;
-    let mut t = 0.0;
-    while t < LIFT_LENGTH {
-        let p = foot + dir * t;
-        if terrain::ground_height(p.x, p.y) - h0 >= LIFT_RISE {
-            length = t;
-            break;
-        }
-        t += 5.0;
-    }
+    // The chairlift, from the town's north-east edge up the slope to its top station, on the bench
+    // cut for it (`Bench`).
+    let b = bench_of();
+    let (foot, dir, length) = (b.foot, b.dir, b.length);
     let head = foot + dir * length;
     let lift_yaw = yaw_of(dir);
     let bottom = Vec3::new(foot.x, terrain::ground_height(foot.x, foot.y), foot.y);
     let top = Vec3::new(head.x, terrain::ground_height(head.x, head.y), head.y);
     // Each station's deck is level with the highest ground under it, so that the chairs come round
-    // at knee height over it and nowhere scrape the snow; where the ground falls away it stands on
-    // a footing (a plinth of stone at the top).
+    // at knee height over it and nowhere scrape the snow; it stands on a low footing (the top one
+    // on its bench).
     let wheels = [foot, head];
     let under_deck = |end: usize| {
         let mut hs = vec![];
@@ -1179,6 +1252,41 @@ mod tests {
         let (up, toward) = (l.at_station(0, 0.0, 1.0) - l.bottom.xz(), l.at_station(0, 1.0, 0.0) - l.bottom.xz());
         assert!(up.perp_dot(toward).abs() > 0.99 && toward.dot(l.dir()) > 0.99);
         assert!(l.at_station(1, 1.0, 0.0).distance(l.bottom.xz()) < l.top.xz().distance(l.bottom.xz()));
+    }
+
+    /// The top station stands on a level bench cut into the slope, as summit stations stand on a
+    /// shoulder: the ground under the terminal, the restaurant and its terrace is gentle (under
+    /// 15 degrees), and each station's deck is within two metres of the ground all over.
+    #[test]
+    fn the_top_station_stands_on_a_bench_and_the_decks_sit_low() {
+        let v = layout();
+        let l = &v.lift;
+        let g = |p: Vec2| terrain::ground_height(p.x, p.y);
+        for i in 0..=20 {
+            for j in 0..=12 {
+                let out = BENCH_OUT.0 + (BENCH_OUT.1 - BENCH_OUT.0) * i as f32 / 20.0;
+                let across = BENCH_ACROSS.0 + (BENCH_ACROSS.1 - BENCH_ACROSS.0) * j as f32 / 12.0;
+                let p = l.at_station(1, out, across);
+                let slope = ((g(p + Vec2::X) - g(p - Vec2::X)) / 2.0).hypot((g(p + Vec2::Y) - g(p - Vec2::Y)) / 2.0);
+                assert!(
+                    slope.atan().to_degrees() < 15.0,
+                    "the slope is {:.0} degrees at {out}, {across}",
+                    slope.atan().to_degrees()
+                );
+            }
+        }
+        for end in 0..2 {
+            for i in 0..=30 {
+                for j in 0..=22 {
+                    let out = DECK_OUT.0 + (DECK_OUT.1 - DECK_OUT.0) * i as f32 / 30.0;
+                    let across = DECK_ACROSS * (j as f32 / 11.0 - 1.0);
+                    let under = l.decks[end] - g(l.at_station(end, out, across));
+                    assert!(under < 2.0, "station {end}'s deck is {under:.1} m over the ground at {out}, {across}");
+                }
+            }
+        }
+        // The piste still runs from the top station down to the town's edge.
+        assert!(v.piste.0.distance(l.top.xz()) < 60.0 && v.piste.1.distance(l.bottom.xz()) < 60.0);
     }
 
     /// At the bottom station a queue snakes between posts and ropes to the gates, a walk from the

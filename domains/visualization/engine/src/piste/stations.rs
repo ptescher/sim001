@@ -6,9 +6,9 @@
 //! At the bottom: a loading carpet up to a yellow line, four gates behind it, and a queue that
 //! snakes between posts and belts back from the gates, with people waiting in it; the lift's name
 //! over the terminal, the operator's glazed booth, the ticket hut ("KASSE") with a lit window by
-//! the queue, a piste map and ski racks. At the top: the deck on a stone plinth (the slope there
-//! is steep), an unloading ramp off to the side, and the restaurant's sun terrace on stilts with
-//! deck chairs and umbrellas.
+//! the queue, a piste map and ski racks. At the top, on the level bench cut into the slope for it
+//! (`village::Bench`): the terminal, an unloading ramp off to the side, and the restaurant's sun
+//! terrace with deck chairs and umbrellas.
 
 use super::{CableLoop, Parts, colour};
 use crate::model::rt;
@@ -350,8 +350,8 @@ pub fn spawn_stations(
         let rot = st.rot();
         let d = st.deck;
 
-        // The deck: a slab level with the highest ground under it, on a footing (a stone plinth
-        // where the slope falls away), its top packed snow in winter and planks in summer.
+        // The deck: a slab level with the highest ground under it, on a low footing, its top
+        // packed snow in winter and planks in summer.
         let corners = |o: (f32, f32), a: (f32, f32), up: f32| {
             [st.at(o.0, a.0, up), st.at(o.1, a.0, up), st.at(o.1, a.1, up), st.at(o.0, a.1, up)]
         };
@@ -369,28 +369,6 @@ pub fn spawn_stations(
         let body = if end == 1 { i_stone } else { i_concrete };
         by[body].1.prism(top, top.map(|q| q.with_y(low)));
         by[i_deck].1.plate(corners(footprint.0, footprint.1, 0.0), 0.08);
-        // Where the plinth stands storeys tall (at the top, on the steep slope) it is the station's
-        // building: the drive's machine room and the staff's rooms, rows of windows in its walls.
-        let faces = [
-            ((DECK_OUT.0, -DECK_ACROSS), (DECK_OUT.1, -DECK_ACROSS), st.v(0.0, -1.0), Vec3::new(1.3, 1.2, 0.1)),
-            ((DECK_OUT.0, DECK_ACROSS), (DECK_OUT.1, DECK_ACROSS), st.v(0.0, 1.0), Vec3::new(1.3, 1.2, 0.1)),
-            ((DECK_OUT.0, -DECK_ACROSS), (DECK_OUT.0, DECK_ACROSS), st.v(-1.0, 0.0), Vec3::new(0.1, 1.2, 1.3)),
-            ((DECK_OUT.1, -DECK_ACROSS), (DECK_OUT.1, DECK_ACROSS), st.v(1.0, 0.0), Vec3::new(0.1, 1.2, 1.3)),
-        ];
-        for (a, b, n, size) in faces {
-            let len = Vec2::new(b.0 - a.0, b.1 - a.1).length();
-            let count = (len / 2.6).floor() as usize;
-            for k in 0..count {
-                let f = (k as f32 + 0.5) / count as f32;
-                let (o, c) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-                let g = st.ground(o, c, 0.0).y;
-                let mut up = -2.2;
-                while d + up - 0.7 > g + 0.6 {
-                    by[i_glass].1.cube(st.at(o, c, up) + n * 0.03, size, rot);
-                    up -= 3.2;
-                }
-            }
-        }
 
         // The terminal: four steel columns and a frame at the eaves, a low gabled roof over the
         // bullwheel, the drive under its ridge and the wheel hung from it.
