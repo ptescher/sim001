@@ -254,7 +254,8 @@ pub fn car_parts(snow: bool) -> CarParts {
 }
 
 /// The lines along which the snow banks run: along each edge of every street, broken where the
-/// edge crosses paving (a junction, the square, the car park), a footpath or a house.
+/// edge crosses paving (a junction, the square, the car park), a footpath, a farm track or a
+/// house.
 pub fn bank_lines() -> Vec<Vec<Vec3>> {
     let Some(v) = village::village() else { return vec![] };
     let mut lines = vec![];
@@ -280,7 +281,10 @@ pub fn bank_lines() -> Vec<Vec<Vec3>> {
                 let p = m + out * side * BANK_OUT;
                 let clear = [-BANK_HALF_WIDTH, 0.0, BANK_HALF_WIDTH].iter().all(|&d| {
                     let q = p + out * side * d;
-                    village::paved(q.x, q.y) < 0.2 && village::path(q.x, q.y) < 0.2 && !village::indoors(q.x, q.y)
+                    village::paved(q.x, q.y) < 0.2
+                        && village::path(q.x, q.y) < 0.2
+                        && visualization_world::farms::track(q.x, q.y) < 0.2
+                        && !village::indoors(q.x, q.y)
                 });
                 if clear {
                     line.push(Vec3::new(p.x, crate::terrain::ground_height(p.x, p.y), p.y));
@@ -591,6 +595,7 @@ mod tests {
             assert!(village::paved(p.x, p.z) < 0.2, "a bank on the paving at {p}");
             assert!(!village::indoors(p.x, p.z), "a bank in a house at {p}");
             assert!(village::path(p.x, p.z) < 0.2, "a bank across a path at {p}");
+            assert!(visualization_world::farms::track(p.x, p.z) < 0.2, "a bank across a farm track at {p}");
         }
     }
 }

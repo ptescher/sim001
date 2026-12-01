@@ -33,6 +33,7 @@ pub mod meadow;
 pub mod mesh_util;
 pub mod model;
 pub mod optics;
+pub mod outskirts;
 pub mod people;
 pub mod piste;
 pub mod pod;

@@ -267,6 +267,7 @@ pub fn spawn_world(
     crate::streetscape::spawn_streetscape(commands, meshes, materials, images, &mut bulbs);
     crate::rooftops::spawn_rooftops(commands, meshes, materials, images);
     crate::furniture::spawn_furniture(commands, meshes, materials, images, &mut bulbs);
+    crate::outskirts::spawn_outskirts(commands, meshes, materials, images);
     crate::festive::spawn_festive(commands, meshes, materials, &mut bulbs);
     crate::people::spawn_people(commands, meshes, materials);
     crate::festive::spawn_bulbs(commands, meshes, materials, &bulbs);
