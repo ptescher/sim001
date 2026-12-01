@@ -1,0 +1,27 @@
+Feature: Weather fronts
+  In the [[v4 rules]], the weather changes during the game. A [[front]] is a storm cell of low
+  cloud and poor visibility, a few hundred metres across, that drifts with the wind for a few
+  minutes. Under it, a drone at or above the cloud sees nothing and nothing sees it, and no eye
+  sees far. Both teams get a forecast at the start: where the front comes, and when, to within
+  half a minute. The radio and the bearings do not care.
+
+  Expectation: A front hides a drone in its cloud
+    Given the fronts are on
+    And the front is over the Blue home tower now
+    And the Red scout is near the Blue home tower
+    When the Red scout circles near the Blue home tower for 10 seconds
+    Then the Red scout on the Blue map is unknown
+
+  Expectation: A front that has passed hides nothing
+    Given the fronts are on
+    And the front is over the Blue home tower, passed
+    And the cloud base is none
+    And the visibility is unlimited
+    And the Red scout is near the Blue home tower
+    When the Red scout circles near the Blue home tower for 10 seconds
+    Then the Red scout on the Blue map is seen
+
+  Expectation: Both teams get the forecast of a front
+    Given the fronts are on
+    And the front is over the Blue home tower in 2 minutes
+    Then the front on the Blue map is forecast

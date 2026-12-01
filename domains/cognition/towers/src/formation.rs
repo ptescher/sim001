@@ -264,10 +264,18 @@ fn v4_formations(rules: Rules) -> Vec<(&'static str, Make)> {
                         },
                         loadout: loadout.clone(),
                     }),
-                    None => Box::new(Loaded {
-                        captain: Prepared { captain: Commander::new(rules), autonomy: Persist },
-                        loadout: loadout.clone(),
-                    }),
+                    None => {
+                        // A commander whose name says "blind" ignores the events it is told of.
+                        let commander = if name.contains("blind") {
+                            Commander::new(rules).blind_to_taskings()
+                        } else {
+                            Commander::new(rules)
+                        };
+                        Box::new(Loaded {
+                            captain: Prepared { captain: commander, autonomy: Persist },
+                            loadout: loadout.clone(),
+                        })
+                    }
                 }
             }),
         )
@@ -276,7 +284,20 @@ fn v4_formations(rules: Rules) -> Vec<(&'static str, Make)> {
         entry("commander", None, &spares, false),
         entry("commander, no spares", None, &bare, false),
         entry("commander, relay", None, &relay, false),
+        entry("commander, blind", None, &spares, false),
     ];
+    // The whole-team planner (recreation_towers::Planner), heeding the events and blind to them.
+    for (name, blind) in [("planner", false), ("planner, blind", true)] {
+        let loadout = spares.clone().fitted(&rules);
+        out.push((
+            name,
+            Box::new(move || {
+                let p = recreation_towers::Planner::new(rules);
+                let captain = if blind { p.blind() } else { p };
+                Box::new(Loaded { captain: Prepared { captain, autonomy: Persist }, loadout: loadout.clone() })
+            }),
+        ));
+    }
     let posts: Vec<(&'static str, [Post; 5])> = match rules.layout {
         LayoutKind::Chain => vec![
             ("mass centre", [Centre; 5]),
@@ -527,6 +548,11 @@ pub fn set_rule(rules: &mut Rules, setting: &str) -> Result<(), String> {
         "budget" => rules.budget = v,
         "jam_radius" => rules.jam_radius = v,
         "heavy_cost" => rules.heavy_cost = v,
+        // The events (plans/towers-events.md).
+        "taskings" => rules.taskings = v >= 1.0,
+        "tasking_factor" => rules.tasking_factor = v,
+        "fronts" => rules.fronts = v >= 1.0,
+        "faults" => rules.faults = v >= 1.0,
         _ => return Err(format!("no rule called {k}")),
     }
     Ok(())

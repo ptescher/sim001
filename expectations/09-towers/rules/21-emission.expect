@@ -11,6 +11,7 @@ Feature: Loud and quiet drones
 
   Expectation: A quiet drone hears its team but sends nothing
     Given the emission of the first Blue drone is quiet
+    And the fault of the first Blue drone is none
     And the first Blue drone is low in the mid lane
     When the first Blue drone flies to the west circle
     Then the link of the first Blue drone is in contact

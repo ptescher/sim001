@@ -25,6 +25,7 @@ mod instruction;
 mod loadout;
 mod lookahead;
 pub mod map;
+mod planner;
 pub mod record;
 pub mod seat;
 pub mod svg;
@@ -41,6 +42,7 @@ pub use instruction::{Instruction, MAX_QUEUE, Queued, Standing, When, queue_of};
 pub use loadout::{Airframe, Loadout, MAX_AIRFRAMES, Payload};
 pub use lookahead::Model;
 pub use map::Map;
+pub use planner::Planner;
 pub use view::{EnemyDrone, Order, OwnDrone, Sites, TeamView, TowerView, Umpire};
 
 use glam::Vec2;
@@ -289,6 +291,89 @@ pub struct Rules {
     /// The weather changes from game to game (v4): a host draws a [`Weather`] for each.
     #[serde(default)]
     pub weather: bool,
+    /// Higher command gives [`Tasking`]s during the game (events): a host draws them for each.
+    #[serde(default)]
+    pub taskings: bool,
+    /// What a tasking multiplies a tower's points by; 0 for the standard 3.
+    #[serde(default)]
+    pub tasking_factor: f32,
+    /// A weather [`Front`] crosses the valley during the game (events): a host draws one.
+    #[serde(default)]
+    pub fronts: bool,
+    /// Drones fail during the game (events): a host draws when, which and how.
+    #[serde(default)]
+    pub faults: bool,
+}
+
+/// A failure of a drone during the game (events). A battery swap repairs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FaultKind {
+    /// A cell fails: 30 % of a full battery goes at once.
+    Battery,
+    /// The drone cannot hold an orbit: it counts in no circle.
+    Gps,
+    /// The link drops: out of contact for [`LINK_FAULT`] s.
+    Link,
+}
+
+/// How long a link fault cuts a drone off (s).
+pub const LINK_FAULT: f32 = 30.0;
+
+/// A storm cell during the game: low cloud and poor visibility in a disc that drifts with the wind
+/// from `from` to `until` (s of the game). Both teams are told a forecast at the start: where it
+/// comes, and when (`told_from`, `told_until`, which may be off by half a minute).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Front {
+    /// Where its middle is at `from` (north, east of the centre, m), and how it drifts (m/s).
+    pub at: Vec2,
+    pub drift: Vec2,
+    pub radius: f32,
+    pub from: f32,
+    pub until: f32,
+    pub cloud_base: f32,
+    pub visibility: f32,
+    pub told_from: f32,
+    pub told_until: f32,
+}
+
+impl Front {
+    /// A front sitting over `at` from `from` to `until`, told exactly.
+    pub fn over(at: Vec2, from: f32, until: f32) -> Front {
+        Front {
+            at,
+            drift: Vec2::ZERO,
+            radius: 250.0,
+            from,
+            until,
+            cloud_base: 40.0,
+            visibility: 100.0,
+            told_from: from,
+            told_until: until,
+        }
+    }
+
+    /// Where its middle is at `time`.
+    pub fn centre(&self, time: f32) -> Vec2 {
+        self.at + self.drift * (time - self.from)
+    }
+}
+
+/// An order from higher command during the game: a tower is worth `factor` times its points from
+/// `from` to `until` (s of the game), and both teams are told at `told`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tasking {
+    pub tower: usize,
+    pub told: f32,
+    pub from: f32,
+    pub until: f32,
+    pub factor: f32,
+}
+
+impl Tasking {
+    /// The standard tasking: three times the points for two minutes, told a minute before.
+    pub fn at(tower: usize, from: f32) -> Tasking {
+        Tasking { tower, told: from - 60.0, from, until: from + 120.0, factor: 3.0 }
+    }
 }
 
 /// The weather of a game (v4), as both commanders are told it before the game.
@@ -363,6 +448,10 @@ impl Default for Rules {
             jam_found: 0.0,
             jam_drain: 0.0,
             weather: false,
+            taskings: false,
+            tasking_factor: 0.0,
+            fronts: false,
+            faults: false,
         }
     }
 }
@@ -409,6 +498,9 @@ impl Rules {
             jam_drain: 0.5,
             weather: true,
             heavy_cost: 6.0,
+            taskings: true,
+            fronts: true,
+            faults: true,
             ..Rules::default()
         }
     }
@@ -627,6 +719,15 @@ pub struct Game {
     pub revealed: Vec<bool>,
     /// The weather (v4); the default is clear, as today's game.
     pub weather: Weather,
+    /// What higher command orders during the game (events).
+    pub taskings: Vec<Tasking>,
+    /// The weather fronts of the game (events).
+    pub fronts: Vec<Front>,
+    /// The fault each drone has now, and when it began (events); what its team last heard of it;
+    /// and the faults still to come: (when, drone, fault).
+    pub faults: Vec<Option<(FaultKind, f32)>>,
+    pub fault_known: Vec<Option<FaultKind>>,
+    pub fault_plan: Vec<(f32, usize, FaultKind)>,
 }
 
 impl Game {
@@ -688,6 +789,11 @@ impl Game {
             tags_left: vec![rules.tags; n],
             revealed: vec![false; n],
             weather: Weather::default(),
+            taskings: vec![],
+            fronts: vec![],
+            faults: vec![None; n],
+            fault_known: vec![None; n],
+            fault_plan: vec![],
         }
     }
 
@@ -744,6 +850,15 @@ impl Game {
         }
         let dt = dt.min(self.time_left());
         self.time += dt;
+        // The faults that are due (events).
+        let now = self.time;
+        let due: Vec<(f32, usize, FaultKind)> = self.fault_plan.iter().filter(|f| f.0 <= now).copied().collect();
+        self.fault_plan.retain(|f| f.0 > now);
+        for (_, i, kind) in due {
+            if self.drones[i].phase != Phase::Down {
+                self.fail(i, kind);
+            }
+        }
         self.capture(dt);
         self.power(dt);
         self.fight();
@@ -835,7 +950,8 @@ impl Game {
             }
         }
         for (i, hop) in hops.iter().enumerate() {
-            let jammed = hop.is_none();
+            // A link fault cuts the drone off on its own: no friend relays it.
+            let jammed = hop.is_none() || self.has_fault(i, FaultKind::Link);
             self.jammed[i] = jammed;
             self.silent[i] = if jammed { self.silent[i] + dt } else { 0.0 };
         }
@@ -847,6 +963,7 @@ impl Game {
             }
             if self.heard(i) {
                 self.reported[i] = self.battery[i];
+                self.fault_known[i] = self.faults[i].map(|f| f.0);
             }
         }
     }
@@ -904,6 +1021,7 @@ impl Game {
             if swapping {
                 if reached(self.ground_for[i], r.swap_time) {
                     self.battery[i] = full;
+                    self.faults[i] = None;
                     self.tags_left[i] = r.tags;
                 }
                 continue;
@@ -982,6 +1100,7 @@ impl Game {
         self.battery[i] = self.rules.battery(self.drones[i].class);
         self.down_for[i] = None;
         self.tags_left[i] = self.rules.tags;
+        self.faults[i] = None;
     }
 
     /// Is drone `d` in the circle of the tower at `at`? A tagger counts for nothing in a circle.
@@ -998,7 +1117,13 @@ impl Game {
             // Drones in the circle, each by its weight.
             let mut count = [0.0f32; 2];
             let mut present = [0usize; 2];
-            for d in self.drones.iter().filter(|d| self.in_circle(d, at)) {
+            // A drone with a GPS fault cannot hold an orbit: it counts in no circle.
+            for (_, d) in self
+                .drones
+                .iter()
+                .enumerate()
+                .filter(|(j, d)| self.in_circle(d, at) && !self.has_fault(*j, FaultKind::Gps))
+            {
                 count[d.team.index()] += d.class.weight();
                 present[d.team.index()] += 1;
             }
@@ -1032,8 +1157,10 @@ impl Game {
 
     fn score(&mut self, dt: f32) {
         for team in Team::BOTH {
-            let points: f32 =
-                self.towers.iter().filter(|t| t.holder == Some(team)).map(|t| self.rules.points(t.kind)).sum();
+            let points: f32 = (0..self.towers.len())
+                .filter(|&t| self.towers[t].holder == Some(team))
+                .map(|t| self.points_now(t))
+                .sum();
             let s = &mut self.score[team.index()];
             *s = (*s + points * dt).min(self.rules.win_score);
         }
@@ -1085,20 +1212,36 @@ impl Game {
     /// trees from an eye that does not look from above: it is seen only along open ground.
     fn sees_drone(&self, eyes: &[Eye], at: Vec2, alt: f32, flying: bool) -> bool {
         let above = flying && alt >= self.rules.treetop;
-        // The weather (v4): nothing sees into or out of the cloud, and no eye sees past the visibility.
-        let cloud = self.weather.cloud_base;
-        if cloud > 0.0 && alt >= cloud {
+        // The weather (v4, and its fronts): nothing sees into or out of the cloud, and no eye sees
+        // past the visibility, where it looks from or where the drone is.
+        let there = self.weather_at(at);
+        if there.cloud_base > 0.0 && alt >= there.cloud_base {
             return false;
         }
+        let far = if there.visibility > 0.0 { there.visibility } else { f32::MAX };
         eyes.iter().any(|e| {
             let d = e.at.distance(at);
-            d <= self.seen_within(e) && (above || (e.high && d <= self.rules.look_down) || self.map.line_open(e.at, at))
+            d <= self.seen_within(e).min(far)
+                && (above || (e.high && d <= self.rules.look_down) || self.map.line_open(e.at, at))
         })
+    }
+
+    /// The weather at `p` now: the game's, and that of each front over it, the worse of each.
+    pub fn weather_at(&self, p: Vec2) -> Weather {
+        let mut w = self.weather;
+        for f in self.fronts.iter().filter(|f| self.time >= f.from && self.time < f.until) {
+            if f.centre(self.time).distance(p) <= f.radius {
+                let worse = |a: f32, b: f32| if a > 0.0 { a.min(b) } else { b };
+                w.cloud_base = worse(w.cloud_base, f.cloud_base);
+                w.visibility = worse(w.visibility, f.visibility);
+            }
+        }
+        w
     }
 
     /// How far an eye sees in the weather: nothing from in the cloud, and no farther than the visibility.
     fn seen_within(&self, e: &Eye) -> f32 {
-        let w = self.weather;
+        let w = self.weather_at(e.at);
         if w.cloud_base > 0.0 && e.alt >= w.cloud_base {
             0.0
         } else if w.visibility > 0.0 {
@@ -1203,6 +1346,42 @@ impl Game {
 }
 
 impl Game {
+    /// Drone `i` fails now.
+    pub fn fail(&mut self, i: usize, kind: FaultKind) {
+        self.faults[i] = Some((kind, self.time));
+        if kind == FaultKind::Battery {
+            let full = self.rules.battery(self.drones[i].class);
+            self.battery[i] = (self.battery[i] - 0.3 * full).max(0.0);
+        }
+    }
+
+    /// Whether drone `i` has this fault now (a link fault lasts [`LINK_FAULT`] s).
+    pub fn has_fault(&self, i: usize, kind: FaultKind) -> bool {
+        match self.faults[i] {
+            Some((FaultKind::Link, since)) => kind == FaultKind::Link && self.time - since < LINK_FAULT,
+            Some((k, _)) => k == kind,
+            None => false,
+        }
+    }
+
+    /// What tower `t` scores each second now: its kind's points, times a tasking's factor while
+    /// one runs on it.
+    pub fn points_now(&self, t: usize) -> f32 {
+        let base = self.rules.points(self.towers[t].kind);
+        let factor = self
+            .taskings
+            .iter()
+            .filter(|k| k.tower == t && self.time >= k.from && self.time < k.until)
+            .map(|k| k.factor)
+            .fold(1.0, f32::max);
+        base * factor
+    }
+
+    /// The taskings both teams have been told of and that have not ended.
+    pub fn told_taskings(&self) -> Vec<Tasking> {
+        self.taskings.iter().filter(|k| self.time >= k.told && self.time < k.until).copied().collect()
+    }
+
     /// Whether drone `i`'s team hears its telemetry: it is in contact, and loud.
     pub fn heard(&self, i: usize) -> bool {
         !self.jammed[i] && self.posture[i] != Posture::Quiet
@@ -1889,6 +2068,98 @@ mod tests {
         assert!(tag(Vec2::new(0.0, 5.0)), "from behind");
         assert!(!tag(Vec2::new(0.0, -5.0)), "head on");
         assert!(!tag(Vec2::new(5.0, 0.0)), "from the side");
+    }
+
+    #[test]
+    fn a_tasking_triples_a_towers_points_while_it_runs_and_is_told_a_minute_before() {
+        assert!(Rules::v4().taskings && !Rules::default().taskings);
+        let mut g = Game::new(Rules::v4());
+        (g.towers[1].holder, g.towers[1].control) = (Some(Team::Blue), 1.0);
+        g.taskings = vec![Tasking::at(1, 100.0)];
+        g.time = 30.0;
+        assert!(g.view(Team::Blue).taskings.is_empty(), "70 s before it starts");
+        g.time = 50.0;
+        assert_eq!(g.view(Team::Red).taskings.len(), 1, "50 s before: told to both teams");
+        g.time = 100.0;
+        let before = g.score[0];
+        run(&mut g, 10.0);
+        assert!((g.score[0] - before - 40.0).abs() < 0.01, "home 10 and the west tower 30: {}", g.score[0] - before);
+        g.time = 220.0;
+        let before = g.score[0];
+        run(&mut g, 10.0);
+        assert!((g.score[0] - before - 20.0).abs() < 0.01, "over: {}", g.score[0] - before);
+        assert!(g.view(Team::Blue).taskings.is_empty(), "an ended tasking is not shown");
+    }
+
+    #[test]
+    fn a_front_hides_what_is_in_its_cloud_while_it_lasts_and_drifts_with_the_wind() {
+        assert!(Rules::v4().fronts && !Rules::default().fronts);
+        let mut g = Game::new(Rules::v4());
+        let home = g.towers[0].at;
+        let scout = g.drone(Team::Red, 0);
+        g.drones[scout] =
+            Drone { at: home + Vec2::new(0.0, 100.0), alt: 50.0, phase: Phase::Flying, ..g.drones[scout] };
+        g.fronts = vec![Front::over(home, 10.0, 100.0)];
+        g.look();
+        assert!(g.maps[0].drones[scout].is_some_and(|s| s.seen), "before it comes");
+        g.time = 20.0;
+        g.maps[0].drones[scout] = None;
+        g.look();
+        assert!(g.maps[0].drones[scout].is_none(), "under its cloud");
+        g.drones[scout].alt = 30.0;
+        g.drones[scout].at = home + Vec2::new(0.0, 150.0);
+        g.look();
+        assert!(g.maps[0].drones[scout].is_none(), "below the cloud, but 150 m in 100 m of visibility");
+        g.time = 120.0;
+        g.look();
+        assert!(g.maps[0].drones[scout].is_some_and(|s| s.seen), "after it has gone");
+        let f = Front { drift: Vec2::new(0.0, 5.0), ..Front::over(home, 10.0, 100.0) };
+        assert_eq!(f.centre(30.0), home + Vec2::new(0.0, 100.0));
+        assert_eq!(g.view(Team::Red).fronts.len(), 1, "both teams are told the forecast");
+        g.fronts[0].told_from = 40.0;
+        assert_eq!(g.view(Team::Blue).fronts[0].from, 40.0, "the forecast, not the truth");
+    }
+
+    #[test]
+    fn faults_come_when_planned_do_what_they_say_are_heard_and_are_repaired_at_a_swap() {
+        assert!(Rules::v4().faults && !Rules::default().faults);
+        let west = Game::new(Rules::v4()).towers[1].at;
+        let (mut g, i) = canopy(west + Vec2::new(30.0, 0.0), 17.0);
+        (g.towers[1].holder, g.towers[1].control) = (Some(Team::Blue), 1.0);
+        g.battery[i] = 200.0;
+        g.fault_plan = vec![(5.0, i, FaultKind::Battery)];
+        run(&mut g, 4.0);
+        assert!(g.faults[i].is_none());
+        run(&mut g, 2.0);
+        // 72 s gone at once; the depot Blue holds gives 2 s a second net for the 6 s.
+        assert!((g.battery[i] - (200.0 - 72.0 + 12.0)).abs() < 1.0, "{}", g.battery[i]);
+        assert_eq!(g.view(Team::Blue).drones[0].fault, Some(FaultKind::Battery), "heard");
+        // GPS: it counts in no circle.
+        (g.towers[1].holder, g.towers[1].control) = (None, 0.0);
+        g.fail(i, FaultKind::Gps);
+        run(&mut g, 10.0);
+        assert_eq!(g.towers[1].control, 0.0);
+        // Link: cut for 30 s, then back.
+        g.fail(i, FaultKind::Link);
+        g.look();
+        assert!(g.jammed[i]);
+        run(&mut g, 31.0);
+        assert!(!g.jammed[i]);
+        // A swap repairs it.
+        let base = g.rules.base(Team::Blue);
+        g.fail(i, FaultKind::Gps);
+        g.drones[i] = Drone { at: base, alt: 0.0, phase: Phase::Ground, ..g.drones[i] };
+        run(&mut g, 30.0);
+        assert!(g.faults[i].is_none());
+    }
+
+    #[test]
+    fn a_quiet_drone_does_not_tell_its_fault() {
+        let (mut g, i) = canopy(Vec2::new(-200.0, 0.0), 50.0);
+        g.posture[i] = Posture::Quiet;
+        g.fail(i, FaultKind::Gps);
+        g.step(0.1);
+        assert_eq!(g.view(Team::Blue).drones[0].fault, None);
     }
 
     #[test]
