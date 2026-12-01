@@ -129,6 +129,9 @@ pub struct TeamView {
     /// The taskings the team has been told of (events).
     #[serde(default)]
     pub taskings: Vec<crate::Tasking>,
+    /// The forecast of the weather fronts (events): told to both teams at the start.
+    #[serde(default)]
+    pub fronts: Vec<crate::Front>,
 }
 
 /// The umpire's word: the clock, the scores and the outcome. The same for every seat. (In the
@@ -257,6 +260,7 @@ impl Game {
             bearings: map.bearings.clone(),
             weather: self.weather,
             taskings: self.told_taskings(),
+            fronts: self.fronts.iter().map(|f| crate::Front { from: f.told_from, until: f.told_until, ..*f }).collect(),
         }
     }
 }

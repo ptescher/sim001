@@ -458,6 +458,22 @@ impl<'u> Match<'u> {
             game.weather.visibility = if rng.bool() { 100.0 + 150.0 * rng.f32() } else { 0.0 };
         }
         game.weather.wind = wind;
+        // A weather front (events): a storm cell somewhere over the field, drifting with the wind,
+        // for two to four minutes from 2 minutes in; its forecast off by up to half a minute.
+        if rules.fronts {
+            let from = 120.0 + rng.f32() * (rules.duration - 420.0);
+            let until = from + 120.0 + rng.f32() * 120.0;
+            let off = |rng: &mut fastrand::Rng| (rng.f32() * 2.0 - 1.0) * 30.0;
+            let (r, a) = (400.0 * rng.f32().sqrt(), rng.f32() * std::f32::consts::TAU);
+            let mut f = recreation_towers::Front::over(Vec2::new(a.cos(), a.sin()) * r, from, until);
+            f.drift = wind;
+            f.radius = 150.0 + 100.0 * rng.f32();
+            f.cloud_base = 30.0 + 20.0 * rng.f32();
+            f.visibility = 80.0 + 70.0 * rng.f32();
+            f.told_from = from + off(&mut rng);
+            f.told_until = until + off(&mut rng);
+            game.fronts = vec![f];
+        }
         // Taskings (events), drawn after everything else: two, at random towers, starting from 2
         // minutes in, each over by the end of the game.
         if rules.taskings {
@@ -1254,6 +1270,18 @@ mod tests {
         let a = Match::with_rules(rules, 4).game.taskings;
         assert_ne!(a, Match::with_rules(rules, 5).game.taskings, "seeds differ");
         assert!(Match::new(4).game.taskings.is_empty());
+    }
+
+    #[test]
+    fn with_fronts_each_seed_draws_one_that_drifts_with_the_wind_and_today_has_none() {
+        for seed in 0..20 {
+            let m = Match::with_rules(Rules::v4(), seed);
+            let [f] = m.game.fronts.as_slice() else { panic!("one front: {:?}", m.game.fronts) };
+            assert_eq!(f.drift, m.game.weather.wind);
+            assert!(f.from >= 120.0 && f.until > f.from && f.until <= Rules::v4().duration, "{f:?}");
+            assert!((f.told_from - f.from).abs() <= 30.0 && (f.told_until - f.until).abs() <= 30.0);
+        }
+        assert!(Match::new(4).game.fronts.is_empty());
     }
 
     #[test]

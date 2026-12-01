@@ -947,6 +947,36 @@ fn bindings() -> Bindings<World> {
             if w.game.view(Team::Blue).taskings.iter().any(|t| t.tower == west) { "announced" } else { "unknown" }
         })
         .on("the tasking runs for 10 seconds", |w| w.run(10.0))
+        .observe("the fronts", |w| if w.game.rules.fronts { "on" } else { "off" })
+        .arrange("the fronts", |w, v| w.game.rules.fronts = v.as_str() == Some("on"))
+        .observe("the front", |w| {
+            let home = w.game.map.towers[0];
+            match w.game.fronts.first() {
+                Some(f) if f.at == home && f.until <= w.game.time => "over the Blue home tower, passed",
+                Some(f) if f.at == home && f.from > w.game.time => "over the Blue home tower in 2 minutes",
+                Some(f) if f.at == home => "over the Blue home tower now",
+                _ => "none",
+            }
+        })
+        .arrange("the front", |w, v| {
+            let (home, now) = (w.game.map.towers[0], w.game.time);
+            w.game.fronts = match v.as_str() {
+                Some("over the Blue home tower now") => {
+                    vec![recreation_towers::Front::over(home, now - 1.0, now + 120.0)]
+                }
+                Some("over the Blue home tower, passed") => {
+                    vec![recreation_towers::Front::over(home, now - 200.0, now - 1.0)]
+                }
+                Some("over the Blue home tower in 2 minutes") => {
+                    vec![recreation_towers::Front::over(home, now + 120.0, now + 240.0)]
+                }
+                _ => vec![],
+            };
+            w.weather_all_along();
+        })
+        .observe("the front on the Blue map", |w| {
+            if w.game.view(Team::Blue).fronts.is_empty() { "unknown" } else { "forecast" }
+        })
         .observe("the cloud base", |w| match w.game.weather.cloud_base {
             0.0 => "none".to_string(),
             c => format!("{c:.0} m"),
@@ -1241,6 +1271,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "23-jammer.expect",
         "24-weather.expect",
         "25-taskings.expect",
+        "26-fronts.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

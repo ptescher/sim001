@@ -539,6 +539,7 @@ pub fn set_rule(rules: &mut Rules, setting: &str) -> Result<(), String> {
         // The events (plans/towers-events.md).
         "taskings" => rules.taskings = v >= 1.0,
         "tasking_factor" => rules.tasking_factor = v,
+        "fronts" => rules.fronts = v >= 1.0,
         _ => return Err(format!("no rule called {k}")),
     }
     Ok(())

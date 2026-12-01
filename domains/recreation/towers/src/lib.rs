@@ -295,6 +295,48 @@ pub struct Rules {
     /// What a tasking multiplies a tower's points by; 0 for the standard 3.
     #[serde(default)]
     pub tasking_factor: f32,
+    /// A weather [`Front`] crosses the valley during the game (events): a host draws one.
+    #[serde(default)]
+    pub fronts: bool,
+}
+
+/// A storm cell during the game: low cloud and poor visibility in a disc that drifts with the wind
+/// from `from` to `until` (s of the game). Both teams are told a forecast at the start: where it
+/// comes, and when (`told_from`, `told_until`, which may be off by half a minute).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Front {
+    /// Where its middle is at `from` (north, east of the centre, m), and how it drifts (m/s).
+    pub at: Vec2,
+    pub drift: Vec2,
+    pub radius: f32,
+    pub from: f32,
+    pub until: f32,
+    pub cloud_base: f32,
+    pub visibility: f32,
+    pub told_from: f32,
+    pub told_until: f32,
+}
+
+impl Front {
+    /// A front sitting over `at` from `from` to `until`, told exactly.
+    pub fn over(at: Vec2, from: f32, until: f32) -> Front {
+        Front {
+            at,
+            drift: Vec2::ZERO,
+            radius: 250.0,
+            from,
+            until,
+            cloud_base: 40.0,
+            visibility: 100.0,
+            told_from: from,
+            told_until: until,
+        }
+    }
+
+    /// Where its middle is at `time`.
+    pub fn centre(&self, time: f32) -> Vec2 {
+        self.at + self.drift * (time - self.from)
+    }
 }
 
 /// An order from higher command during the game: a tower is worth `factor` times its points from
@@ -389,6 +431,7 @@ impl Default for Rules {
             weather: false,
             taskings: false,
             tasking_factor: 0.0,
+            fronts: false,
         }
     }
 }
@@ -436,6 +479,7 @@ impl Rules {
             weather: true,
             heavy_cost: 6.0,
             taskings: true,
+            fronts: true,
             ..Rules::default()
         }
     }
@@ -656,6 +700,8 @@ pub struct Game {
     pub weather: Weather,
     /// What higher command orders during the game (events).
     pub taskings: Vec<Tasking>,
+    /// The weather fronts of the game (events).
+    pub fronts: Vec<Front>,
 }
 
 impl Game {
@@ -718,6 +764,7 @@ impl Game {
             revealed: vec![false; n],
             weather: Weather::default(),
             taskings: vec![],
+            fronts: vec![],
         }
     }
 
@@ -1117,20 +1164,36 @@ impl Game {
     /// trees from an eye that does not look from above: it is seen only along open ground.
     fn sees_drone(&self, eyes: &[Eye], at: Vec2, alt: f32, flying: bool) -> bool {
         let above = flying && alt >= self.rules.treetop;
-        // The weather (v4): nothing sees into or out of the cloud, and no eye sees past the visibility.
-        let cloud = self.weather.cloud_base;
-        if cloud > 0.0 && alt >= cloud {
+        // The weather (v4, and its fronts): nothing sees into or out of the cloud, and no eye sees
+        // past the visibility, where it looks from or where the drone is.
+        let there = self.weather_at(at);
+        if there.cloud_base > 0.0 && alt >= there.cloud_base {
             return false;
         }
+        let far = if there.visibility > 0.0 { there.visibility } else { f32::MAX };
         eyes.iter().any(|e| {
             let d = e.at.distance(at);
-            d <= self.seen_within(e) && (above || (e.high && d <= self.rules.look_down) || self.map.line_open(e.at, at))
+            d <= self.seen_within(e).min(far)
+                && (above || (e.high && d <= self.rules.look_down) || self.map.line_open(e.at, at))
         })
+    }
+
+    /// The weather at `p` now: the game's, and that of each front over it, the worse of each.
+    pub fn weather_at(&self, p: Vec2) -> Weather {
+        let mut w = self.weather;
+        for f in self.fronts.iter().filter(|f| self.time >= f.from && self.time < f.until) {
+            if f.centre(self.time).distance(p) <= f.radius {
+                let worse = |a: f32, b: f32| if a > 0.0 { a.min(b) } else { b };
+                w.cloud_base = worse(w.cloud_base, f.cloud_base);
+                w.visibility = worse(w.visibility, f.visibility);
+            }
+        }
+        w
     }
 
     /// How far an eye sees in the weather: nothing from in the cloud, and no farther than the visibility.
     fn seen_within(&self, e: &Eye) -> f32 {
-        let w = self.weather;
+        let w = self.weather_at(e.at);
         if w.cloud_base > 0.0 && e.alt >= w.cloud_base {
             0.0
         } else if w.visibility > 0.0 {
@@ -1960,6 +2023,35 @@ mod tests {
         run(&mut g, 10.0);
         assert!((g.score[0] - before - 20.0).abs() < 0.01, "over: {}", g.score[0] - before);
         assert!(g.view(Team::Blue).taskings.is_empty(), "an ended tasking is not shown");
+    }
+
+    #[test]
+    fn a_front_hides_what_is_in_its_cloud_while_it_lasts_and_drifts_with_the_wind() {
+        assert!(Rules::v4().fronts && !Rules::default().fronts);
+        let mut g = Game::new(Rules::v4());
+        let home = g.towers[0].at;
+        let scout = g.drone(Team::Red, 0);
+        g.drones[scout] =
+            Drone { at: home + Vec2::new(0.0, 100.0), alt: 50.0, phase: Phase::Flying, ..g.drones[scout] };
+        g.fronts = vec![Front::over(home, 10.0, 100.0)];
+        g.look();
+        assert!(g.maps[0].drones[scout].is_some_and(|s| s.seen), "before it comes");
+        g.time = 20.0;
+        g.maps[0].drones[scout] = None;
+        g.look();
+        assert!(g.maps[0].drones[scout].is_none(), "under its cloud");
+        g.drones[scout].alt = 30.0;
+        g.drones[scout].at = home + Vec2::new(0.0, 150.0);
+        g.look();
+        assert!(g.maps[0].drones[scout].is_none(), "below the cloud, but 150 m in 100 m of visibility");
+        g.time = 120.0;
+        g.look();
+        assert!(g.maps[0].drones[scout].is_some_and(|s| s.seen), "after it has gone");
+        let f = Front { drift: Vec2::new(0.0, 5.0), ..Front::over(home, 10.0, 100.0) };
+        assert_eq!(f.centre(30.0), home + Vec2::new(0.0, 100.0));
+        assert_eq!(g.view(Team::Red).fronts.len(), 1, "both teams are told the forecast");
+        g.fronts[0].told_from = 40.0;
+        assert_eq!(g.view(Team::Blue).fronts[0].from, 40.0, "the forecast, not the truth");
     }
 
     #[test]
