@@ -1,0 +1,26 @@
+Feature: Taskings
+  In the [[v4 rules]], higher command changes what matters during the game. A [[tasking]] makes one
+  tower worth three times its points for two minutes. Both teams are told of it a minute before it
+  starts, so a commander can move drones there in time, or keep what it holds. A game has two
+  taskings, at towers and times that nobody knows before the game.
+
+  Expectation: A tower under a tasking scores three times its points
+    Blue holds its home tower (one point each second) and the west tower (three points each second
+    while the tasking runs).
+
+    Given the taskings are on
+    And the west tower is held by Blue
+    And the towers held by Blue are 2
+    And the tasking is on the west tower now
+    When the tasking runs for 10 seconds
+    Then the score of Blue is 40 points
+
+  Expectation: A tasking is told to both teams a minute before it starts
+    Given the taskings are on
+    And the tasking is on the west tower in 30 seconds
+    Then the tasking of the west tower on the Blue map is announced
+
+  Expectation: A tasking is not told earlier than a minute before it starts
+    Given the taskings are on
+    And the tasking is on the west tower in 90 seconds
+    Then the tasking of the west tower on the Blue map is unknown

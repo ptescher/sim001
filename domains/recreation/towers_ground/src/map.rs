@@ -98,6 +98,7 @@ pub fn build(
         enemies: sites.enemies.clone(),
         bearings: vec![],
         weather: Default::default(),
+        taskings: vec![],
     };
     let n = rules.drones;
     for s in seen {
