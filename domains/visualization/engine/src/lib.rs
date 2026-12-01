@@ -24,6 +24,7 @@ pub mod festive;
 pub mod field;
 pub mod foam;
 pub mod foliage;
+pub mod furniture;
 pub mod grass;
 pub mod haze;
 pub mod loading;
