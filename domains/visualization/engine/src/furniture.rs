@@ -12,7 +12,7 @@
 use crate::building::{BALCONY, BAY, FLAT_ABOVE, MIN_EAVES, PITCH, STOREY};
 use crate::festive::{Bulbs, Palette};
 use crate::mesh_util::{GeoBuilder, texture};
-use crate::model::rt;
+
 use crate::terrain::{Roof, ground_height, hash_pub};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -1545,9 +1545,16 @@ pub fn spawn_furniture(
         if g.pos.is_empty() {
             continue;
         }
-        let e = commands.spawn((Name::new("town furniture"), rt(meshes.add(g.build()), mat, Transform::IDENTITY))).id();
         if small.contains(&m) {
-            commands.entity(e).insert(NotShadowCaster);
+            crate::model::spawn_tiled(
+                commands,
+                meshes,
+                g.build(),
+                &mat,
+                (Name::new("town furniture"), NotShadowCaster),
+            );
+        } else {
+            crate::model::spawn_tiled(commands, meshes, g.build(), &mat, Name::new("town furniture"));
         }
     }
 }

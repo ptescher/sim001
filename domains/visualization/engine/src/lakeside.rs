@@ -847,9 +847,10 @@ pub fn spawn_lakeside(
         if g.idx.is_empty() {
             return;
         }
-        let mut e = commands.spawn((Name::new("lakeside"), rt(meshes.add(g.build()), m.clone(), Transform::IDENTITY)));
-        if !shadow {
-            e.insert(NotShadowCaster);
+        if shadow {
+            crate::model::spawn_tiled(commands, meshes, g.build(), m, Name::new("lakeside"));
+        } else {
+            crate::model::spawn_tiled(commands, meshes, g.build(), m, (Name::new("lakeside"), NotShadowCaster));
         }
     };
     let Parts {

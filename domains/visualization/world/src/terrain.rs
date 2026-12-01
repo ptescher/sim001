@@ -164,12 +164,51 @@ pub fn fbm(x: f32, z: f32, octaves: u32) -> f32 {
 }
 
 /// 2D gradient (Perlin-style) noise in roughly [-1, 1].
+/// How many lattice gradients each thread keeps (a power of two).
+const GRADIENTS_KEPT: usize = 1 << 14;
+
+/// A lattice gradient as it was last worked out: its cell, and its direction.
+#[derive(Clone, Copy)]
+struct Gradient {
+    cell: (i32, i32),
+    dir: (f32, f32),
+}
+
+thread_local! {
+    static GRADIENTS: std::cell::RefCell<Vec<Gradient>> =
+        std::cell::RefCell::new(vec![Gradient { cell: (i32::MIN, i32::MIN), dir: (0.0, 0.0) }; GRADIENTS_KEPT]);
+}
+
+/// The unit gradient at a lattice point of [`gradient_noise`]: the cosine and sine of an angle the
+/// point hashes to. Neighbouring samples share their lattice points, and the sine and cosine were
+/// most of the terrain's bake, so each thread keeps the ones it worked out last (the same numbers,
+/// only not worked out again).
+fn gradient(cx: i32, cz: i32) -> (f32, f32) {
+    let work = || {
+        let a =
+            hash(cx.wrapping_mul(71).wrapping_add(13), cz.wrapping_mul(137).wrapping_add(7)) * std::f32::consts::TAU;
+        (a.cos(), a.sin())
+    };
+    let mixed = (cx as u32).wrapping_mul(0x9E37_79B1) ^ (cz as u32).wrapping_mul(0x85EB_CA77);
+    let slot = (mixed >> (32 - GRADIENTS_KEPT.trailing_zeros())) as usize;
+    GRADIENTS
+        .try_with(|kept| {
+            let mut kept = kept.borrow_mut();
+            let g = &mut kept[slot];
+            if g.cell != (cx, cz) {
+                *g = Gradient { cell: (cx, cz), dir: work() };
+            }
+            g.dir
+        })
+        .unwrap_or_else(|_| work())
+}
+
 pub fn gradient_noise(x: f32, z: f32) -> f32 {
     let (ix, iz) = (x.floor() as i32, z.floor() as i32);
     let (fx, fz) = (x - x.floor(), z - z.floor());
     let grad = |cx: i32, cz: i32, dx: f32, dz: f32| {
-        let a = hash(cx * 71 + 13, cz * 137 + 7) * std::f32::consts::TAU;
-        a.cos() * dx + a.sin() * dz
+        let (c, s) = gradient(cx, cz);
+        c * dx + s * dz
     };
     let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
     let (u, v) = (fade(fx), fade(fz));
@@ -662,6 +701,30 @@ pub fn start() -> simulation_physics::Start {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// The noise is the same with its gradients kept as worked out afresh, wherever the samples
+    /// fall and in whatever order (cells that share a slot push each other out).
+    #[test]
+    fn kept_gradients_are_the_gradients() {
+        let fresh = |x: f32, z: f32| {
+            let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+            let (fx, fz) = (x - x.floor(), z - z.floor());
+            let grad = |cx: i32, cz: i32, dx: f32, dz: f32| {
+                let a = hash(cx * 71 + 13, cz * 137 + 7) * std::f32::consts::TAU;
+                a.cos() * dx + a.sin() * dz
+            };
+            let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+            let (u, v) = (fade(fx), fade(fz));
+            let a = grad(ix, iz, fx, fz) + (grad(ix + 1, iz, fx - 1.0, fz) - grad(ix, iz, fx, fz)) * u;
+            let b = grad(ix, iz + 1, fx, fz - 1.0)
+                + (grad(ix + 1, iz + 1, fx - 1.0, fz - 1.0) - grad(ix, iz + 1, fx, fz - 1.0)) * u;
+            (a + (b - a) * v) * 1.41
+        };
+        for k in 0..20_000 {
+            let (x, z) = ((k as f32 * 0.37).sin() * 900.0, (k as f32 * 0.11).cos() * 700.0 + k as f32 * 0.01);
+            assert_eq!(gradient_noise(x, z).to_bits(), fresh(x, z).to_bits(), "at {x}, {z}");
+        }
+    }
 
     fn grid(points: impl Iterator<Item = (f32, f32, usize)>, cell: f32) -> HashMap<(i32, i32), Vec<(f32, f32, usize)>> {
         let mut g: HashMap<(i32, i32), Vec<(f32, f32, usize)>> = HashMap::new();

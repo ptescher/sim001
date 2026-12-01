@@ -104,6 +104,20 @@ pub fn rt(mesh: Handle<Mesh>, mat: Handle<StandardMaterial>, t: Transform) -> im
     (Mesh3d(mesh.clone()), RaytracingMesh3d(mesh), MeshMaterial3d(mat), t)
 }
 
+/// A town-wide merged mesh (in world coordinates) spawned as tiles (`mesh_util::tiles`), each
+/// with `extra`: the camera and the sun's cascades draw only the tiles they see.
+pub fn spawn_tiled(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    mesh: Mesh,
+    mat: &Handle<StandardMaterial>,
+    extra: impl Bundle + Clone,
+) {
+    for tile in crate::mesh_util::tiles(mesh, crate::mesh_util::TOWN_TILE) {
+        commands.spawn((rt(meshes.add(tile), mat.clone(), Transform::IDENTITY), extra.clone()));
+    }
+}
+
 /// Spawns plane `plane`, with its markings (wing tips, nose stripe, ailerons, ruddervators) in
 /// `accent`.
 pub fn spawn_plane(

@@ -107,6 +107,10 @@ fn main() {
     .add_systems(Startup, spawn_status)
     .add_systems(Update, (keys, publish).before(EngineSet::Draw))
     .add_systems(Update, update_status);
+    // Each render pass's time, which `--capture` logs with each view's frame times.
+    if std::env::var_os("SIM001_PASS_TIMES").is_some() {
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    }
     if let Some(dir) = arg("--capture") {
         capture::plugin(
             &mut app,
