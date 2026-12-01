@@ -35,6 +35,7 @@ pub mod mapgen;
 pub mod meadow;
 pub mod mesh_util;
 pub mod model;
+pub mod mountainside;
 pub mod optics;
 pub mod outskirts;
 pub mod people;
@@ -49,6 +50,7 @@ pub mod skylight;
 pub mod streetscape;
 pub mod terrain_render;
 pub mod theme;
+pub mod traffic;
 pub mod treegen;
 pub mod upscale;
 pub mod vegetation;
@@ -183,6 +185,7 @@ impl Plugin for EnginePlugin {
                     field::update_windsock,
                     scenery::animate_scenery,
                     people::move_people,
+                    traffic::move_traffic,
                     camera::unpark_main_camera,
                     camera::update_camera,
                     camera::park_main_camera,
