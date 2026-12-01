@@ -190,6 +190,7 @@ fn advance_loading(
                 &mut materials,
                 &mut images,
                 &mut cliff,
+                settings.raytracing,
             );
             let done = *total - terrain.len();
             set_stage(

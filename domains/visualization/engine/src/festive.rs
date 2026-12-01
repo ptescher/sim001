@@ -36,7 +36,7 @@ pub const WINDOW_GLOW: f32 = 8.0;
 pub const WINDOW_LIGHT: [f32; 3] = [1.0, 0.36, 0.07];
 /// A lamp post every this many metres along a street, this tall (m).
 const LAMP_EVERY: f32 = 30.0;
-const LAMP_HEIGHT: f32 = 4.4;
+pub const LAMP_HEIGHT: f32 = 4.4;
 /// The square's tree: its height, its foot's radius (m) and how many bulbs hang on it.
 const TREE_HEIGHT: f32 = 14.0;
 const TREE_RADIUS: f32 = 4.6;

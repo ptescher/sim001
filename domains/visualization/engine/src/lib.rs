@@ -27,6 +27,7 @@ pub mod foam;
 pub mod foliage;
 pub mod frozen;
 pub mod furniture;
+pub mod glow;
 pub mod grass;
 pub mod haze;
 pub mod loading;
