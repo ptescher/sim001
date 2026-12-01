@@ -53,5 +53,5 @@ pub fn spawn_village(
     }
 
     // The lift, and in winter the piste's furniture.
-    crate::piste::spawn_ski_area(commands, meshes, materials);
+    crate::piste::spawn_ski_area(commands, meshes, materials, images);
 }

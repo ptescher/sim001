@@ -27,7 +27,27 @@ const PYLON_MIN: f32 = 9.0;
 /// A pylon is raised up to this height (m) before another is put up beside it.
 const PYLON_TALL: f32 = 18.0;
 const CABLE_CLEARANCE: f32 = 7.0;
-const CABLE_ABOVE_STATION: f32 = 7.0;
+/// A chair's seat hangs this far (m) below the haul rope, and comes round a station this far above
+/// its deck: knee height, to sit down on.
+pub const CHAIR_HANG: f32 = 2.62;
+pub const SEAT_ABOVE_DECK: f32 = 0.55;
+/// The rope sags this share of a span in the middle.
+pub const CABLE_SAG: f32 = 0.012;
+/// A station's deck, in the station's frame ([`Lift::at_station`]): from this far behind its
+/// bullwheel to this far in front, toward the other station, and this far either side (m).
+pub const DECK_OUT: (f32, f32) = (-6.0, 9.0);
+pub const DECK_ACROSS: f32 = 5.5;
+/// A terminal's roof over the bullwheel: from `TERMINAL_OUT.0` to `.1` along, `TERMINAL_ACROSS`
+/// either side, its top this high over the deck (m).
+pub const TERMINAL_OUT: (f32, f32) = (-5.0, 4.0);
+pub const TERMINAL_ACROSS: f32 = 4.6;
+pub const TERMINAL_HEIGHT: f32 = 6.2;
+/// The queue at the bottom station: rows of posts and ropes across, the first this far behind the
+/// bullwheel, then a lane's width apart, from `QUEUE_ACROSS.0` to `.1` (m).
+pub const QUEUE_ROWS: usize = 5;
+pub const QUEUE_FIRST: f32 = -7.5;
+pub const QUEUE_LANE: f32 = 1.6;
+pub const QUEUE_ACROSS: (f32, f32) = (-1.0, 6.5);
 /// Half the width of a street (m), and of the piste.
 pub const STREET_HALF_WIDTH: f32 = 4.0;
 /// Half the width of a footpath (m).
@@ -43,8 +63,13 @@ pub enum Kind {
     /// The church's nave (a building) and its tower (drawn by the engine).
     Church,
     Tower,
+    /// The lift's hut at the bottom station and the restaurant at the top: houses.
     LiftStation,
     Pylon,
+    /// A lift terminal's deck or the roof over its bullwheel, and the ticket hut: drawn by the
+    /// engine (`piste`), solid to the drone.
+    Terminal,
+    Kiosk,
 }
 
 impl Kind {
@@ -54,7 +79,7 @@ impl Kind {
         match self {
             Kind::Hotel | Kind::Shop | Kind::LiftStation => Look::Lodge,
             Kind::Chalet => Look::Chalet,
-            Kind::Church | Kind::Tower | Kind::Pylon => Look::Plain,
+            Kind::Church | Kind::Tower | Kind::Pylon | Kind::Terminal | Kind::Kiosk => Look::Plain,
         }
     }
 }
@@ -69,8 +94,9 @@ pub struct Structure {
     pub roof: Roof,
 }
 
-/// The chairlift: its two stations' feet, each pylon's foot and top, and the cable's height at
-/// each end.
+/// The chairlift: its two bullwheels' feet (on the ground), each pylon's foot and top, the cable's
+/// height at each end, and the height of each station's deck (bottom, top), where the chairs come
+/// round at knee height.
 #[derive(Clone, Debug)]
 pub struct Lift {
     pub bottom: Vec3,
@@ -78,28 +104,190 @@ pub struct Lift {
     pub pylons: Vec<(Vec3, f32)>,
     pub cable_bottom: f32,
     pub cable_top: f32,
+    pub decks: [f32; 2],
 }
 
 impl Lift {
-    /// The cable's supports: (share of the way up, height), from the bottom station over each
-    /// pylon's top to the top station.
-    fn supports(&self) -> Vec<(f32, f32)> {
+    /// Up the lift (x, z).
+    pub fn dir(&self) -> Vec2 {
+        (self.top.xz() - self.bottom.xz()).normalize()
+    }
+
+    /// To the right looking up the lift (x, z): the side the chairs go up.
+    pub fn side(&self) -> Vec2 {
+        self.dir().perp()
+    }
+
+    /// A point (x, z) of station `end` (0 the bottom, 1 the top): `out` from its bullwheel toward
+    /// the other station and `across` to the right looking up the lift.
+    pub fn at_station(&self, end: usize, out: f32, across: f32) -> Vec2 {
+        station_point([self.bottom.xz(), self.top.xz()][end], self.dir(), end, out, across)
+    }
+
+    /// The posts of the queue at the bottom station, row by row (x, z): each row a rope from post
+    /// to post, open at one end, the next row open at the other, so that the queue snakes.
+    pub fn queue_rows(&self) -> Vec<Vec<Vec2>> {
+        queue_rows_at(self.bottom.xz(), self.dir())
+    }
+
+    /// Where the queue at the bottom station starts (x, z).
+    pub fn queue_entrance(&self) -> Vec2 {
+        queue_entrance_at(self.bottom.xz(), self.dir())
+    }
+
+    /// The cable's supports: (share of the way up, height), from the bottom station's bullwheel and
+    /// the sheaves at the front of its deck (which hold the rope level over the deck) over each
+    /// pylon's top to the top station's.
+    pub fn supports(&self) -> Vec<(f32, f32)> {
         let (a, b) = (self.bottom.xz(), self.top.xz());
         let length = a.distance(b);
-        let mut out = vec![(0.0, self.cable_bottom)];
+        let front = DECK_OUT.1 / length;
+        let mut out = vec![(0.0, self.cable_bottom), (front, self.cable_bottom)];
         out.extend(self.pylons.iter().map(|&(foot, h)| (foot.xz().distance(a) / length, foot.y + h)));
+        out.push((1.0 - front, self.cable_top));
         out.push((1.0, self.cable_top));
         out
     }
 
+    /// How far (m) the rope sags below the straight line from support to support at `t`: a parabola,
+    /// `CABLE_SAG` of the span deep in its middle (none over the decks, where it is held level).
+    pub fn sag_at(&self, t: f32) -> f32 {
+        let s = self.supports();
+        let length = self.bottom.xz().distance(self.top.xz());
+        let i = s.partition_point(|&(f, _)| f <= t).clamp(1, s.len() - 1);
+        let (f0, f1) = (s[i - 1].0, s[i].0);
+        let span = (f1 - f0) * length;
+        if span <= 2.0 * DECK_OUT.1 {
+            return 0.0;
+        }
+        let u = ((t - f0) / (f1 - f0)).clamp(0.0, 1.0);
+        4.0 * CABLE_SAG * span * u * (1.0 - u)
+    }
+
     /// The cable's height (m) at a point `t` of the way from the bottom station to the top (0 to 1):
-    /// straight from one support to the next (it sags a little more as drawn).
+    /// straight from one support to the next (it sags below that by [`Lift::sag_at`]).
     pub fn cable_at(&self, t: f32) -> f32 {
         let s = self.supports();
         let i = s.partition_point(|&(f, _)| f <= t).clamp(1, s.len() - 1);
         let ((f0, h0), (f1, h1)) = (s[i - 1], s[i]);
         h0 + (h1 - h0) * ((t - f0) / (f1 - f0).max(1e-6)).clamp(0.0, 1.0)
     }
+}
+
+/// The top station's bench: where the slope is gentlest near the height the lift climbs to, a level
+/// shelf cut into the mountainside (cut on the uphill side, filled on the downhill one, with banks
+/// round it) for the terminal, the restaurant and its terrace, as real summit stations stand on a
+/// shoulder of the slope. In the top station's frame ([`Lift::at_station`]) it is level from
+/// `BENCH_OUT.0` to `.1` and `BENCH_ACROSS.0` to `.1`, and blends into the slope over `BENCH_BANK`.
+#[derive(Clone, Copy, Debug)]
+pub struct Bench {
+    /// The lift's foot, its direction up the slope and its length (m), to the top bullwheel.
+    pub foot: Vec2,
+    pub dir: Vec2,
+    pub length: f32,
+    /// The level of the shelf (m).
+    pub height: f32,
+}
+
+pub const BENCH_OUT: (f32, f32) = (-11.0, 31.0);
+pub const BENCH_ACROSS: (f32, f32) = (-9.0, 15.0);
+pub const BENCH_BANK: f32 = 24.0;
+
+static BENCH: OnceLock<Bench> = OnceLock::new();
+
+/// The lift's line, worked out on the ground as it lies (`terrain::natural_height`): from the
+/// town's north-east edge toward the slope, the top where the land is gentlest among the places
+/// that have climbed about `LIFT_RISE`, the bench at the natural ground's height there.
+fn bench_of() -> Bench {
+    *BENCH.get_or_init(|| {
+        let along = Vec2::new(1.0, 0.35).normalize();
+        let foot = CENTRE + along * 250.0 + along.perp() * 90.0;
+        let dir = (LIFT_TOWARDS - foot).normalize();
+        let natural = |p: Vec2| terrain::natural_height(p.x, p.y);
+        let h0 = natural(foot);
+        let at = |t: f32, out: f32, across: f32| station_point(foot + dir * t, dir, 1, out, across);
+        // How much the ground rises and falls under the bench: what would have to be cut and filled.
+        let spread = |t: f32| {
+            let mut hs = vec![];
+            for i in 0..=6 {
+                for j in 0..=4 {
+                    let out = BENCH_OUT.0 + (BENCH_OUT.1 - BENCH_OUT.0) * i as f32 / 6.0;
+                    let across = BENCH_ACROSS.0 + (BENCH_ACROSS.1 - BENCH_ACROSS.0) * j as f32 / 4.0;
+                    hs.push(natural(at(t, out, across)));
+                }
+            }
+            hs.iter().fold(f32::MIN, |a, &b| a.max(b)) - hs.iter().fold(f32::MAX, |a, &b| a.min(b))
+        };
+        let mut best: Option<(f32, f32)> = None;
+        let mut t = 300.0;
+        // The highest the line has climbed so far: the top is never below a ridge it crossed.
+        let mut highest = f32::MIN;
+        while t < LIFT_LENGTH {
+            let rise = natural(foot + dir * t) - h0;
+            highest = highest.max(rise);
+            if (LIFT_RISE - 40.0..LIFT_RISE + 40.0).contains(&rise) && rise > highest - 3.0 {
+                let s = spread(t);
+                if best.is_none_or(|(_, b)| s < b) {
+                    best = Some((t, s));
+                }
+            }
+            t += 5.0;
+        }
+        let length = best.map_or(LIFT_LENGTH, |b| b.0);
+        let mid = at(length, (BENCH_OUT.0 + BENCH_OUT.1) / 2.0, (BENCH_ACROSS.0 + BENCH_ACROSS.1) / 2.0);
+        Bench { foot, dir, length, height: natural(mid) }
+    })
+}
+
+/// The ground at (x, z), `natural` as the land lies, with the top station's bench cut into it.
+pub fn benched(x: f32, z: f32, natural: f32) -> f32 {
+    if !crate::environment::has_village() {
+        return natural;
+    }
+    let b = bench_of();
+    let head = b.foot + b.dir * b.length;
+    let d = Vec2::new(x, z) - head;
+    // Out toward the bottom station, across to the right looking up.
+    let (out, across) = (-d.dot(b.dir), d.dot(b.dir.perp()));
+    let gap = |v: f32, (lo, hi): (f32, f32)| (lo - v).max(v - hi).max(0.0);
+    let off = gap(out, BENCH_OUT).hypot(gap(across, BENCH_ACROSS));
+    if off >= BENCH_BANK {
+        return natural;
+    }
+    let w = 1.0 - terrain::smoothstep(0.0, BENCH_BANK, off);
+    natural + (b.height - natural) * w
+}
+
+fn station_point(wheel: Vec2, dir: Vec2, end: usize, out: f32, across: f32) -> Vec2 {
+    let toward = if end == 0 { dir } else { -dir };
+    wheel + toward * out + dir.perp() * across
+}
+
+fn queue_rows_at(wheel: Vec2, dir: Vec2) -> Vec<Vec<Vec2>> {
+    let (a, b) = QUEUE_ACROSS;
+    let row = |k: usize| QUEUE_FIRST - QUEUE_LANE * k as f32;
+    // Closed down the far end, and at the near end but for the way in and the way out.
+    let sides = [(a, row(0), row(QUEUE_ROWS - 1)), (b, row(1), row(QUEUE_ROWS - 2))].map(|(across, o0, o1)| {
+        let n = ((o0 - o1) / 2.0).ceil() as usize;
+        (0..=n).map(|j| station_point(wheel, dir, 0, o0 + (o1 - o0) * j as f32 / n as f32, across)).collect()
+    });
+    let rows = (0..QUEUE_ROWS).map(|k| {
+        let out = QUEUE_FIRST - QUEUE_LANE * k as f32;
+        // The last row closes the queue; the others leave a gap at alternate ends.
+        let (from, to) = match k {
+            k if k == QUEUE_ROWS - 1 => (a, b),
+            k if k % 2 == 0 => (a, b - 1.4),
+            _ => (a + 1.4, b),
+        };
+        let n = ((to - from) / 2.0).ceil() as usize;
+        (0..=n).map(|j| station_point(wheel, dir, 0, out, from + (to - from) * j as f32 / n as f32)).collect()
+    });
+    rows.chain(sides).collect()
+}
+
+fn queue_entrance_at(wheel: Vec2, dir: Vec2) -> Vec2 {
+    let out = QUEUE_FIRST - QUEUE_LANE * (QUEUE_ROWS as f32 - 1.5);
+    station_point(wheel, dir, 0, out, QUEUE_ACROSS.1 + 1.0)
 }
 
 /// The car park by the lift: a paved rectangle, `half` its half size along and across its own
@@ -258,7 +446,8 @@ fn lay_out() -> Village {
     // main street, to the bottom station's door.
     let lift_foot = CENTRE + along * 250.0 + across * 90.0;
     let start = behind + along * (STREET_HALF_WIDTH - 0.5);
-    let end = lift_foot - along * 12.0;
+    // To the end of the queue at the bottom station.
+    let end = queue_entrance_at(lift_foot, (LIFT_TOWARDS - lift_foot).normalize());
     let curve = bezier(start, start + along * 60.0 + across * 12.0, end - along * 70.0 - across * 6.0, end, 16);
     paths.push(Path { points: curve.iter().map(|s| s.0).chain([end]).collect(), lit: true });
 
@@ -342,28 +531,62 @@ fn lay_out() -> Village {
         }
     }
 
-    // The chairlift, from the town's north-east edge up the slope: the top station where it has
-    // climbed LIFT_RISE, or LIFT_LENGTH out.
-    let foot = CENTRE + along * 250.0 + across * 90.0;
-    let dir = (LIFT_TOWARDS - foot).normalize();
-    let h0 = terrain::ground_height(foot.x, foot.y);
-    let mut length = LIFT_LENGTH;
-    let mut t = 0.0;
-    while t < LIFT_LENGTH {
-        let p = foot + dir * t;
-        if terrain::ground_height(p.x, p.y) - h0 >= LIFT_RISE {
-            length = t;
-            break;
-        }
-        t += 5.0;
-    }
+    // The chairlift, from the town's north-east edge up the slope to its top station, on the bench
+    // cut for it (`Bench`).
+    let b = bench_of();
+    let (foot, dir, length) = (b.foot, b.dir, b.length);
     let head = foot + dir * length;
     let lift_yaw = yaw_of(dir);
-    let bottom_station = standing(Kind::LiftStation, foot, Vec3::new(16.0, 7.0, 11.0), lift_yaw, Roof::Gable(25.0));
-    let top_station = standing(Kind::LiftStation, head, Vec3::new(12.0, 6.0, 9.0), lift_yaw, Roof::Gable(25.0));
     let bottom = Vec3::new(foot.x, terrain::ground_height(foot.x, foot.y), foot.y);
     let top = Vec3::new(head.x, terrain::ground_height(head.x, head.y), head.y);
-    let (cable_bottom, cable_top) = (bottom.y + CABLE_ABOVE_STATION, top.y + CABLE_ABOVE_STATION);
+    // Each station's deck is level with the highest ground under it, so that the chairs come round
+    // at knee height over it and nowhere scrape the snow; it stands on a low footing (the top one
+    // on its bench).
+    let wheels = [foot, head];
+    let under_deck = |end: usize| {
+        let mut hs = vec![];
+        for i in 0..=15 {
+            for j in 0..=11 {
+                let out = DECK_OUT.0 + (DECK_OUT.1 - DECK_OUT.0) * i as f32 / 15.0;
+                let across = DECK_ACROSS * (2.0 * j as f32 / 11.0 - 1.0);
+                let p = station_point(wheels[end], dir, end, out, across);
+                hs.push(terrain::ground_height(p.x, p.y));
+            }
+        }
+        hs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)))
+    };
+    let grounds = [under_deck(0), under_deck(1)];
+    let decks = [grounds[0].1, grounds[1].1];
+    let (cable_bottom, cable_top) = (decks[0] + SEAT_ABOVE_DECK + CHAIR_HANG, decks[1] + SEAT_ABOVE_DECK + CHAIR_HANG);
+    // At each end the deck and the roof over the bullwheel, solid to the drone.
+    let mut works = vec![];
+    for end in 0..2 {
+        let (low, deck) = (grounds[end].0 - 0.3, decks[end]);
+        let mid = station_point(wheels[end], dir, end, (DECK_OUT.0 + DECK_OUT.1) / 2.0, 0.0);
+        works.push(Structure {
+            kind: Kind::Terminal,
+            center: Vec3::new(mid.x, (low + deck) / 2.0, mid.y),
+            size: Vec3::new(DECK_OUT.1 - DECK_OUT.0, deck - low, 2.0 * DECK_ACROSS),
+            yaw: lift_yaw,
+            roof: Roof::Other,
+        });
+        let mid = station_point(wheels[end], dir, end, (TERMINAL_OUT.0 + TERMINAL_OUT.1) / 2.0, 0.0);
+        works.push(Structure {
+            kind: Kind::Terminal,
+            center: Vec3::new(mid.x, deck + TERMINAL_HEIGHT / 2.0, mid.y),
+            size: Vec3::new(TERMINAL_OUT.1 - TERMINAL_OUT.0, TERMINAL_HEIGHT, 2.0 * TERMINAL_ACROSS),
+            yaw: lift_yaw,
+            roof: Roof::Other,
+        });
+    }
+    // The lift's hut beside the bottom station, the ticket hut by the queue, and the restaurant
+    // beside the top station, on a shelf of the slope.
+    let at = |end: usize, out: f32, across: f32| station_point(wheels[end], dir, end, out, across);
+    let bottom_station =
+        standing(Kind::LiftStation, at(0, -1.0, -15.0), Vec3::new(12.0, 6.5, 8.0), lift_yaw, Roof::Gable(25.0));
+    let top_station =
+        standing(Kind::LiftStation, at(1, 15.0, 9.0), Vec3::new(12.0, 6.5, 8.0), lift_yaw, Roof::Gable(25.0));
+    works.push(standing(Kind::Kiosk, at(0, -12.5, -5.0), Vec3::new(3.4, 2.9, 2.6), lift_yaw, Roof::Other));
     // The pylons follow the slope, each as short as it can be while the cable clears the ground
     // from one support to the next: raised a metre at a time where a span runs too low.
     let spans = (length / PYLON_EVERY).round().max(1.0) as u32;
@@ -374,15 +597,22 @@ fn lay_out() -> Village {
         })
         .collect();
     for _ in 0..200 {
-        let lift = Lift { bottom, top, pylons: pylons.clone(), cable_bottom, cable_top };
+        let lift = Lift { bottom, top, pylons: pylons.clone(), cable_bottom, cable_top, decks };
         let mut low = None;
         for k in 0..=200 {
             let t = k as f32 / 200.0;
             let p = foot + dir * length * t;
             // Lower by the stations, where the chairs come down to the skiers.
             let from_station = (t * length).min((1.0 - t) * length);
-            let clearance = (4.0 + from_station * 0.1).min(CABLE_CLEARANCE);
-            if lift.cable_at(t) < terrain::ground_height(p.x, p.y) + clearance {
+            let beyond_deck = (from_station - DECK_OUT.1).max(0.0);
+            let clearance = (CHAIR_HANG + SEAT_ABOVE_DECK + beyond_deck * 0.12).min(CABLE_CLEARANCE);
+            // Under either side of the rope, as it sags.
+            let across = dir.perp() * 2.5;
+            let ground = [p, p + across, p - across]
+                .map(|q| terrain::ground_height(q.x, q.y))
+                .into_iter()
+                .fold(f32::MIN, f32::max);
+            if lift.cable_at(t) - lift.sag_at(t) < ground + clearance - 0.01 {
                 low = Some(t);
                 break;
             }
@@ -394,8 +624,11 @@ fn lay_out() -> Village {
         let before = if i == 0 { 0.0 } else { pylons[i - 1].0.xz().distance(foot) / length };
         let after = pylons.get(i).map_or(1.0, |p| p.0.xz().distance(foot) / length);
         let tall = [i.wrapping_sub(1), i].iter().all(|&j| pylons.get(j).is_none_or(|p| p.1 >= PYLON_TALL));
-        if tall && (t - before).min(after - t) * length > 25.0 {
-            let p = foot + dir * length * t;
+        // (Near a station, where the rope comes down to the deck, the new pylon stands back from
+        // it a little.)
+        let room = 25.0 / length;
+        if tall && after - before > 2.0 * room {
+            let p = foot + dir * length * t.clamp(before + room, after - room);
             pylons.insert(i, (Vec3::new(p.x, terrain::ground_height(p.x, p.y), p.y), PYLON_MIN));
         } else {
             for j in [i.wrapping_sub(1), i] {
@@ -407,6 +640,7 @@ fn lay_out() -> Village {
     }
     structures.push(bottom_station);
     structures.push(top_station);
+    structures.extend(works);
     for &(p, h) in &pylons {
         structures.push(Structure {
             kind: Kind::Pylon,
@@ -416,7 +650,7 @@ fn lay_out() -> Village {
             roof: Roof::Other,
         });
     }
-    let lift = Lift { bottom, top, pylons, cable_bottom, cable_top };
+    let lift = Lift { bottom, top, pylons, cable_bottom, cable_top, decks };
     // The piste: down beside the lift, a little to its right as one looks down.
     let right = Vec2::new(-dir.y, dir.x) * 45.0;
     let piste = (head + right, foot + right);
@@ -941,8 +1175,11 @@ mod tests {
     #[test]
     fn the_town_stands_on_the_valley_floor_clear_of_the_field() {
         let v = layout();
-        let houses: Vec<&Structure> =
-            v.structures.iter().filter(|s| !matches!(s.kind, Kind::Pylon | Kind::Tower | Kind::LiftStation)).collect();
+        let houses: Vec<&Structure> = v
+            .structures
+            .iter()
+            .filter(|s| !matches!(s.kind, Kind::Pylon | Kind::Tower | Kind::LiftStation | Kind::Terminal))
+            .collect();
         assert!(houses.len() >= 30, "a town of {} houses", houses.len());
         for s in &houses {
             let p = s.center.xz();
@@ -979,6 +1216,128 @@ mod tests {
             assert!((PYLON_MIN..30.0).contains(&h), "a pylon {h:.0} m tall: {:?}", l.pylons);
             assert!((foot.y - terrain::ground_height(foot.x, foot.z)).abs() < 0.01, "a pylon's foot is on the ground");
         }
+    }
+
+    /// At each station the haul rope comes down to a bullwheel low over the deck, so that the
+    /// chairs come round with their seats at knee height over it; nothing of the ground stands up
+    /// through the deck.
+    #[test]
+    fn the_chairs_come_round_the_stations_at_knee_height() {
+        let v = layout();
+        let l = &v.lift;
+        for (end, cable) in [(0, l.cable_bottom), (1, l.cable_top)] {
+            let seat = cable - CHAIR_HANG - l.decks[end];
+            assert!((0.3..0.9).contains(&seat), "station {end}: the seat passes {seat:.2} m over the deck");
+            for i in 0..=30 {
+                for j in 0..=22 {
+                    let out = DECK_OUT.0 + (DECK_OUT.1 - DECK_OUT.0) * i as f32 / 30.0;
+                    let across = DECK_ACROSS * (j as f32 / 11.0 - 1.0);
+                    let p = l.at_station(end, out, across);
+                    let g = terrain::ground_height(p.x, p.y);
+                    assert!(
+                        g < l.decks[end] + 0.05,
+                        "station {end}: the ground {:.2} m over the deck at {p}",
+                        g - l.decks[end]
+                    );
+                }
+            }
+            // The deck and the roof over the bullwheel are solid.
+            let wheel = l.at_station(end, 0.0, 0.0);
+            assert!(
+                v.structures.iter().filter(|s| s.kind == Kind::Terminal && inside(s, wheel, 0.0)).count() == 2,
+                "station {end} has its deck and its roof"
+            );
+        }
+        // Up the side the chairs climb, and back from the loading line toward the other station.
+        let (up, toward) = (l.at_station(0, 0.0, 1.0) - l.bottom.xz(), l.at_station(0, 1.0, 0.0) - l.bottom.xz());
+        assert!(up.perp_dot(toward).abs() > 0.99 && toward.dot(l.dir()) > 0.99);
+        assert!(l.at_station(1, 1.0, 0.0).distance(l.bottom.xz()) < l.top.xz().distance(l.bottom.xz()));
+    }
+
+    /// The top station stands on a level bench cut into the slope, as summit stations stand on a
+    /// shoulder: the ground under the terminal, the restaurant and its terrace is gentle (under
+    /// 15 degrees), and each station's deck is within two metres of the ground all over.
+    #[test]
+    fn the_top_station_stands_on_a_bench_and_the_decks_sit_low() {
+        let v = layout();
+        let l = &v.lift;
+        let g = |p: Vec2| terrain::ground_height(p.x, p.y);
+        for i in 0..=20 {
+            for j in 0..=12 {
+                let out = BENCH_OUT.0 + (BENCH_OUT.1 - BENCH_OUT.0) * i as f32 / 20.0;
+                let across = BENCH_ACROSS.0 + (BENCH_ACROSS.1 - BENCH_ACROSS.0) * j as f32 / 12.0;
+                let p = l.at_station(1, out, across);
+                let slope = ((g(p + Vec2::X) - g(p - Vec2::X)) / 2.0).hypot((g(p + Vec2::Y) - g(p - Vec2::Y)) / 2.0);
+                assert!(
+                    slope.atan().to_degrees() < 15.0,
+                    "the slope is {:.0} degrees at {out}, {across}",
+                    slope.atan().to_degrees()
+                );
+            }
+        }
+        for end in 0..2 {
+            for i in 0..=30 {
+                for j in 0..=22 {
+                    let out = DECK_OUT.0 + (DECK_OUT.1 - DECK_OUT.0) * i as f32 / 30.0;
+                    let across = DECK_ACROSS * (j as f32 / 11.0 - 1.0);
+                    let under = l.decks[end] - g(l.at_station(end, out, across));
+                    assert!(under < 2.0, "station {end}'s deck is {under:.1} m over the ground at {out}, {across}");
+                }
+            }
+        }
+        // The piste still runs from the top station down to the town's edge.
+        assert!(v.piste.0.distance(l.top.xz()) < 60.0 && v.piste.1.distance(l.bottom.xz()) < 60.0);
+    }
+
+    /// At the bottom station a queue snakes between posts and ropes to the gates, a walk from the
+    /// town leads to its end, and a ticket hut stands beside it; none of it on the piste, in a
+    /// house or in a street. At the top a restaurant stands beside the station, off the lift's line.
+    #[test]
+    fn a_queue_and_a_ticket_hut_stand_at_the_bottom_and_a_restaurant_at_the_top() {
+        let v = layout();
+        let l = &v.lift;
+        let rows = l.queue_rows();
+        assert_eq!(rows.len(), QUEUE_ROWS + 2, "{QUEUE_ROWS} rows and the two ends");
+        let posts: Vec<Vec2> = rows.iter().flatten().copied().collect();
+        assert!(posts.len() >= 20, "{} posts", posts.len());
+        let off_piste = |p: Vec2| seg_dist(p, v.piste.0, v.piste.1) > PISTE_HALF_WIDTH + 2.0;
+        let kiosks: Vec<&Structure> = v.structures.iter().filter(|s| s.kind == Kind::Kiosk).collect();
+        assert_eq!(kiosks.len(), 1, "a ticket hut");
+        for &p in &posts {
+            assert!(off_piste(p), "a queue post on the piste at {p}");
+            assert!(p.distance(l.bottom.xz()) < 25.0, "a queue post {:.0} m from the lift", p.distance(l.bottom.xz()));
+            assert!(street_of(&v, p) > STREET_HALF_WIDTH + 1.0, "a queue post in the street at {p}");
+            for s in v.structures.iter().filter(|s| s.kind != Kind::Pylon) {
+                assert!(!inside(s, p, 0.4), "a queue post in a {:?} at {p}", s.kind);
+            }
+        }
+        let k = kiosks[0];
+        for c in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, 0.0)] {
+            let (sin, cos) = k.yaw.sin_cos();
+            let (dx, dz) = (c.0 * k.size.x / 2.0, c.1 * k.size.z / 2.0);
+            let p = k.center.xz() + Vec2::new(dx * cos + dz * sin, -dx * sin + dz * cos);
+            assert!(off_piste(p) && street_of(&v, p) > STREET_HALF_WIDTH + 1.0, "the ticket hut at {p}");
+            assert!(path_of(&v, p) > PATH_HALF_WIDTH, "the ticket hut on a path at {p}");
+            for s in v.structures.iter().filter(|s| !std::ptr::eq(*s, k)) {
+                assert!(!inside(s, p, 1.0), "the ticket hut is in a {:?}", s.kind);
+            }
+        }
+        assert!(k.center.xz().distance(l.bottom.xz()) < 25.0);
+        let walk_ends: Vec<Vec2> = v.paths.iter().filter(|p| p.lit).map(|p| *p.points.last().unwrap()).collect();
+        assert!(walk_ends.iter().any(|e| e.distance(l.queue_entrance()) < 0.5), "a walk leads to the queue");
+        let restaurant = v
+            .structures
+            .iter()
+            .filter(|s| s.kind == Kind::LiftStation)
+            .min_by(|a, b| a.center.xz().distance(l.top.xz()).total_cmp(&b.center.xz().distance(l.top.xz())))
+            .unwrap();
+        let p = restaurant.center.xz();
+        assert!(p.distance(l.top.xz()) < 30.0, "the restaurant is {:.0} m from the top", p.distance(l.top.xz()));
+        assert!(
+            seg_dist(p, l.bottom.xz(), l.top.xz()) > restaurant.size.z / 2.0 + 3.0,
+            "the restaurant is on the lift's line"
+        );
+        assert!(off_piste(p));
     }
 
     /// Streets and the piste are cleared of trees; the open valley beyond the town is not.

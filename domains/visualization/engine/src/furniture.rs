@@ -1252,7 +1252,7 @@ fn lettering_ink(rows: &[&str; 4], aspect: f32, u: f32, v: f32) -> bool {
 }
 
 /// A lettering texture: `ink` on `board`.
-fn lettering(rows: &[&str; 4], aspect: f32, ink: [f32; 3], board: [f32; 3]) -> Image {
+pub(crate) fn lettering(rows: &[&str; 4], aspect: f32, ink: [f32; 3], board: [f32; 3]) -> Image {
     texture(1024, |u, v| {
         // Four samples a texel, for smooth edges.
         let d = 0.25 / 1024.0;
