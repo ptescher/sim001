@@ -252,7 +252,13 @@ pub fn lights() -> Option<&'static Lights> {
 fn gather() -> Lights {
     let mut lamps = vec![];
     for (foot, _) in crate::festive::lamp_posts() {
-        lamps.push(Lamp { at: foot.xz(), high: crate::festive::LAMP_HEIGHT, power: 1.0, reach: 18.0, colour: LAMP_LIGHT });
+        lamps.push(Lamp {
+            at: foot.xz(),
+            high: crate::festive::LAMP_HEIGHT,
+            power: 1.0,
+            reach: 18.0,
+            colour: LAMP_LIGHT,
+        });
     }
     if let Some(v) = visualization_world::village::village() {
         for b in crate::streetscape::bollards(v) {
@@ -301,7 +307,12 @@ fn walls_of(b: &Block, power: f32) -> [Wall; 4] {
     std::array::from_fn(|k| {
         let (a, e) = (c[k], c[(k + 1) % 4]);
         let mid = (a + e) / 2.0;
-        Wall { a, b: e, out: (mid - b.center).normalize_or_zero().project_onto((e - a).perp()).normalize_or_zero(), power }
+        Wall {
+            a,
+            b: e,
+            out: (mid - b.center).normalize_or_zero().project_onto((e - a).perp()).normalize_or_zero(),
+            power,
+        }
     })
 }
 
