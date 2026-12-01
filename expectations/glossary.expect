@@ -532,6 +532,10 @@ Term: Battery swap
   In [[Towers]] with the [[v4 rules]], a drone that is on the ground at its base for 30 s gets a
   full [[battery]].
 
+Term: Fault
+  In [[Towers]] with the [[v4 rules]], a failure of a drone during the game: of a battery cell, of
+  its GPS, or of its link. A [[battery swap]] repairs it.
+
 Term: Front
   In [[Towers]] with the [[v4 rules]], a storm cell of low cloud and poor visibility that drifts
   across the valley for a few minutes. Both teams get its forecast at the start.

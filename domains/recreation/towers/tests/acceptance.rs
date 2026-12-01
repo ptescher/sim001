@@ -977,6 +977,28 @@ fn bindings() -> Bindings<World> {
         .observe("the front on the Blue map", |w| {
             if w.game.view(Team::Blue).fronts.is_empty() { "unknown" } else { "forecast" }
         })
+        .observe("the faults", |w| if w.game.rules.faults { "on" } else { "off" })
+        .arrange("the faults", |w, v| w.game.rules.faults = v.as_str() == Some("on"))
+        .observe("the fault of the first Blue drone", |w| {
+            fault_name(w.game.faults[w.game.drone(Team::Blue, 0)].map(|f| f.0))
+        })
+        .arrange("the fault of the first Blue drone", |w, v| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.faults[i] = None;
+            w.game.fault_known[i] = None;
+            if let Some(kind) = fault(v) {
+                w.game.fail(i, kind);
+            }
+            w.game.look();
+        })
+        .observe("the fault of the first Blue drone on the Blue map", |w| {
+            fault_name(w.game.view(Team::Blue).drones[0].fault)
+        })
+        .on("the first Blue drone has a battery fault", |w| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.fail(i, recreation_towers::FaultKind::Battery);
+            w.game.look();
+        })
         .observe("the cloud base", |w| match w.game.weather.cloud_base {
             0.0 => "none".to_string(),
             c => format!("{c:.0} m"),
@@ -1226,6 +1248,26 @@ fn payload_name(p: Payload) -> &'static str {
     }
 }
 
+fn fault(v: &Value) -> Option<recreation_towers::FaultKind> {
+    use recreation_towers::FaultKind::*;
+    match v.as_str() {
+        Some("battery") => Some(Battery),
+        Some("GPS") => Some(Gps),
+        Some("link") => Some(Link),
+        _ => None,
+    }
+}
+
+fn fault_name(f: Option<recreation_towers::FaultKind>) -> &'static str {
+    use recreation_towers::FaultKind::*;
+    match f {
+        None => "none",
+        Some(Battery) => "battery",
+        Some(Gps) => "GPS",
+        Some(Link) => "link",
+    }
+}
+
 fn suite() -> Acceptance {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
     Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage()
@@ -1272,6 +1314,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "24-weather.expect",
         "25-taskings.expect",
         "26-fronts.expect",
+        "27-faults.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

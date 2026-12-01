@@ -34,3 +34,57 @@ Held time of the tasked tower during its tasking (50 games, heeding against blin
   model that reasons about the whole team at once has an edge here that the baseline does not: the
   test the event is for.
 - Kept in v4 at ×3 on contestable towers; today's game has none.
+
+## Weather fronts (2026-11-30)
+
+Built: `Front`, a storm cell (radius 150 to 250 m, cloud base 30 to 50 m, visibility 80 to 150 m)
+that drifts with the game's wind for two to four minutes from 2 minutes in; `Game::weather_at`
+gives the worse of the game's weather and any front over a point, and sight uses it at the eye and
+at the drone. Both teams get the forecast at the start (`TeamView::fronts`: the place, and the
+start and end off by up to 30 s). `Rules::fronts`, on in v4; the arena draws one a game. Spec:
+`26-fronts.expect`. No captain reacts to a front yet: it is for the models under test.
+
+## Faults (2026-11-30)
+
+Built: `FaultKind` (battery: 30 % of a full battery at once; GPS: counts in no circle; link: cut
+for 30 s, no relay), `Game::fail`, a plan of faults that come due, `OwnDrone::fault` (what the team
+last heard: a quiet or cut-off drone does not tell); a swap or a new airframe repairs it.
+`Rules::faults`, on in v4; the arena gives three drones in ten one fault a game, at a time and of a
+kind drawn. The commander brings home (lands, where there is a swap) a drone that reports a GPS
+fault; `Commander::blind_to_faults` does not. Spec: `27-faults.expect`.
+
+## The three together (valley, v4, 40 seeds, the v4 population and 24 mixes)
+
+| | No events | Taskings, a front, faults |
+| --- | --- | --- |
+| Equilibrium | two hunters 50 %, raid, hunter 47 %, commander 3 % | raid, hunter 100 % |
+| Within 0.05 of the best | 6 | 2 |
+| Cycle share | 27 % | 22 % |
+
+What the exploiters gain (120 tries on 12 seeds, judged on 40 new seeds), and on their own seeds:
+
+| Target | No events | All three |
+| --- | --- | --- |
+| raid, hunter | +0.93 (own +1.21) | +0.80 (own +1.38) |
+| two hunters | +0.69 (own +0.91) | **+0.28** (own +0.55) |
+| balanced, hunter | +0.75 (own +0.86) | **+0.00** (own +0.58) |
+| commander | +0.83 (own +1.24) | **+0.34** (own +0.76) |
+| tactician | +1.18 (own +1.46) | +1.22 (own +1.30) |
+
+Heeding against blind, the default commander (lookahead on), both sides of 100 seeds, all events
+on: faults −0.01 (valley) and −0.00 (chain); taskings −0.02 and −0.01.
+
+- **A plan fitted to some games holds up worse on new ones** with the events: the gap between an
+  exploiter's own seeds and new seeds widens (balanced, hunter: +0.58 on its own, 0.00 on new),
+  and three of five targets lose most of their exploitability. That is the property wanted (a
+  fixed answer cannot count on the game it was fitted to), but part of it is variance: a noisier
+  game is harder to fit on 12 seeds. More training seeds would tell the two apart.
+- **The fixed population's equilibrium narrows** (one formation, not three), so the events do not
+  widen the table of fixed strategies.
+- **The default commander gains nothing from heeding** taskings or faults with its lookahead on;
+  without it, taskings were worth +0.24 to +0.36 (above). A GPS fault touches about one drone a
+  game, and the commander would bring a faulty drone home soon anyway.
+- What the events test is a captain that reasons about the game as it changes, which neither the
+  formations nor the default commander do. Next: train the exploiters on more seeds (to separate
+  robustness from noise), and a captain that plans the whole team with the events (the lookahead
+  with the tasking in its model, the front in its sight, the fault in its drones).

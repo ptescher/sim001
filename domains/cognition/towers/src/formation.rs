@@ -540,6 +540,7 @@ pub fn set_rule(rules: &mut Rules, setting: &str) -> Result<(), String> {
         "taskings" => rules.taskings = v >= 1.0,
         "tasking_factor" => rules.tasking_factor = v,
         "fronts" => rules.fronts = v >= 1.0,
+        "faults" => rules.faults = v >= 1.0,
         _ => return Err(format!("no rule called {k}")),
     }
     Ok(())
