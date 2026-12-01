@@ -35,6 +35,7 @@ pub mod mapgen;
 pub mod meadow;
 pub mod mesh_util;
 pub mod model;
+pub mod mountainside;
 pub mod optics;
 pub mod outskirts;
 pub mod people;
