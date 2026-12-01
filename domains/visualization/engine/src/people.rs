@@ -1,0 +1,899 @@
+//! The town's people: skaters going round the ice, people walking the walks, the pavements and
+//! the square, and in winter skiers carving down the piste (in summer, a few people ambling on the
+//! court and hikers on the piste's line).
+//!
+//! A person is a few small low-poly meshes (legs, a jacket with its arms, a head, a hat), shared by
+//! everyone and coloured from small palettes. Where each one is is a pure function of the time
+//! ([`pose`]); [`move_people`] puts them there every frame and swings their legs. They are only
+//! drawn: the drone flies through them.
+
+use crate::mesh_util::GeoBuilder;
+use crate::model::rt;
+use bevy::camera::visibility::VisibilityRange;
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use std::f32::consts::{PI, TAU};
+use visualization_world::village::{self, CENTRE, CarPark, SQUARE_RADIUS, STREET_HALF_WIDTH, Village};
+
+/// How fast people walk (m/s, give or take a fifth), and how far a leg's swing carries them (m).
+const WALK_SPEED: f32 = 1.3;
+const STRIDE: f32 = 1.4;
+/// How many people walk: on the walks, the pavements and round the square.
+const WALKERS: u32 = 52;
+/// How many skate on the ice in winter, and amble on the court in summer.
+const SKATERS: u32 = 22;
+const ON_THE_COURT: u32 = 6;
+/// How many ski down the piste in winter, and hike on its line in summer.
+const SKIERS: u32 = 16;
+const HIKERS: u32 = 5;
+/// The pavement's line, from the middle of the street (m): in summer just off its edge; in winter,
+/// when the plough has banked the snow there, along the street's edge inside the bank.
+const PAVEMENT_SUMMER: f32 = STREET_HALF_WIDTH + 0.6;
+const PAVEMENT_WINTER: f32 = STREET_HALF_WIDTH - 0.8;
+/// The pavements go this far from the square (m), as far as the shops and the lodges.
+const PAVEMENT_REACH: f32 = 170.0;
+/// A walk round the square, this far from its middle (m): between its tree and its lamp posts.
+const ROUND_THE_SQUARE: f32 = SQUARE_RADIUS - 5.0;
+/// A route is points this far apart (m); none shorter than `SHORTEST`.
+const SAMPLE: f32 = 0.5;
+const SHORTEST: f32 = 12.0;
+/// The skaters keep this far inside the boards (m).
+const BOARDS: f32 = 1.5;
+/// The ice (and the court) is this far above the ground (m): see `streetscape`.
+const ICE: f32 = 0.06;
+/// The piste's half width (m), and how far inside its edge the skiers keep.
+const PISTE_HALF_WIDTH: f32 = 30.0;
+const PISTE_EDGE: f32 = 5.0;
+/// The skiers start this far below the top of the piste and stop this far above its foot (m).
+const PISTE_TOP: f32 = 15.0;
+const PISTE_FOOT: f32 = 40.0;
+/// Past this distance (m) a person is not drawn.
+const SEEN_TO: f32 = 700.0;
+
+fn rnd(i: u32, k: u32) -> f32 {
+    visualization_world::terrain::hash_pub(i as i32 * 6151 + 29, k as i32 * 92_821 - 5)
+}
+
+/// A walk: points `step` metres apart along it (x, z); round and round if `looped`, there and back
+/// if not.
+#[derive(Clone, Debug)]
+pub struct Route {
+    pub points: Vec<Vec2>,
+    pub step: f32,
+    pub looped: bool,
+}
+
+impl Route {
+    /// The route along `line`, evenly resampled.
+    pub fn new(line: &[Vec2], looped: bool) -> Route {
+        let total: f32 = line.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let n = (total / SAMPLE).ceil().max(1.0) as usize;
+        let step = total / n as f32;
+        let mut points = Vec::with_capacity(n + 1);
+        let (mut seg, mut from) = (0, 0.0);
+        for k in 0..=n {
+            let s = k as f32 * step;
+            while seg + 2 < line.len() && from + line[seg].distance(line[seg + 1]) < s {
+                from += line[seg].distance(line[seg + 1]);
+                seg += 1;
+            }
+            let (a, b) = (line[seg], line[(seg + 1).min(line.len() - 1)]);
+            let f = ((s - from) / a.distance(b).max(1e-6)).clamp(0.0, 1.0);
+            points.push(a.lerp(b, f));
+        }
+        Route { points, step, looped }
+    }
+
+    pub fn length(&self) -> f32 {
+        self.step * (self.points.len() - 1) as f32
+    }
+
+    /// Where one is and which way one goes (x, z), `s` metres along it: round and round a loop,
+    /// there and back along a line.
+    pub fn at(&self, s: f32) -> (Vec2, Vec2) {
+        let length = self.length();
+        let (u, back) = if self.looped {
+            (s.rem_euclid(length), false)
+        } else {
+            let m = s.rem_euclid(2.0 * length);
+            if m <= length { (m, false) } else { (2.0 * length - m, true) }
+        };
+        let i = ((u / self.step) as usize).min(self.points.len() - 2);
+        let f = (u / self.step - i as f32).clamp(0.0, 1.0);
+        let (a, b) = (self.points[i], self.points[i + 1]);
+        let dir = (b - a).normalize_or(Vec2::X);
+        (a.lerp(b, f), if back { -dir } else { dir })
+    }
+}
+
+/// The parts of `line` (resampled every `SAMPLE` m) where `clear` holds, each at least `SHORTEST`
+/// long, as routes: the whole of a loop if it is clear all round.
+fn clear_routes(line: &[Vec2], looped: bool, clear: &impl Fn(Vec2) -> bool) -> Vec<Route> {
+    let fine = Route::new(line, looped);
+    let ok: Vec<bool> = fine.points.iter().map(|&p| clear(p)).collect();
+    if looped && ok.iter().all(|&c| c) {
+        return vec![fine];
+    }
+    let mut out = vec![];
+    let mut run: Vec<Vec2> = vec![];
+    for (p, c) in fine.points.iter().zip(ok).chain([(&Vec2::ZERO, false)]) {
+        if c {
+            run.push(*p);
+        } else {
+            if run.len() > 1 && (run.len() - 1) as f32 * fine.step >= SHORTEST {
+                out.push(Route::new(&run, false));
+            }
+            run.clear();
+        }
+    }
+    out
+}
+
+/// The streets as polylines: their segments joined end to end.
+fn street_lines(v: &Village) -> Vec<Vec<Vec2>> {
+    let mut lines: Vec<Vec<Vec2>> = vec![];
+    for &(a, b) in &v.streets {
+        match lines.last_mut() {
+            Some(l) if l.last().is_some_and(|e| e.distance(a) < 0.01) => l.push(b),
+            _ => lines.push(vec![a, b]),
+        }
+    }
+    lines
+}
+
+/// `line` moved `by` metres to its left (a positive `by`) or right.
+fn offset(line: &[Vec2], by: f32) -> Vec<Vec2> {
+    let n = line.len();
+    (0..n)
+        .map(|i| {
+            let d = (line[(i + 1).min(n - 1)] - line[i.saturating_sub(1)]).normalize_or_zero();
+            line[i] + d.perp() * by
+        })
+        .collect()
+}
+
+/// The routes people walk: the walks round the rink and to the lift, some of the paths to the
+/// chalets' doors, the pavements of the streets near the square, round the square; in summer the
+/// piste's line too.
+pub fn walk_routes(v: &Village, winter: bool) -> Vec<Route> {
+    let clear = |p: Vec2| {
+        !village::indoors(p.x, p.y)
+            && !crate::terrain::is_water(p.x, p.y)
+            && !v.structures.iter().any(|s| s.kind == village::Kind::Pylon && s.center.xz().distance(p) < 1.5)
+    };
+    let mut lines: Vec<(Vec<Vec2>, bool)> = vec![];
+    for (i, path) in v.paths.iter().enumerate() {
+        // The walks, and one in three of the paths to a door.
+        if path.lit || i % 3 == 0 {
+            let looped = path.points.len() > 2 && path.points[0].distance(*path.points.last().unwrap()) < 0.1;
+            lines.push((path.points.clone(), looped));
+        }
+    }
+    let kerb = if winter { PAVEMENT_WINTER } else { PAVEMENT_SUMMER };
+    for street in street_lines(v) {
+        for side in [-1.0, 1.0] {
+            let line = village::points_along(&offset(&street, side * kerb), SAMPLE);
+            // Near the square only: split where it leaves the town's middle.
+            let mut part = vec![];
+            for p in line.into_iter().chain([Vec2::splat(f32::MAX)]) {
+                if p.distance(CENTRE) < PAVEMENT_REACH {
+                    part.push(p);
+                } else if part.len() > 1 {
+                    lines.push((std::mem::take(&mut part), false));
+                } else {
+                    part.clear();
+                }
+            }
+        }
+    }
+    let ring: Vec<Vec2> = (0..=48)
+        .map(|k| {
+            let a = k as f32 / 48.0 * TAU;
+            CENTRE + Vec2::new(a.cos(), a.sin()) * ROUND_THE_SQUARE
+        })
+        .collect();
+    lines.push((ring, true));
+    if !winter {
+        // Hikers on the piste's line, a little to one side of its middle.
+        let (top, foot) = v.piste;
+        let side = (foot - top).normalize().perp() * 8.0;
+        lines.push((vec![foot + side, top + side], false));
+    }
+    lines.iter().flat_map(|(l, looped)| clear_routes(l, *looped, &clear)).collect()
+}
+
+/// A skater's (or in summer someone ambling on the court's) loop: an oval `a` by `b` (m) about the
+/// rink's middle, in its frame, gone round anticlockwise at `speed` (m/s), from `phase`, a little
+/// wavy (`wobble` of its size, `waves` times round).
+#[derive(Clone, Copy, Debug)]
+pub struct Skate {
+    pub a: f32,
+    pub b: f32,
+    pub speed: f32,
+    pub phase: f32,
+    pub wobble: f32,
+    pub waves: f32,
+}
+
+/// Where skater `k` is at time `t` (x, z) and which way they go.
+pub fn skater_at(rink: &CarPark, k: &Skate, t: f32) -> (Vec2, Vec2) {
+    let local = |th: f32| {
+        let r = 1.0 + k.wobble * (k.waves * th + k.phase * 3.0).sin();
+        Vec2::new(k.a * th.cos(), -k.b * th.sin()) * r
+    };
+    // Round the oval at about `speed`: its mean radius sets the pace.
+    let th = k.phase + k.speed * t / ((k.a + k.b) / 2.0);
+    let (p, q) = (rink.to_world(local(th)), rink.to_world(local(th + 1e-3)));
+    (p, (q - p).normalize_or(Vec2::X))
+}
+
+/// The skaters' loops: as wide as the ice allows, down to half that, at `speed` (m/s) give or
+/// take a third.
+pub fn skaters(rink: &CarPark, n: u32, speed: f32) -> Vec<Skate> {
+    (0..n)
+        .map(|i| {
+            let wobble = 0.03 + 0.05 * rnd(i, 1);
+            let size = 0.5 + 0.5 * rnd(i, 2);
+            let room = (rink.half - Vec2::splat(BOARDS)) / (1.0 + wobble);
+            Skate {
+                a: room.x * size,
+                b: room.y * (size * (0.8 + 0.2 * rnd(i, 3))).max(0.35),
+                speed: speed * (0.7 + 0.6 * rnd(i, 4)),
+                phase: rnd(i, 5) * TAU,
+                wobble,
+                waves: (2.0 + 3.0 * rnd(i, 6)).floor(),
+            }
+        })
+        .collect()
+}
+
+/// A skier's run: down the piste in S-turns, `amp` (m) either side of `lane` (across the piste,
+/// from its middle), a turn every half `wave` (m), at `speed` (m/s), from `offset` (m) down it.
+#[derive(Clone, Copy, Debug)]
+pub struct Ski {
+    pub lane: f32,
+    pub amp: f32,
+    pub wave: f32,
+    pub speed: f32,
+    pub offset: f32,
+}
+
+/// Where skier `k` is at time `t` on `piste` (top, foot) (x, z), which way they go, and which way
+/// (and how hard, m/s²) they are turning: back to the top once at the foot.
+pub fn skier_at(piste: (Vec2, Vec2), k: &Ski, t: f32) -> (Vec2, Vec2, Vec2) {
+    let (top, foot) = piste;
+    let down = (foot - top).normalize();
+    let side = down.perp();
+    let run = top.distance(foot) - PISTE_TOP - PISTE_FOOT;
+    // How fast one goes down the line, for `speed` along the curve (on average).
+    let w = TAU / k.wave;
+    let slope = k.amp * w;
+    let pace = k.speed / (1.0 + 0.5 * slope * slope).sqrt();
+    let s = (k.offset + pace * t).rem_euclid(run);
+    let phase = w * s;
+    let across = k.lane + k.amp * phase.sin();
+    let p = top + down * (PISTE_TOP + s) + side * across;
+    let dir = (down + side * slope * phase.cos()).normalize();
+    let turning = side * (-k.amp * w * w * phase.sin() * pace * pace);
+    (p, dir, turning)
+}
+
+pub fn ski_runs(piste: (Vec2, Vec2), n: u32) -> Vec<Ski> {
+    let run = piste.0.distance(piste.1) - PISTE_TOP - PISTE_FOOT;
+    (0..n)
+        .map(|i| {
+            let room = PISTE_HALF_WIDTH - PISTE_EDGE;
+            let amp = 7.0 + 7.0 * rnd(i, 11);
+            let lane = (room - amp) * (2.0 * rnd(i, 12) - 1.0);
+            // Gentle enough that one goes about as fast through a turn as across the slope.
+            let wave = (70.0 + 50.0 * rnd(i, 13)).max(amp * TAU / 0.8);
+            Ski { lane, amp, wave, speed: 9.3 + 1.2 * rnd(i, 14), offset: run * rnd(i, 15) }
+        })
+        .collect()
+}
+
+/// How someone moves.
+#[derive(Clone, Copy, Debug)]
+pub enum Motion {
+    /// Along route `route`, `speed` m/s, from `offset` m along it.
+    Walk {
+        route: usize,
+        speed: f32,
+        offset: f32,
+    },
+    Skate(Skate),
+    Ski(Ski),
+}
+
+/// How someone is built: walking, skating, skiing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    Walker,
+    Skater,
+    Skier,
+}
+
+/// Someone: how they move, how they are built, which colours they wear (an index into each
+/// palette) and how tall they are (a scale on about 1.8 m).
+#[derive(Clone, Copy, Debug)]
+pub struct Planned {
+    pub motion: Motion,
+    pub build: Build,
+    pub look: u32,
+    pub scale: f32,
+}
+
+/// What the people move on: the routes, the rink and the piste.
+#[derive(Resource, Clone, Debug)]
+pub struct Crowd {
+    pub routes: Vec<Route>,
+    pub rink: CarPark,
+    pub piste: (Vec2, Vec2),
+}
+
+/// The town's people, and what they move on.
+pub fn plan(v: &Village, winter: bool) -> (Crowd, Vec<Planned>) {
+    let routes = walk_routes(v, winter);
+    let crowd = Crowd { routes, rink: v.rink, piste: v.piste };
+    let mut people = vec![];
+    let mut n = 0u32;
+    let mut person = |motion: Motion, build: Build| {
+        n += 1;
+        Planned { motion, build, look: (rnd(n, 20) * 1e6) as u32, scale: 0.9 + 0.15 * rnd(n, 21) }
+    };
+    // The walkers, spread over the routes by their lengths, three times as many near the square as
+    // further out; the hikers on the piste's line.
+    let piste_line = |r: &Route| village::piste(r.points[0].x, r.points[0].y) > 0.5 && r.length() > 300.0;
+    let near = |r: &Route| if r.at(r.length() / 2.0).0.distance(CENTRE) < 100.0 { 3.0 } else { 1.0 };
+    let lengths: Vec<f32> =
+        crowd.routes.iter().map(|r| if piste_line(r) { 0.0 } else { r.length() * near(r) }).collect();
+    let total: f32 = lengths.iter().sum();
+    for i in 0..WALKERS {
+        let mut pick = rnd(i, 22) * total;
+        let route = lengths
+            .iter()
+            .position(|&l| {
+                pick -= l;
+                pick < 0.0
+            })
+            .unwrap_or(0);
+        let offset = rnd(i, 23) * 2.0 * crowd.routes[route].length();
+        let speed = WALK_SPEED * (0.85 + 0.3 * rnd(i, 24));
+        people.push(person(Motion::Walk { route, speed, offset }, Build::Walker));
+    }
+    if let Some(r) = crowd.routes.iter().position(piste_line) {
+        for i in 0..HIKERS {
+            let offset = rnd(i, 25) * 2.0 * crowd.routes[r].length();
+            people.push(person(Motion::Walk { route: r, speed: 1.1 + 0.2 * rnd(i, 26), offset }, Build::Walker));
+        }
+    }
+    if winter {
+        for k in skaters(&v.rink, SKATERS, 4.0) {
+            people.push(person(Motion::Skate(k), Build::Skater));
+        }
+        for k in ski_runs(v.piste, SKIERS) {
+            people.push(person(Motion::Ski(k), Build::Skier));
+        }
+    } else {
+        for k in skaters(&v.rink, ON_THE_COURT, WALK_SPEED) {
+            people.push(person(Motion::Skate(k), Build::Walker));
+        }
+    }
+    (crowd, people)
+}
+
+/// Where someone is at time `t`, standing on the ground `ground(x, z)` (on the ice, at the rink),
+/// facing the way they go; a skier stands square to the slope and leans into the turn.
+pub fn pose(crowd: &Crowd, m: &Motion, t: f32, ground: impl Fn(f32, f32) -> f32) -> Transform {
+    let facing = |d: Vec2| Quat::from_rotation_y((-d.y).atan2(d.x));
+    match *m {
+        Motion::Walk { route, speed, offset } => {
+            let (p, d) = crowd.routes[route].at(offset + speed * t);
+            Transform::from_xyz(p.x, ground(p.x, p.y), p.y).with_rotation(facing(d))
+        }
+        Motion::Skate(k) => {
+            let (p, d) = skater_at(&crowd.rink, &k, t);
+            let at = Vec3::new(p.x, ground(p.x, p.y) + ICE, p.y);
+            // Skaters sway from one blade to the other; walkers on the court do not.
+            let sway = if k.speed > 2.0 { 0.1 * (2.2 * t + k.phase).sin() } else { 0.0 };
+            Transform::from_translation(at).with_rotation(facing(d) * Quat::from_rotation_x(sway))
+        }
+        Motion::Ski(k) => {
+            let (p, d, turning) = skier_at(crowd.piste, &k, t);
+            let h = ground(p.x, p.y);
+            // Square to the slope along the way they go, leaning into the turn.
+            let pitch = (ground(p.x + d.x, p.y + d.y) - h).atan();
+            let yaw = facing(d);
+            let left = yaw * Vec3::Z;
+            let lean = (turning.dot(Vec2::new(left.x, left.z)) / 9.81).atan().clamp(-0.6, 0.6);
+            Transform::from_translation(Vec3::new(p.x, h, p.y))
+                .with_rotation(yaw * Quat::from_rotation_z(pitch) * Quat::from_rotation_x(lean))
+        }
+    }
+}
+
+// ---- the meshes ----
+
+/// A low-poly ellipsoid: `radii` along its own axes, turned by `rot`, about `centre`.
+fn ellipsoid(g: &mut GeoBuilder, centre: Vec3, radii: Vec3, rot: Quat) {
+    const RINGS: usize = 5;
+    const SEGS: usize = 8;
+    let mut rows: Vec<Vec<u32>> = vec![];
+    for i in 0..=RINGS {
+        let lat = PI * i as f32 / RINGS as f32 - PI / 2.0;
+        let row = (0..SEGS)
+            .map(|j| {
+                let lon = TAU * j as f32 / SEGS as f32;
+                let unit = Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
+                g.vert(centre + rot * (unit * radii), Vec2::ZERO)
+            })
+            .collect();
+        rows.push(row);
+    }
+    for i in 0..RINGS {
+        for j in 0..SEGS {
+            let k = (j + 1) % SEGS;
+            let (a, b, c, d) = (rows[i][j], rows[i][k], rows[i + 1][k], rows[i + 1][j]);
+            let mid = (g.pos[a as usize] + g.pos[b as usize] + g.pos[c as usize] + g.pos[d as usize]) / 4.0;
+            g.quad(a, b, c, d, mid - centre);
+        }
+    }
+}
+
+/// A limb from `a` to `b`, `r` thick (across, x and z of its own frame).
+fn limb(g: &mut GeoBuilder, a: Vec3, b: Vec3, r: Vec2) {
+    let along = b - a;
+    let rot = Quat::from_rotation_arc(Vec3::Y, along.normalize());
+    ellipsoid(g, (a + b) / 2.0, Vec3::new(r.x, along.length() / 2.0 + r.x.min(r.y) * 0.5, r.y), rot);
+}
+
+/// A box from `lo` to `hi`.
+fn block(g: &mut GeoBuilder, lo: Vec3, hi: Vec3) {
+    let corner = |m: u32| {
+        Vec3::new(
+            if m & 1 != 0 { hi.x } else { lo.x },
+            if m & 2 != 0 { hi.y } else { lo.y },
+            if m & 4 != 0 { hi.z } else { lo.z },
+        )
+    };
+    for (q, n) in [
+        ([0, 2, 6, 4], -Vec3::X),
+        ([1, 3, 7, 5], Vec3::X),
+        ([0, 1, 5, 4], -Vec3::Y),
+        ([2, 3, 7, 6], Vec3::Y),
+        ([0, 1, 3, 2], -Vec3::Z),
+        ([4, 5, 7, 6], Vec3::Z),
+    ] {
+        let ids = q.map(|m| g.vert(corner(m), Vec2::ZERO));
+        g.quad(ids[0], ids[1], ids[2], ids[3], n);
+    }
+}
+
+/// Where a standing person's hips are (m), and how far apart their legs.
+const HIP: f32 = 0.9;
+const HIP_SIDE: f32 = 0.095;
+
+/// A standing person's meshes, in their own frame (facing +x, feet on y = 0): a leg (hung from the
+/// hip, at the origin), the jacket with its arms, the head, the hat.
+pub struct Body {
+    pub leg: Mesh,
+    pub jacket: Mesh,
+    pub head: Mesh,
+    pub hat: Mesh,
+}
+
+pub fn body() -> Body {
+    let mut leg = GeoBuilder::default();
+    limb(&mut leg, Vec3::new(0.0, -0.02, 0.0), Vec3::new(0.0, -0.8, 0.0), Vec2::new(0.11, 0.1));
+    ellipsoid(&mut leg, Vec3::new(0.04, -0.84, 0.0), Vec3::new(0.13, 0.06, 0.07), Quat::IDENTITY);
+    let mut jacket = GeoBuilder::default();
+    ellipsoid(&mut jacket, Vec3::new(0.0, 1.2, 0.0), Vec3::new(0.15, 0.36, 0.21), Quat::IDENTITY);
+    for side in [-1.0, 1.0] {
+        let shoulder = Vec3::new(0.0, 1.44, side * 0.21);
+        limb(&mut jacket, shoulder, Vec3::new(0.04, 0.9, side * 0.27), Vec2::new(0.06, 0.06));
+    }
+    let mut head = GeoBuilder::default();
+    ellipsoid(&mut head, Vec3::new(0.01, 1.63, 0.0), Vec3::new(0.1, 0.12, 0.095), Quat::IDENTITY);
+    let mut hat = GeoBuilder::default();
+    ellipsoid(&mut hat, Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.108, 0.075, 0.102), Quat::IDENTITY);
+    ellipsoid(&mut hat, Vec3::new(-0.01, 1.79, 0.0), Vec3::splat(0.035), Quat::IDENTITY);
+    Body { leg: leg.build(), jacket: jacket.build(), head: head.build(), hat: hat.build() }
+}
+
+/// A skier's meshes, in their own frame (facing +x, the skis' soles on y = 0), crouched: the legs,
+/// the jacket and arms, the head, the helmet, the skis and the poles.
+pub struct SkierBody {
+    pub legs: Mesh,
+    pub jacket: Mesh,
+    pub head: Mesh,
+    pub hat: Mesh,
+    pub skis: Mesh,
+    pub poles: Mesh,
+}
+
+pub fn skier_body() -> SkierBody {
+    let mut legs = GeoBuilder::default();
+    let mut jacket = GeoBuilder::default();
+    let mut skis = GeoBuilder::default();
+    let mut poles = GeoBuilder::default();
+    for side in [-1.0f32, 1.0] {
+        let z = side * 0.13;
+        let (hip, knee, ankle) = (Vec3::new(-0.08, 0.78, z), Vec3::new(0.2, 0.46, z), Vec3::new(0.04, 0.14, z));
+        limb(&mut legs, hip, knee, Vec2::new(0.09, 0.085));
+        limb(&mut legs, knee, ankle, Vec2::new(0.075, 0.075));
+        ellipsoid(&mut legs, Vec3::new(0.06, 0.1, z), Vec3::new(0.15, 0.07, 0.075), Quat::IDENTITY);
+        block(&mut skis, Vec3::new(-0.75, 0.0, z - 0.045), Vec3::new(0.9, 0.025, z + 0.045));
+        // The tips turn up.
+        block(&mut skis, Vec3::new(0.9, 0.01, z - 0.045), Vec3::new(1.0, 0.07, z + 0.045));
+        let (shoulder, hand) = (Vec3::new(0.16, 1.3, side * 0.2), Vec3::new(0.48, 0.92, side * 0.3));
+        limb(&mut jacket, shoulder, hand, Vec2::new(0.06, 0.06));
+        limb(&mut poles, hand + Vec3::Y * 0.08, Vec3::new(-0.35, 0.02, side * 0.4), Vec2::new(0.012, 0.012));
+    }
+    limb(&mut jacket, Vec3::new(-0.08, 0.8, 0.0), Vec3::new(0.18, 1.36, 0.0), Vec2::new(0.16, 0.21));
+    let mut head = GeoBuilder::default();
+    ellipsoid(&mut head, Vec3::new(0.27, 1.48, 0.0), Vec3::new(0.1, 0.115, 0.095), Quat::IDENTITY);
+    let mut hat = GeoBuilder::default();
+    ellipsoid(&mut hat, Vec3::new(0.25, 1.53, 0.0), Vec3::new(0.12, 0.1, 0.11), Quat::IDENTITY);
+    SkierBody {
+        legs: legs.build(),
+        jacket: jacket.build(),
+        head: head.build(),
+        hat: hat.build(),
+        skis: skis.build(),
+        poles: poles.build(),
+    }
+}
+
+// ---- in the world ----
+
+/// Someone in the town, and how they move.
+#[derive(Component)]
+pub struct Person(pub Motion);
+
+/// A leg that swings: `amp` about `bias` (rad), about `axis` (its own frame), `rate` rad/s from
+/// `phase`, from the hip.
+#[derive(Component)]
+pub struct Stride {
+    pub axis: Vec3,
+    pub bias: f32,
+    pub amp: f32,
+    pub rate: f32,
+    pub phase: f32,
+}
+
+/// Jackets in ski colours, and in summer in summer ones; trousers, hats, skin (sRGB).
+const JACKETS: [[f32; 3]; 10] = [
+    [0.80, 0.08, 0.06],
+    [0.05, 0.25, 0.75],
+    [0.95, 0.75, 0.05],
+    [0.02, 0.55, 0.55],
+    [0.95, 0.40, 0.05],
+    [0.75, 0.10, 0.45],
+    [0.10, 0.55, 0.15],
+    [0.90, 0.90, 0.92],
+    [0.08, 0.08, 0.10],
+    [0.45, 0.10, 0.70],
+];
+const SHIRTS: [[f32; 3]; 8] = [
+    [0.85, 0.85, 0.85],
+    [0.15, 0.30, 0.60],
+    [0.70, 0.20, 0.15],
+    [0.30, 0.45, 0.30],
+    [0.85, 0.65, 0.20],
+    [0.10, 0.10, 0.12],
+    [0.40, 0.60, 0.75],
+    [0.75, 0.45, 0.50],
+];
+const TROUSERS: [[f32; 3]; 5] =
+    [[0.04, 0.04, 0.05], [0.06, 0.08, 0.18], [0.25, 0.25, 0.27], [0.30, 0.05, 0.05], [0.20, 0.16, 0.12]];
+const HATS: [[f32; 3]; 6] = [
+    [0.85, 0.05, 0.05],
+    [0.92, 0.92, 0.92],
+    [0.05, 0.10, 0.35],
+    [0.95, 0.70, 0.05],
+    [0.05, 0.40, 0.20],
+    [0.9, 0.3, 0.6],
+];
+const SKIN: [[f32; 3]; 4] = [[0.87, 0.68, 0.56], [0.76, 0.56, 0.42], [0.55, 0.38, 0.26], [0.35, 0.22, 0.15]];
+
+/// The town's people (none if the place has no town).
+pub fn spawn_people(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
+    let Some(v) = village::village() else { return };
+    let winter = crate::environment::winter();
+    let (crowd, people) = plan(v, winter);
+    let cloth = |materials: &mut Assets<StandardMaterial>, c: &[f32; 3], rough: f32| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(c[0], c[1], c[2]),
+            perceptual_roughness: rough,
+            ..default()
+        })
+    };
+    let jackets: Vec<_> = if winter {
+        JACKETS.iter().map(|c| cloth(materials, c, 0.45)).collect()
+    } else {
+        SHIRTS.iter().map(|c| cloth(materials, c, 0.85)).collect()
+    };
+    let trousers: Vec<_> = TROUSERS.iter().map(|c| cloth(materials, c, 0.8)).collect();
+    let hats: Vec<_> = HATS.iter().map(|c| cloth(materials, c, 0.9)).collect();
+    let skin: Vec<_> = SKIN.iter().map(|c| cloth(materials, c, 0.6)).collect();
+    let dark = cloth(materials, &[0.05, 0.05, 0.06], 0.4);
+    let b = body();
+    let (leg, jacket, head, hat) = (meshes.add(b.leg), meshes.add(b.jacket), meshes.add(b.head), meshes.add(b.hat));
+    let s = skier_body();
+    let sk = (
+        meshes.add(s.legs),
+        meshes.add(s.jacket),
+        meshes.add(s.head),
+        meshes.add(s.hat),
+        meshes.add(s.skis),
+        meshes.add(s.poles),
+    );
+    let seen = || VisibilityRange::abrupt(0.0, SEEN_TO);
+    for p in &people {
+        let l = p.look;
+        let coat = jackets[l as usize % jackets.len()].clone();
+        let legs = trousers[(l / 7) as usize % trousers.len()].clone();
+        let face = skin[(l / 3) as usize % skin.len()].clone();
+        let cap = hats[(l / 5) as usize % hats.len()].clone();
+        // In summer, a hat on one in three.
+        let hatted = winter || l % 3 == 0;
+        let at = pose(&crowd, &p.motion, 0.0, crate::terrain::ground_height).with_scale(Vec3::splat(p.scale));
+        let mut e = commands.spawn((Person(p.motion), at, Visibility::default()));
+        match p.build {
+            Build::Skier => {
+                e.with_children(|c| {
+                    c.spawn((rt(sk.0.clone(), legs, Transform::IDENTITY), seen()));
+                    c.spawn((rt(sk.1.clone(), coat, Transform::IDENTITY), seen()));
+                    c.spawn((rt(sk.2.clone(), face, Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(sk.3.clone(), cap, Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(sk.4.clone(), dark.clone(), Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(sk.5.clone(), dark.clone(), Transform::IDENTITY), seen(), NotShadowCaster));
+                });
+            }
+            Build::Walker | Build::Skater => {
+                let speed = match p.motion {
+                    Motion::Walk { speed, .. } => speed,
+                    Motion::Skate(k) => k.speed,
+                    Motion::Ski(k) => k.speed,
+                };
+                let phase = rnd(l, 40) * TAU;
+                let skating = p.build == Build::Skater;
+                e.with_children(|c| {
+                    for side in [-1.0f32, 1.0] {
+                        let stride = if skating {
+                            // A push out to the side and back, one leg then the other.
+                            Stride {
+                                axis: Vec3::new(-side, 0.0, -0.6).normalize(),
+                                bias: 0.14,
+                                amp: 0.14,
+                                rate: 2.2,
+                                phase: phase + if side > 0.0 { 0.0 } else { PI },
+                            }
+                        } else {
+                            Stride {
+                                axis: Vec3::Z,
+                                bias: 0.0,
+                                amp: 0.38,
+                                rate: TAU * speed / STRIDE,
+                                phase: phase + if side > 0.0 { 0.0 } else { PI },
+                            }
+                        };
+                        let hip = Transform::from_xyz(0.0, HIP, side * HIP_SIDE);
+                        c.spawn((rt(leg.clone(), legs.clone(), hip), stride, seen()));
+                    }
+                    c.spawn((rt(jacket.clone(), coat, Transform::IDENTITY), seen()));
+                    c.spawn((rt(head.clone(), face, Transform::IDENTITY), seen(), NotShadowCaster));
+                    if hatted {
+                        c.spawn((rt(hat.clone(), cap, Transform::IDENTITY), seen(), NotShadowCaster));
+                    }
+                });
+            }
+        }
+    }
+    commands.insert_resource(crowd);
+}
+
+/// Puts everyone where they are now, and swings their legs.
+pub fn move_people(
+    time: Res<Time>,
+    crowd: Option<Res<Crowd>>,
+    mut people: Query<(&Person, &mut Transform), Without<Stride>>,
+    mut legs: Query<(&Stride, &mut Transform), Without<Person>>,
+) {
+    let Some(crowd) = crowd else { return };
+    let t = time.elapsed_secs();
+    for (p, mut at) in &mut people {
+        let scale = at.scale;
+        *at = pose(&crowd, &p.0, t, crate::terrain::ground_height).with_scale(scale);
+    }
+    for (s, mut at) in &mut legs {
+        let angle = s.bias + s.amp * (s.rate * t + s.phase).sin();
+        at.rotation = Quat::from_axis_angle(s.axis, angle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+    use visualization_world::terrain::ground_height;
+
+    fn points(m: &Mesh) -> Vec<Vec3> {
+        match m.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(p)) => p.iter().map(|v| Vec3::from_array(*v)).collect(),
+            _ => vec![],
+        }
+    }
+
+    fn span(all: &[Vec3], f: fn(&Vec3) -> f32) -> (f32, f32) {
+        (all.iter().map(f).fold(f32::MAX, f32::min), all.iter().map(f).fold(f32::MIN, f32::max))
+    }
+
+    /// A person stands about 1.75 m tall, feet on the ground, half a metre across the shoulders.
+    #[test]
+    fn a_person_is_the_size_of_a_person() {
+        let b = body();
+        let hip = Vec3::new(0.0, HIP, HIP_SIDE);
+        let mut all: Vec<Vec3> = points(&b.leg).iter().map(|p| *p + hip).collect();
+        for m in [&b.jacket, &b.head, &b.hat] {
+            all.extend(points(m));
+        }
+        let (lo, hi) = span(&all, |p| p.y);
+        assert!(lo.abs() < 0.02, "feet at {lo:.2} m");
+        assert!((1.7..1.9).contains(&hi), "{hi:.2} m tall");
+        let (l, r) = span(&all, |p| p.z);
+        assert!((0.45..0.75).contains(&(r - l)), "{:.2} m across", r - l);
+    }
+
+    /// A skier crouches on skis about 1.75 m long, a bit lower than someone standing, poles
+    /// trailing.
+    #[test]
+    fn a_skier_crouches_on_skis() {
+        let s = skier_body();
+        let all: Vec<Vec3> =
+            [&s.legs, &s.jacket, &s.head, &s.hat, &s.skis, &s.poles].iter().flat_map(|m| points(m)).collect();
+        let (lo, hi) = span(&all, |p| p.y);
+        assert!(lo.abs() < 0.02, "skis at {lo:.2} m");
+        assert!((1.4..1.7).contains(&hi), "{hi:.2} m tall crouched");
+        let (back, front) = span(&points(&s.skis), |p| p.x);
+        assert!((1.6..1.9).contains(&(front - back)), "skis {:.2} m long", front - back);
+    }
+
+    /// There and back along a line, round and round a loop; facing the way one goes.
+    #[test]
+    fn a_route_goes_there_and_back_or_round() {
+        let line = Route::new(&[Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)], false);
+        assert!((line.length() - 20.0).abs() < 0.01);
+        let (p, d) = line.at(5.0);
+        assert!(p.distance(Vec2::new(5.0, 0.0)) < 0.01 && d.distance(Vec2::X) < 0.01, "{p} {d}");
+        let (p, d) = line.at(35.0);
+        assert!(p.distance(Vec2::new(5.0, 0.0)) < 0.01 && d.distance(-Vec2::X) < 0.01, "back: {p} {d}");
+        let (p, _) = line.at(-5.0);
+        assert!(p.distance(Vec2::new(5.0, 0.0)) < 0.01, "{p}");
+        let square = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0), Vec2::ZERO];
+        let round = Route::new(&square, true);
+        let (p, d) = round.at(45.0);
+        assert!(p.distance(Vec2::new(5.0, 0.0)) < 0.01 && d.distance(Vec2::X) < 0.01, "round: {p} {d}");
+    }
+
+    /// The walkers keep to the walks, the pavements and the square, never in a house or on the
+    /// ice, feet on the ground; at a walking pace; between thirty and sixty of them.
+    #[test]
+    fn walkers_keep_to_the_walks_and_out_of_the_houses() {
+        let v = village::village().expect("the town");
+        for winter in [false, true] {
+            let (crowd, people) = plan(v, winter);
+            let walkers: Vec<_> = people.iter().filter(|p| matches!(p.motion, Motion::Walk { .. })).collect();
+            let on_foot = walkers.iter().filter(|p| p.build == Build::Walker).count();
+            assert!((30..=60).contains(&walkers.len()), "{} walkers", walkers.len());
+            assert!(on_foot == walkers.len());
+            for r in &crowd.routes {
+                let mut s = 0.0;
+                while s < r.length() {
+                    let (p, _) = r.at(s);
+                    assert!(!village::indoors(p.x, p.y), "a walk through a house or the ice at {p}");
+                    let on_paving = village::paved(p.x, p.y) > 0.5
+                        || village::path(p.x, p.y) > 0.5
+                        || village::street(p.x, p.y) < PAVEMENT_SUMMER + 0.5
+                        || village::piste(p.x, p.y) > 0.5;
+                    assert!(on_paving, "a walk off the paths at {p}");
+                    s += 0.37;
+                }
+            }
+            for w in &walkers {
+                let Motion::Walk { speed, .. } = w.motion else { unreachable!() };
+                assert!((1.0..1.7).contains(&speed), "{speed} m/s");
+                for t in [0.0, 17.0, 300.0, 1234.5] {
+                    let at = pose(&crowd, &w.motion, t, ground_height).translation;
+                    assert!(
+                        (at.y - ground_height(at.x, at.z)).abs() < 0.01,
+                        "a walker {:.2} m off the ground",
+                        at.y - ground_height(at.x, at.z)
+                    );
+                }
+            }
+        }
+    }
+
+    /// The skaters go round the ice anticlockwise (seen from above), at skating speed, always on
+    /// the ice, inside the boards.
+    #[test]
+    fn skaters_circle_the_ice_anticlockwise() {
+        let v = village::village().expect("the town");
+        let (crowd, people) = plan(v, true);
+        let skaters: Vec<Skate> =
+            people.iter().filter_map(|p| if let Motion::Skate(k) = p.motion { Some(k) } else { None }).collect();
+        assert!((15..=30).contains(&skaters.len()), "{} skaters", skaters.len());
+        for k in &skaters {
+            assert!((2.0..7.0).contains(&k.speed), "{} m/s", k.speed);
+            let mut t = 0.0;
+            while t < 200.0 {
+                let (p, d) = skater_at(&crowd.rink, k, t);
+                assert!(crowd.rink.contains(p, -1.0), "a skater off the ice at {p}");
+                let (q, _) = skater_at(&crowd.rink, k, t + 0.1);
+                let speed = p.distance(q) / 0.1;
+                assert!((1.5..8.0).contains(&speed), "{speed:.1} m/s");
+                assert!(((q - p).normalize().dot(d)) > 0.9, "facing the way they go");
+                let r = p - crowd.rink.centre;
+                // Anticlockwise from above (about +y): (r × v).y > 0, with (x, z) as here.
+                let v3 = Vec3::new(q.x - p.x, 0.0, q.y - p.y);
+                assert!(Vec3::new(r.x, 0.0, r.y).cross(v3).y > 0.0, "clockwise at {p}");
+                t += 0.53;
+            }
+            let at = pose(&crowd, &Motion::Skate(*k), 3.0, ground_height).translation;
+            assert!((at.y - ICE - ground_height(at.x, at.z)).abs() < 0.03, "on the ice");
+        }
+        // In summer a few amble on the court.
+        let (_, summer) = plan(v, false);
+        let court = summer.iter().filter(|p| matches!(p.motion, Motion::Skate(_))).count();
+        assert!((3..=10).contains(&court), "{court} on the court");
+    }
+
+    /// The skiers come down the piste in S-turns at 8 to 12 m/s, within it, on the snow, and
+    /// start again at the top; in summer a few hike on its line instead.
+    #[test]
+    fn skiers_carve_down_the_piste() {
+        let v = village::village().expect("the town");
+        let (crowd, people) = plan(v, true);
+        let runs: Vec<Ski> =
+            people.iter().filter_map(|p| if let Motion::Ski(k) = p.motion { Some(k) } else { None }).collect();
+        assert!((10..=20).contains(&runs.len()), "{} skiers", runs.len());
+        let (top, foot) = crowd.piste;
+        let down = (foot - top).normalize();
+        let mut restarts = 0;
+        for k in &runs {
+            let mut t = 0.0;
+            let mut crossings = 0;
+            let mut was_left = None;
+            while t < 400.0 {
+                let (p, d, _) = skier_at(crowd.piste, k, t);
+                let across = (p - top).dot(down.perp());
+                assert!(across.abs() < PISTE_HALF_WIDTH - 3.0, "{across:.1} m across the piste");
+                let along = (p - top).dot(down);
+                assert!(along > 0.0 && along < top.distance(foot), "off the piste's ends");
+                assert!(!village::indoors(p.x, p.y), "a skier in a house at {p}");
+                let (q, _, _) = skier_at(crowd.piste, k, t + 0.1);
+                if (q - top).dot(down) < along {
+                    restarts += 1;
+                } else {
+                    let speed = p.distance(q) / 0.1;
+                    assert!((7.5..12.5).contains(&speed), "{speed:.1} m/s");
+                    assert!((q - p).normalize().dot(d) > 0.95);
+                    assert!((q - p).dot(down) > 0.0, "going down");
+                }
+                let left = across > k.lane;
+                if was_left.is_some_and(|w| w != left) {
+                    crossings += 1;
+                }
+                was_left = Some(left);
+                t += 0.1;
+            }
+            assert!(crossings > 10, "only {crossings} turns");
+            let at = pose(&crowd, &Motion::Ski(*k), 7.0, ground_height).translation;
+            assert!((at.y - ground_height(at.x, at.z)).abs() < 0.03, "on the snow");
+        }
+        assert!(restarts > 0, "nobody starts again at the top");
+        let (_, summer) = plan(v, false);
+        assert!(summer.iter().all(|p| p.build != Build::Skier), "no skiing in summer");
+    }
+}

@@ -302,6 +302,8 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     // the greens a little and pull them a little towards their grey.
     let lum = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     c = mix([lum, lum, lum], [c[0] * 1.25, c[1], c[2] * 0.9], 0.88);
+    // The ski run, mown (under the snow in winter).
+    c = crate::piste::paint_summer(c, x, z);
 
     // The village's asphalt streets and paved square, with gravel at their edges.
     let paved = visualization_world::village::paved(x, z);
@@ -345,6 +347,8 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, bla
     let snow = mix(snow, [0.50, 0.50, 0.50], under * 0.35);
     let cover = (1.0 - cliff) * (1.0 - 0.35 * under);
     let c = mix(c, snow, cover);
+    // The ski run, groomed, and ski tracks under the lift.
+    let c = crate::piste::paint_winter(c, x, z);
     // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.
     let packed = smoothstep(0.62, 0.8, fbm(x / 3.0 + 7.0, z / 3.0 - 2.0, 2)) * 0.35;
     let road = mix(scale([0.10, 0.095, 0.09], 0.9 + 0.2 * blade.abs()), [0.55, 0.56, 0.58], packed);
