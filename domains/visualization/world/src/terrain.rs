@@ -318,6 +318,11 @@ pub struct Plant {
 /// Deterministic tree scatter. Keeps the field, runway approaches and lake clear.
 /// Probability of a tree at a spot: patchy woods plus a ring around the field edge.
 pub fn forest_density(x: f32, z: f32) -> f32 {
+    wild_forest(x, z) - 3.0 * crate::farms::clearing(x, z)
+}
+
+/// [`forest_density`] without the farms' clearings, by which the farms are laid out.
+pub fn wild_forest(x: f32, z: f32) -> f32 {
     if real().is_some() {
         return -1.0;
     }
@@ -593,6 +598,7 @@ pub fn buildings() -> Vec<Building> {
         b(-108.0, 182.0, 8.0, 9.0, 8.0),
     ];
     all.extend(crate::village::buildings());
+    all.extend(crate::farms::buildings());
     all.extend(crate::lakeside::buildings());
     all
 }
