@@ -110,6 +110,9 @@ pub struct Lakeside {
     pub holes: Vec<Vec2>,
     /// Winter: the sledge tracks out across the ice.
     pub tracks: Vec<Vec<Vec2>>,
+    /// Winter: footpaths trodden across the snow on the ice, from the shore out to the rink and
+    /// from the rink on to a hut.
+    pub footpaths: Vec<Vec<Vec2>>,
 }
 
 /// The restaurant's size (m): along the shore, up it, high to the ridge.
@@ -183,6 +186,24 @@ fn lay_out() -> Lakeside {
                 .collect()
         })
         .collect();
+    let footpaths = [
+        (up_shore(96.0, 2.0), up_shore(98.5, -36.0)),
+        (up_shore(108.0, 1.5), up_shore(104.0, -36.5)),
+        (rink.to_world(Vec2::new(rink.half.x + 0.5, 0.0)), huts[3].at),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(from, to))| {
+        // Wandering a little, as people walk.
+        let side = (to - from).perp().normalize();
+        (0..=24)
+            .map(|k| {
+                let t = k as f32 / 24.0;
+                from.lerp(to, t) + side * (1.2 * (t * 7.0 + i as f32).sin() * (t * (1.0 - t) * 4.0))
+            })
+            .collect()
+    })
+    .collect();
     Lakeside {
         jetties,
         boathouse,
@@ -199,6 +220,7 @@ fn lay_out() -> Lakeside {
         huts,
         holes,
         tracks,
+        footpaths,
     }
 }
 
@@ -274,6 +296,7 @@ mod tests {
         all.extend(l.huts.iter().map(|s| s.at));
         all.extend(l.holes.iter().copied());
         all.extend(l.tracks.iter().flatten().copied());
+        all.extend(l.footpaths.iter().flatten().copied());
         all
     }
 
@@ -346,6 +369,23 @@ mod tests {
         for (i, a) in l.huts.iter().enumerate() {
             for b in &l.huts[i + 1..] {
                 assert!(a.at.distance(b.at) > 12.0, "huts on top of each other");
+            }
+        }
+    }
+
+    #[test]
+    fn footpaths_lead_from_the_shore_out_to_the_rink_and_a_hut() {
+        let l = l();
+        let ends = |f: &Vec<Vec2>| (f[0], *f.last().unwrap());
+        let from_shore = l.footpaths.iter().filter(|f| !wet(ends(f).0) && l.rink.contains(ends(f).1, 1.5)).count();
+        assert!(from_shore >= 2, "{from_shore} paths from the shore to the rink");
+        assert!(
+            l.footpaths.iter().any(|f| l.rink.contains(ends(f).0, 1.5) && l.huts.iter().any(|h| h.at == ends(f).1)),
+            "no path from the rink to a hut"
+        );
+        for f in &l.footpaths {
+            for w in f.windows(2) {
+                assert!(w[0].distance(w[1]) < 4.0, "a footpath jumps");
             }
         }
     }

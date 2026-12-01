@@ -167,6 +167,40 @@ fn beam(g: &mut GeoBuilder, a: Vec2, b: Vec2, w: f32, lo: f32, hi: f32) {
     block(g, &at, Vec3::new(0.0, lo, -w / 2.0), Vec3::new(d.length(), hi, w / 2.0));
 }
 
+/// A rounded bank of snow from `a` to `b` (x, z) on the ice, `w` across and up to `h` high, lumpy
+/// along its crest and running out to nothing at its ends.
+fn mound(g: &mut GeoBuilder, a: Vec2, b: Vec2, w: f32, h: f32) {
+    const ACROSS: usize = 8;
+    let len = a.distance(b);
+    let along = (b - a) / len;
+    let side = along.perp();
+    let steps = (len / 0.8).ceil().max(2.0) as usize;
+    let rows: Vec<Vec<u32>> = (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let d = t * len;
+            let end = crate::terrain::smoothstep(0.0, 1.6, d.min(len - d));
+            let lump = 0.8 + 0.2 * (d * 1.3 + a.x).sin() + 0.1 * (d * 3.1 + a.y).sin();
+            let centre = a + along * d;
+            (0..=ACROSS)
+                .map(|j| {
+                    let s = j as f32 / ACROSS as f32 * 2.0 - 1.0;
+                    let q = centre + side * s * w / 2.0 * (0.85 + 0.15 * lump);
+                    let y = h * end * lump * (1.0 - s * s).powf(0.7);
+                    g.vert(Vec3::new(q.x, WATER_LEVEL + ICE + y, q.y), q / 4.0)
+                })
+                .collect()
+        })
+        .collect();
+    for i in 0..steps {
+        for j in 0..ACROSS {
+            let s = (j as f32 + 0.5) / ACROSS as f32 * 2.0 - 1.0;
+            let up = Vec3::Y + Vec3::new(side.x, 0.0, side.y) * s;
+            g.quad(rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j], up);
+        }
+    }
+}
+
 /// A square post at (x, z) from `lo` to `hi`, `w` across.
 fn post(g: &mut GeoBuilder, p: Vec2, w: f32, lo: f32, hi: f32) {
     let at = Transform::from_xyz(p.x, 0.0, p.y);
@@ -363,10 +397,9 @@ pub struct Parts {
     pub path: GeoBuilder,
     pub towels: [GeoBuilder; 3],
     pub canvas: GeoBuilder,
-    /// The swept ice of the rink, the holes in the ice, and the sledges' tracks.
+    /// The swept ice of the rink, and the holes in the ice.
     pub swept: GeoBuilder,
     pub holes: GeoBuilder,
-    pub tracks: GeoBuilder,
 }
 
 /// A jetty's deck height: above the water, and above the shore where it starts.
@@ -593,8 +626,10 @@ pub fn parts(l: &Lakeside, winter: bool, bulbs: Option<&mut crate::festive::Bulb
         let c = r.corners();
         for k in 0..4 {
             let (a, b) = (c[k], c[(k + 1) % 4]);
-            let out = ((a + b) / 2.0 - r.centre).normalize() * 0.8;
-            beam(&mut p.snow, a + out, b + out, 1.4, WATER_LEVEL, WATER_LEVEL + 0.35);
+            let along = (b - a).normalize();
+            let out = ((a + b) / 2.0 - r.centre).normalize() * 1.0;
+            // Past the corners, so the banks meet there.
+            mound(&mut p.snow, a + out - along * 1.0, b + out + along * 1.0, 1.8, 0.4);
         }
         for h in &l.holes {
             let ring: Vec<Vec2> = (0..=8).map(|k| *h + Vec2::from_angle(TAU * k as f32 / 8.0) * 0.32).collect();
@@ -611,24 +646,8 @@ pub fn parts(l: &Lakeside, winter: bool, bulbs: Option<&mut crate::festive::Bulb
                 ellipsoid(&mut p.snow, Vec3::new(q.x, WATER_LEVEL, q.y), Vec3::new(0.35, 0.12, 0.3));
             }
         }
-        // A sledge's two runners, out to each hut.
-        for t in &l.tracks {
-            for s in [-0.28, 0.28] {
-                let line: Vec<Vec2> = t
-                    .iter()
-                    .enumerate()
-                    .map(|(i, q)| {
-                        let d = t[(i + 1).min(t.len() - 1)] - t[i.saturating_sub(1)];
-                        *q + d.perp().normalize_or_zero() * s
-                    })
-                    .collect();
-                let on_ice: Vec<Vec2> =
-                    line.into_iter().filter(|q| ground_height(q.x, q.y) < WATER_LEVEL - 0.05).collect();
-                if on_ice.len() > 1 {
-                    ribbon(&mut p.tracks, &on_ice, 0.16, ICE * 0.5, true);
-                }
-            }
-        }
+        // The sledges' tracks and the footpaths out on the ice are trodden into the lake's snow
+        // (see `frozen`).
     } else {
         // The beach: sand from the water's edge up the shore.
         for w in l.beach.windows(2) {
@@ -812,14 +831,14 @@ pub fn spawn_lakeside(
         cull_mode: None,
         ..default()
     });
+    // Black ice, scratched by skates: darker than the snow round it, and glossy.
     let swept = materials.add(StandardMaterial {
-        base_color: Color::linear_rgb(0.20, 0.27, 0.34),
-        perceptual_roughness: 0.08,
-        reflectance: 0.4,
+        base_color_texture: Some(images.add(crate::frozen::rink_texture(512))),
+        perceptual_roughness: 0.3,
+        reflectance: 0.2,
         ..default()
     });
     let hole = mat(materials, [0.02, 0.03, 0.04], 0.1);
-    let track = mat(materials, [0.62, 0.68, 0.76], 0.5);
     let towels: Vec<_> = [[0.10, 0.35, 0.75], [0.90, 0.75, 0.10], [0.85, 0.20, 0.35]]
         .into_iter()
         .map(|c| mat(materials, c, 0.95))
@@ -844,7 +863,6 @@ pub fn spawn_lakeside(
         canvas: pc,
         swept: psw,
         holes: ph,
-        tracks: ptr,
     } = p;
     put(pd, &deck, true);
     put(pt, &timber, true);
@@ -858,7 +876,6 @@ pub fn spawn_lakeside(
     put(pc, &canvas, true);
     put(psw, &swept, false);
     put(ph, &hole, false);
-    put(ptr, &track, false);
 
     // The boats: on the water in summer, upside down on the shore under snow in winter.
     let hull_colours = [[0.92, 0.92, 0.90], [0.10, 0.30, 0.22], [0.55, 0.10, 0.08], [0.45, 0.28, 0.15]];
@@ -1179,10 +1196,10 @@ mod tests {
     }
 
     #[test]
-    fn winter_has_a_swept_rink_holes_and_tracks_on_the_ice_and_no_beach() {
+    fn winter_has_a_swept_rink_and_holes_on_the_ice_and_no_beach() {
         let p = parts(l(), true, None);
         assert!(p.sand.idx.is_empty() && p.canvas.idx.is_empty(), "a beach and parasols in winter");
-        for g in [&p.swept, &p.holes, &p.tracks] {
+        for g in [&p.swept, &p.holes] {
             assert!(!g.idx.is_empty());
             for v in &g.pos {
                 assert!((v.y - WATER_LEVEL).abs() < 0.1, "on the ice at {v}");

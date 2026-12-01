@@ -42,15 +42,8 @@ pub fn spawn_scenery(
         waves.iter().map(|&(kx, ky, ph, amp)| amp * (TAU * (kx * u + ky * v) + ph).sin()).sum::<f32>() * 0.002
     }));
     let alpine = terrain::real().is_none();
-    let water_mat = materials.add(if alpine && crate::environment::winter() {
-        // Frozen: pale, a little blue, dull where snow has blown across it.
-        StandardMaterial {
-            base_color: Color::linear_rgb(0.55, 0.62, 0.70),
-            perceptual_roughness: 0.35,
-            reflectance: 0.3,
-            ..default()
-        }
-    } else if alpine {
+    let frozen = alpine && crate::environment::winter();
+    let water_mat = materials.add(if alpine {
         // The lake: the bed's pebbles on their own UVs (metres / 4), dimmed with depth by the
         // vertex colours, and still ripples (moving them would drag the bed along).
         StandardMaterial {
@@ -91,12 +84,29 @@ pub fn spawn_scenery(
             rt(meshes.add(sea.build()), water_mat, Transform::from_xyz(0.0, terrain::water_level(), 0.0)),
         ));
     } else {
+        // Frozen, the snow's wind ripples and grain on their own UVs (metres / 12).
+        let snow_normals = frozen.then(|| images.add(snow_ripples()));
         for (centre, radius) in terrain::lakes() {
-            let water = meshes.add(lake_mesh(centre, radius));
-            commands.spawn((
-                Water(water_mat.clone()),
-                rt(water, water_mat.clone(), Transform::from_xyz(0.0, terrain::WATER_LEVEL, 0.0)),
-            ));
+            let water = meshes.add(lake_mesh(centre, radius, frozen));
+            let mat = match &snow_normals {
+                Some(normals) => {
+                    // Frozen and snowed on: the snow, the cleared ice, the cracks and the lakeside's
+                    // tracks painted over the whole lake (see `frozen`).
+                    let (colour, rough) = crate::frozen::textures(centre, radius, crate::frozen::TEXELS);
+                    materials.add(StandardMaterial {
+                        base_color_texture: Some(images.add(colour)),
+                        metallic_roughness_texture: Some(images.add(rough)),
+                        perceptual_roughness: 1.0,
+                        metallic: 0.0,
+                        reflectance: 0.35,
+                        normal_map_texture: Some(normals.clone()),
+                        normal_map_channel: bevy::mesh::UvChannel::Uv1,
+                        ..default()
+                    })
+                }
+                None => water_mat.clone(),
+            };
+            commands.spawn((Water(mat.clone()), rt(water, mat, Transform::from_xyz(0.0, terrain::WATER_LEVEL, 0.0))));
         }
     }
 }
@@ -166,7 +176,13 @@ fn pebble_texture() -> Image {
 
 /// A lake (the Alpine Valley's, or one of the Towers valley's two): a flat grid at the water level
 /// (the shore hides its edges), with the colour under the surface in its vertices.
-fn lake_mesh(c: Vec2, radius: f32) -> Mesh {
+///
+/// Frozen, its colour is all in the frozen lake's texture instead: UV 0 lays that over
+/// [`crate::frozen::extent`], UV 1 tiles the snow's ripples.
+fn lake_mesh(c: Vec2, radius: f32, frozen: bool) -> Mesh {
+    if frozen {
+        return frozen_lake_mesh(c, radius);
+    }
     let half = radius * 2.0;
     let n = 160u32;
     let mut b = crate::mesh_util::GeoBuilder::default();
@@ -197,6 +213,49 @@ fn lake_mesh(c: Vec2, radius: f32) -> Mesh {
     mesh
 }
 
+fn frozen_lake_mesh(c: Vec2, radius: f32) -> Mesh {
+    let half = radius * 2.0;
+    let (lo, side) = crate::frozen::extent(c, radius);
+    let n = 160u32;
+    let mut b = crate::mesh_util::GeoBuilder::default();
+    let mut grain_uv = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let (x, z) = (c.x - half + 2.0 * half * u, c.y - half + 2.0 * half * v);
+            b.vert(Vec3::new(x, 0.0, z), (Vec2::new(x, z) - lo) / side);
+            grain_uv.push([x / 12.0, z / 12.0]);
+        }
+    }
+    let row = n + 1;
+    for j in 0..n {
+        for i in 0..n {
+            let k = j * row + i;
+            b.quad(k, k + row, k + row + 1, k + 1, Vec3::Y);
+        }
+    }
+    let mut mesh = b.build();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, grain_uv);
+    mesh
+}
+
+/// Snow on the ice: low ripples blown across the wind, and a fine grain. Tiles every 12 m.
+fn snow_ripples() -> Image {
+    let waves: Vec<(f32, f32, f32, f32)> = (0..10)
+        .map(|k| {
+            // Mostly along one way (the wind's), a little spread.
+            let a = 0.35 + (hash(k, 7) - 0.5) * 0.5;
+            let f = 4.0 + (hash(k, 8) * 8.0).floor();
+            ((a.cos() * f).round(), (a.sin() * f).round(), hash(k, 9) * TAU, 1.0 / f)
+        })
+        .collect();
+    normal_map(1024, 9.0, move |u, v| {
+        let ripple = waves.iter().map(|&(kx, ky, ph, amp)| amp * (TAU * (kx * u + ky * v) + ph).sin()).sum::<f32>();
+        let grain = hash((u * 512.0) as u32, (v * 512.0) as u32 + 1000);
+        ripple * 0.008 + grain * 0.0008
+    })
+}
+
 /// Ripples drift across the sea.
 pub fn animate_scenery(time: Res<Time>, water: Query<&Water>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let t = time.elapsed_secs();
@@ -204,6 +263,45 @@ pub fn animate_scenery(time: Res<Time>, water: Query<&Water>, mut materials: Res
         if let Some(mut m) = materials.get_mut(&w.0) {
             m.uv_transform =
                 Affine2::from_scale_angle_translation(Vec2::splat(22.0), 0.3, Vec2::new(t * 0.006, t * 0.004));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn colours(m: &Mesh) -> Vec<[f32; 4]> {
+        match m.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) => c.clone(),
+            _ => vec![],
+        }
+    }
+
+    #[test]
+    fn the_summer_lake_is_unchanged() {
+        let m = lake_mesh(terrain::LAKE_CENTER, terrain::LAKE_RADIUS, false);
+        let c = colours(&m);
+        let sum: f64 = c.iter().map(|c| (c[0] as f64) + 2.0 * c[1] as f64 + 3.0 * c[2] as f64).sum();
+        // As it was before the frozen lake.
+        assert_eq!(c.len(), 25921);
+        assert!((sum - 121780.9408).abs() < 0.01, "the summer lake's colours changed: {sum}");
+        assert!(m.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
+    }
+
+    #[test]
+    fn the_frozen_lake_is_painted_by_its_texture_over_the_whole_lake() {
+        let m = lake_mesh(terrain::LAKE_CENTER, terrain::LAKE_RADIUS, true);
+        assert!(colours(&m).is_empty(), "the water's depth colours tint the snow");
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) = m.attribute(Mesh::ATTRIBUTE_UV_0) else {
+            panic!("no uvs")
+        };
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("no positions")
+        };
+        let (lo, side) = crate::frozen::extent(terrain::LAKE_CENTER, terrain::LAKE_RADIUS);
+        for (p, uv) in pos.iter().zip(uv).step_by(97) {
+            assert!((uv[0] - (p[0] - lo.x) / side).abs() < 1e-4 && (uv[1] - (p[2] - lo.y) / side).abs() < 1e-4);
         }
     }
 }
