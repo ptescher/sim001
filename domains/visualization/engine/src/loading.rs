@@ -28,7 +28,7 @@ pub struct WorldBuild {
     obstacles: Vec<Obstacle>,
     vegetation: VegetationBuild,
     /// The coarse terrain the winter sun's shadows are cast from.
-    sun_terrain: Option<Mesh>,
+    sun_terrain: Option<(Mesh, crate::shade::ShadeMap)>,
 }
 
 #[derive(Default)]
@@ -152,7 +152,8 @@ fn advance_loading(
             let result = loading.shared.lock().unwrap().result.take();
             if let Some(build) = result {
                 commands.insert_resource(Obstacles(build.obstacles));
-                if let Some(mesh) = build.sun_terrain {
+                if let Some((mesh, shade)) = build.sun_terrain {
+                    commands.insert_resource(shade);
                     commands.spawn((
                         Name::new("terrain for the sun's shadows"),
                         Mesh3d(meshes.add(mesh)),

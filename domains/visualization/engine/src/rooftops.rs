@@ -359,7 +359,7 @@ pub fn rooftops(buildings: &[Building], winter: bool) -> Rooftops {
 }
 
 /// A puff of smoke from the chimney at `mouth`.
-#[derive(Component)]
+#[derive(Clone, Copy, Debug)]
 pub struct Smoke {
     pub mouth: Vec3,
     pub strength: f32,
@@ -368,9 +368,54 @@ pub struct Smoke {
     pub seed: f32,
 }
 
-/// The smoke's materials, from clear to its thickest.
+/// The town's smoke: every puff, and one mesh a step of alpha (with that step's material), which
+/// the puffs are written into each frame. A thousand puffs are a dozen draws, not a thousand.
 #[derive(Resource)]
-pub struct SmokeMaterials(pub Vec<Handle<StandardMaterial>>);
+pub struct SmokeBatch {
+    pub puffs: Vec<Smoke>,
+    /// The mesh of each step but the clearest, which is not drawn.
+    pub meshes: Vec<Handle<Mesh>>,
+}
+
+/// The step of alpha a puff `f` of the way through its life is drawn with, 0 for clear.
+pub fn smoke_level(f: f32, seed: f32, strength: f32) -> usize {
+    let a = puff(f, seed, WIND).alpha * strength;
+    ((a * (SMOKE_LEVELS - 1) as f32).round() as usize).min(SMOKE_LEVELS - 1)
+}
+
+/// Puffs as quads in a mesh: each `(centre, size, roll)` turned to face `eye` and by `roll` (rad)
+/// about the line to it, with the normal it had as a quad of its own (towards the eye).
+pub fn puff_quads(puffs: &[(Vec3, f32, f32)], eye: Vec3) -> Mesh {
+    let n = puffs.len().max(1);
+    let (mut pos, mut nrm, mut uv, mut idx) =
+        (Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(4 * n), Vec::with_capacity(6 * n));
+    for &(c, size, roll) in puffs {
+        let turn =
+            Transform::from_translation(c).looking_at(2.0 * c - eye, Vec3::Y).rotation * Quat::from_rotation_z(roll);
+        let (r, u, normal) = (turn * Vec3::X * size * 0.5, turn * Vec3::Y * size * 0.5, turn * Vec3::Z);
+        let base = pos.len() as u32;
+        for (p, t) in
+            [(c - r - u, [0.0, 1.0]), (c + r - u, [1.0, 1.0]), (c + r + u, [1.0, 0.0]), (c - r + u, [0.0, 0.0])]
+        {
+            pos.push(p.to_array());
+            nrm.push(normal.to_array());
+            uv.push(t);
+        }
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    // An empty mesh is one degenerate triangle: GPU buffers are never empty.
+    if idx.is_empty() {
+        pos = vec![[0.0; 3]; 3];
+        nrm = vec![[0.0, 1.0, 0.0]; 3];
+        uv = vec![[0.0; 2]; 3];
+        idx = vec![0, 1, 2];
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(bevy::mesh::Indices::U32(idx))
+}
 
 /// A soft, lumpy round puff: white, its alpha falling off to nothing at the edge.
 fn puff_texture() -> Image {
@@ -424,17 +469,18 @@ pub fn spawn_rooftops(
         ..default()
     });
     let soot = materials.add(StandardMaterial { base_color: Color::srgb(0.02, 0.02, 0.02), ..default() });
-    commands.spawn((Name::new("chimneys"), rt(meshes.add(r.stone), stone, Transform::IDENTITY)));
-    commands.spawn(rt(meshes.add(r.render), render, Transform::IDENTITY));
-    commands.spawn(rt(meshes.add(r.caps), caps, Transform::IDENTITY));
-    commands.spawn((rt(meshes.add(r.soot), soot, Transform::IDENTITY), NotShadowCaster));
+    use crate::model::spawn_tiled as tiled;
+    tiled(commands, meshes, r.stone, &stone, Name::new("chimneys"));
+    tiled(commands, meshes, r.render, &render, Name::new("chimneys"));
+    tiled(commands, meshes, r.caps, &caps, Name::new("chimneys"));
+    tiled(commands, meshes, r.soot, &soot, (Name::new("chimneys"), NotShadowCaster));
     if let Some(m) = r.snow {
         let snow = materials.add(StandardMaterial {
             base_color: Color::srgb(0.90, 0.92, 0.95),
             perceptual_roughness: 0.7,
             ..default()
         });
-        commands.spawn((rt(meshes.add(m), snow, Transform::IDENTITY), NotShadowCaster));
+        tiled(commands, meshes, m, &snow, (Name::new("chimneys"), NotShadowCaster));
     }
     if let Some(m) = r.ice {
         let ice = materials.add(StandardMaterial {
@@ -444,7 +490,7 @@ pub fn spawn_rooftops(
             emissive: LinearRgba::rgb(0.10, 0.13, 0.18),
             ..default()
         });
-        commands.spawn((Name::new("icicles"), rt(meshes.add(m), ice, Transform::IDENTITY), NotShadowCaster));
+        tiled(commands, meshes, m, &ice, (Name::new("icicles"), NotShadowCaster));
     }
 
     // The smoke: soft camera-facing puffs, alpha blended, casting no shadow.
@@ -463,47 +509,59 @@ pub fn spawn_rooftops(
             })
         })
         .collect();
-    let quad = meshes.add(crate::mesh_util::finish(Rectangle::new(1.0, 1.0).mesh().build()));
+    let mut puffs = Vec::new();
     for (k, (mouth, strength)) in r.smoke.iter().enumerate() {
         let speed = 0.85 + 0.3 * rnd(k, 41);
         for p in 0..PUFFS {
             let phase = (p as f32 + 0.6 * rnd(k * PUFFS + p, 42)) / PUFFS as f32;
-            commands.spawn((
-                Smoke { mouth: *mouth, strength: *strength, phase, speed, seed: rnd(k * PUFFS + p, 43) },
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(levels[0].clone()),
-                Transform::from_translation(*mouth),
-                NotShadowCaster,
-                NotShadowReceiver,
-            ));
+            puffs.push(Smoke { mouth: *mouth, strength: *strength, phase, speed, seed: rnd(k * PUFFS + p, 43) });
         }
     }
-    commands.insert_resource(SmokeMaterials(levels));
+    let mut batch = SmokeBatch { puffs, meshes: Vec::new() };
+    for level in levels.into_iter().skip(1) {
+        let mesh = meshes.add(puff_quads(&[], Vec3::ZERO));
+        commands.spawn((
+            Name::new("smoke"),
+            rt(mesh.clone(), level, Transform::IDENTITY),
+            // The puffs move every frame, and the mesh's bounds are not kept up with them.
+            bevy::camera::visibility::NoFrustumCulling,
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+        batch.meshes.push(mesh);
+    }
+    commands.insert_resource(batch);
 }
 
-/// Each puff rises, grows, drifts and fades, and turns to face the camera.
+/// Each puff rises, grows, drifts and fades, and turns to face the camera: written, each frame,
+/// into the mesh of its step of alpha. Blended puffs of one colour look the same in any order,
+/// so the steps need no sorting.
 pub fn drift_smoke(
     time: Res<Time>,
-    camera: Query<&Transform, (With<MainCamera>, Without<Smoke>)>,
+    camera: Query<&Transform, With<MainCamera>>,
     parked: Res<ParkedFrom>,
-    levels: Option<Res<SmokeMaterials>>,
-    mut puffs: Query<(&Smoke, &mut Transform, &mut MeshMaterial3d<StandardMaterial>)>,
+    batch: Option<Res<SmokeBatch>>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let (Some(levels), Ok(cam)) = (levels, camera.single()) else { return };
-    let eye = parked.0.unwrap_or(cam.translation);
-
+    let (Some(batch), Ok(cam)) = (batch, camera.single()) else { return };
+    // Parked far above, the camera draws nothing worth facing.
+    if parked.0.is_some() {
+        return;
+    }
     let t = time.elapsed_secs();
-    for (s, mut at, mut mat) in &mut puffs {
+    let mut by_level: Vec<Vec<(Vec3, f32, f32)>> = vec![Vec::new(); batch.meshes.len()];
+    for s in &batch.puffs {
         let f = (t / LIFE * s.speed + s.phase).fract();
+        let k = smoke_level(f, s.seed, s.strength);
+        if k == 0 {
+            continue;
+        }
         let p = puff(f, s.seed, WIND);
-        let pos = s.mouth + p.offset;
-        let look = Transform::from_translation(pos).looking_at(2.0 * pos - eye, Vec3::Y);
-        at.translation = pos;
-        at.rotation = look.rotation * Quat::from_rotation_z(s.seed * std::f32::consts::TAU + f * 0.8);
-        at.scale = Vec3::splat(p.size);
-        let k = ((p.alpha * s.strength * (SMOKE_LEVELS - 1) as f32).round() as usize).min(SMOKE_LEVELS - 1);
-        if mat.0 != levels.0[k] {
-            mat.0 = levels.0[k].clone();
+        by_level[k - 1].push((s.mouth + p.offset, p.size, s.seed * std::f32::consts::TAU + f * 0.8));
+    }
+    for (handle, level) in batch.meshes.iter().zip(&by_level) {
+        if let Some(mut mesh) = meshes.get_mut(handle) {
+            *mesh = puff_quads(level, cam.translation);
         }
     }
 }
@@ -644,6 +702,32 @@ mod tests {
             assert!(puff(0.999, seed, wind).alpha < 0.02, "and out");
             assert!(b.alpha > c.alpha && a.alpha > 0.1, "it thins as it goes");
         }
+    }
+
+    /// The town's smoke is a dozen meshes rewritten each frame: each puff a quad square to the
+    /// camera, its size across, round its centre, lit from behind.
+    #[test]
+    fn the_puffs_are_quads_facing_the_camera_in_a_few_meshes() {
+        let eye = Vec3::new(100.0, 50.0, -20.0);
+        let puffs = [(Vec3::new(10.0, 20.0, 30.0), 2.0, 0.0), (Vec3::new(-5.0, 8.0, 1.0), 4.0, 1.1)];
+        let m = puff_quads(&puffs, eye);
+        let pos = m.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap();
+        let nrm = m.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|a| a.as_float3()).unwrap();
+        assert_eq!((pos.len(), m.indices().unwrap().len()), (8, 12));
+        for (k, (c, size, _)) in puffs.iter().enumerate() {
+            let quad: Vec<Vec3> = pos[4 * k..4 * k + 4].iter().map(|p| Vec3::from(*p)).collect();
+            let centre = quad.iter().sum::<Vec3>() / 4.0;
+            assert!(centre.abs_diff_eq(*c, 1e-4));
+            assert!((quad[0].distance(quad[1]) - size).abs() < 1e-4, "its size across");
+            let toward = (eye - *c).normalize();
+            assert!(quad.iter().all(|p| (*p - centre).dot(toward).abs() < 1e-4), "square to the eye");
+            assert!(nrm[4 * k..4 * k + 4].iter().all(|n| Vec3::from(*n).abs_diff_eq(toward, 1e-4)));
+        }
+        // No puffs is still a mesh the GPU takes.
+        assert_eq!(puff_quads(&[], eye).indices().unwrap().len(), 3);
+        // The clearest step is never drawn, and only it: every other step has a mesh.
+        assert_eq!(smoke_level(0.0, 0.5, 1.0), 0);
+        assert!((0..100).map(|k| smoke_level(k as f32 / 100.0, 0.3, 1.0)).max() == Some(SMOKE_LEVELS - 1));
     }
 
     #[test]

@@ -244,3 +244,62 @@ display's 60 Hz: those views are now paced, not drawn, at that.
 Next: the benchmark should report GPU time as well as frame time, now that most views are held at
 the display's rate (`--gpu` does, slowly); the full trees round a camera in the woods (valley street,
 22 ms) are the dearest left.
+
+## The winter town back under budget (2026-12-01, branch town-perf)
+
+The ski town grew to 184 houses with chimneys, smoke, icicles, bulbs, furniture, people and traffic,
+and the winter views slipped under 60 Hz. Every view is now at the display's rate even at full
+scale, so the views were timed at `SIM001_SCALE=2` (`capture` takes up to 2 now: it supersamples,
+loading the GPU past 60 Hz), and `capture` logs what each view draws: the camera's mesh entities,
+their batches and triangles, and the same for each of the sun's cascades
+(`SIM001_DRAWS_BY_NAME=1` names the dearest parts).
+
+Where the time went, winter, at the aerial view over the square: the sun's two cascades drew 3 400
+entities and 2.2 M triangles (switching the shadows off saved about 2-3 ms), the smoke was 1 100
+alpha-blended quads, each its own draw (about 1 ms), and the town-wide merged meshes (furniture,
+fences, bulbs, icicles) were drawn whole wherever a corner of them was seen. People and traffic
+cost almost nothing (hidden past 700 m, they are a few hundred entities).
+
+What changed:
+
+- **The mountain's shade** (`shade.rs`). On a December afternoon the sun is 6° up behind the ridge
+  and the town is in its shadow. A thing standing wholly in that shade can only throw its shadow
+  onto ground the mountain already shades, so it is taken out of the shadow maps
+  (`NotShadowCaster`); what moves out of the shade (a walker, a car, a plane) is put back. The
+  shade is a grid built with the coarse sun terrain (how high the shade reaches at each spot,
+  swept from the sun's side), and the coarse terrain itself keeps only the ground the sun reaches:
+  540 k → 119 k triangles. Cascade 1 went from 2 762 entities and 1.3 M triangles to 83 and 0.2 M.
+- **Town-wide meshes in 128 m tiles** (`mesh_util::tiles`, `model::spawn_tiled`): furniture,
+  fences, snow banks, bulbs, chimneys, icicles, lakeside, mountainside. The camera skips the tiles it
+  does not see, and the shade takes whole tiles out of the shadow maps.
+- **The smoke in a dozen meshes** (`rooftops.rs`): the puffs are written each frame into one mesh a
+  step of alpha (blended puffs of one colour look the same in any order), not a thousand entities.
+- **The terrain bake** (`terrain::gradient_noise`): the lattice gradients' sines and cosines were
+  most of it; each thread keeps the last 16 k (the same numbers). Bake 24.4 → 18.4 s, ready
+  30.5 → 23.7 s.
+
+Mean ms a frame at `SIM001_SCALE=2` (before → after, two runs each, back to back):
+
+| View | winter | valley |
+| --- | --- | --- |
+| aerial (over the square) | 18.6 → 17.0 | 16.8 → 16.7 |
+| high (the whole town) | 20.1 → 19.1 | 18.1 → 17.4 |
+| low (the square) | 18.9 → 17.1 | 17.5 → 17.1 |
+| street | 19.2 → 18.0 | 20.2 → 20.9 (noise: one run had a build beside it) |
+
+At `SIM001_SCALE=0.5` every view is at the display's 60 Hz before and after; the winter 95th
+percentiles went from 18.2-18.4 ms to 16.9-17.1 ms. What the winter views draw, before → after:
+
+| | aerial | high | low | street |
+| --- | --- | --- | --- | --- |
+| camera entities | 4 449 → 3 767 | 5 989 → 5 098 | 3 145 → 2 745 | 4 658 → 4 056 |
+| camera triangles | 2.02 → 1.81 M | 2.41 → 2.36 M | 1.82 → 1.48 M | 2.17 → 2.14 M |
+| alpha-blended draws | 1 091 → 11 | 1 423 → 11 | 740 → 11 | 1 025 → 11 |
+| cascade 0 entities / triangles | 594 / 0.85 M → 9 / 0.13 M | 28 / 0.59 M → 9 / 0.13 M | 755 / 1.01 M → 10 / 0.13 M | 826 / 1.07 M → 9 / 0.13 M |
+| cascade 1 entities / triangles | 2 762 / 1.32 M → 83 / 0.20 M | 2 706 / 1.36 M → 106 / 0.23 M | 2 713 / 1.51 M → 57 / 0.19 M | 3 069 / 1.64 M → 115 / 0.26 M |
+
+The tiles add draws to the camera (a few hundred: 128 m tiles were a little faster than 256 m), and
+the pictures are the same, the smoke included (its quads keep the normals they had).
+
+Next: the camera's own draws in the high view (the houses, a mesh a size, and the bulbs, 330 k
+triangles of spheres), and the summer valley's street in the woods.

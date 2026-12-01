@@ -700,8 +700,13 @@ const SUN_TERRAIN_CELL: f32 = 10.0;
 const SUN_TERRAIN_SINK: f32 = 1.5;
 
 /// The coarse terrain for the sun's shadow maps (background thread): a few hundred thousand
-/// triangles for the whole valley, where the drawn terrain has millions.
-pub fn sun_terrain() -> Mesh {
+/// triangles for the whole valley, where the drawn terrain has millions; and the shade it casts.
+pub fn sun_terrain() -> (Mesh, crate::shade::ShadeMap) {
+    sun_terrain_lit_by(crate::field::sun_dir())
+}
+
+/// The coarse terrain and its shade, with the sun towards `sun`.
+pub fn sun_terrain_lit_by(sun: Vec3) -> (Mesh, crate::shade::ShadeMap) {
     let half = terrain::half_size();
     let cells = (2.0 * half / SUN_TERRAIN_CELL).ceil() as usize;
     let n = cells + 1;
@@ -719,6 +724,7 @@ pub fn sun_terrain() -> Mesh {
             });
         }
     });
+    let shade = crate::shade::ShadeMap::build(&heights, n, Vec2::splat(-half), step, sun);
     let at = |i: usize, j: usize| heights[j.min(n - 1) * n + i.min(n - 1)];
     let mut pos = Vec::with_capacity(n * n);
     let mut nrm = Vec::with_capacity(n * n);
@@ -730,18 +736,26 @@ pub fn sun_terrain() -> Mesh {
             nrm.push(Vec3::new(-hx, 2.0 * step, -hz).normalize().to_array());
         }
     }
+    // Ground in the shade of other ground casts nothing new: whatever its shadow falls on, the
+    // ground that shades it shades too. Only the ground the sun reaches (the peaks and the slopes
+    // facing it, most of a summer valley and a little of a winter one) is drawn into the maps.
+    let in_shade = |k: usize| shade.top[k] - heights[k] > crate::shade::MARGIN;
     let mut idx: Vec<u32> = Vec::with_capacity(cells * cells * 6);
     for j in 0..cells {
         for i in 0..cells {
             let a = (j * n + i) as u32;
             let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
+            if [a, b, c, d].iter().all(|&k| in_shade(k as usize)) {
+                continue;
+            }
             idx.extend([a, c, b, b, c, d]);
         }
     }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
-        .with_inserted_indices(Indices::U32(idx))
+        .with_inserted_indices(Indices::U32(idx));
+    (mesh, shade)
 }
 
 /// CPU work for the whole terrain (background thread): chunk meshes and baked textures.
@@ -943,6 +957,27 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The winter sun's shadows are cast by the ground it reaches: the ground in the mountain's
+    /// shade (the town's floor among it) is left out of the shadow maps, most of the valley.
+    #[test]
+    fn the_winter_sun_terrain_is_only_the_ground_in_the_light() {
+        let triangles = |sun: Vec3| sun_terrain_lit_by(sun).0.indices().unwrap().len() / 3;
+        let cells = (2.0 * terrain::half_size() / SUN_TERRAIN_CELL).ceil() as usize;
+        let (winter, summer) = (triangles(crate::field::sun_at(true)), triangles(crate::field::sun_at(false)));
+        assert!(winter * 3 < cells * cells * 2, "{winter} of {} triangles in winter", 2 * cells * cells);
+        assert!(summer * 10 > cells * cells * 2 * 8, "{summer} of {} triangles in summer", 2 * cells * cells);
+        // The town's square is in the shade, and none of its ground casts.
+        let (mesh, shade) = sun_terrain_lit_by(crate::field::sun_at(true));
+        let pos = positions(&mesh);
+        let square = visualization_world::village::CENTRE;
+        let near = mesh.indices().unwrap().iter().filter(|&i| {
+            let p = pos[i];
+            Vec2::new(p[0], p[2]).distance(square) < 60.0
+        });
+        assert_eq!(near.count(), 0);
+        assert!(shade.shaded(Vec3::new(square.x, terrain::ground_height(square.x, square.y) + 10.0, square.y)));
+    }
 
     fn positions(m: &Mesh) -> Vec<[f32; 3]> {
         match m.attribute(Mesh::ATTRIBUTE_POSITION) {

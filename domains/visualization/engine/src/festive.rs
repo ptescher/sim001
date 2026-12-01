@@ -151,11 +151,14 @@ pub fn spawn_bulbs(
             continue;
         }
         let (radius, bright) = if i == GOLD { (GOLD_BULB, GOLD_GLOW) } else { (BULB, BULB_GLOW) };
-        commands.spawn((
-            Name::new("holiday lights"),
-            rt(meshes.add(bulb_mesh(points, radius)), glow(materials, c, bright), Transform::IDENTITY),
-            NotShadowCaster,
-        ));
+        let glow = glow(materials, c, bright);
+        crate::model::spawn_tiled(
+            commands,
+            meshes,
+            bulb_mesh(points, radius),
+            &glow,
+            (Name::new("holiday lights"), NotShadowCaster),
+        );
     }
 }
 
