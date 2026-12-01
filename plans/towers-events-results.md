@@ -156,3 +156,33 @@ for the default commander; the answer is again a quiet spread with a heavy drone
   second drone there not worth 15 points. Whether that is the model's limit (no sight, no
   batteries, one change at a time even when held) or taskings at ×3 being too small a prize for a
   good captain is the open question.
+
+## Sight in the planner's model: tag risk (2026-12-01)
+
+The model had no hunters: a drone in a clearing beside an enemy tagger was as safe as one under
+cloud. Built: tag risk in the lookahead's model (`Model::tags`, off by default, so the default
+commander and today's game do not change). Measured hazard (60 seeds, three pairs, v4 with all
+events): with an enemy tagger within 150 m, an exposed drone is tagged at 0.018 a second (323 tags
+in 18,415 drone-seconds), one hidden (in the forest or a front's cloud) at 0.001 (5 in 4,149). In
+the model a drone near a likely hunter loses its chance of being alive at that rate, 15 times less
+under a forecast front; its weight in a circle counts at that chance, and a lost drone may cost
+points (`loss`). An enemy drone that has shown its tagger is a hunter; one that has not is one by
+its airframe's odds (light 0.5, standard 0.15, heavy 0). `Planner::with_tags(loss)`;
+`Planner::blind_to_fronts()`.
+
+The planner with tag risk against the planner without, against opponents that hunt (the
+difference of their margins, both sides of each seed):
+
+| Against | Revealed taggers only, 60 seeds | Odds for unseen, loss 0, 60 seeds | Odds, loss 30, 60 seeds | Odds, loss 0, 100 new seeds |
+| --- | --- | --- | --- | --- |
+| two hunters | −0.02 | +0.02 | −0.14 | +0.02 |
+| raid, hunter | −0.02 | +0.03 | −0.10 | +0.04 |
+| balanced, hunter | −0.00 | −0.00 | −0.05 | −0.05 |
+| tactician | +0.04 | +0.13 | −0.19 | +0.02 |
+
+- **No gain**: the model's sight changes what the planner chooses too little to matter (+0.01 on
+  average on new seeds); a price for a lost drone makes it worse. The planner only chooses towers:
+  it cannot route round a hunter or hide, and a front seldom covers the tower that matters while a
+  hunter is near. Kept as an option of the model, off; the planner does not use it.
+- What sight would need to pay: a captain that also chooses *how* a drone flies (low through the
+  forest, high, through a front, hunting the hunter), not only where.
