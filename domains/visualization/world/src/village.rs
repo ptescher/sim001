@@ -1,6 +1,8 @@
-//! A small ski town on the valley floor, north-east of the field: a main street and a cross street
-//! round a square, a church with a tower on the square, two hotels and a few shops on it, chalets
-//! along the streets, a road out to the field, and a chairlift from the edge of the town up the
+//! A ski town on the valley floor, north-east of the field: a main street and a cross street round
+//! a square, a church with a tower on the square, two hotels and a few shops on it, lodges near it
+//! and along the main street toward the lift, chalets along the streets and along two lanes that
+//! carry on from the cross street's ends, holiday chalets up the lower slopes on drives of their
+//! own, a road out to the field, and a chairlift from the edge of the town up the
 //! slope behind it, with a piste beside it. Laid out once, the same every time.
 //!
 //! The terrain keeps the forest out of the streets, the houses' gardens and the piste
@@ -431,7 +433,8 @@ fn lay_out() -> Village {
     // The residential lanes, carrying on from the cross street's two ends along the slope: north,
     // round toward the foot of the piste, and south, curving west into a quarter of its own
     // beyond the main street's houses.
-    let polyline = |segs: Vec<(Vec2, Vec2)>| -> Vec<Vec2> { segs.iter().map(|s| s.0).chain([segs[segs.len() - 1].1]).collect() };
+    let polyline =
+        |segs: Vec<(Vec2, Vec2)>| -> Vec<Vec2> { segs.iter().map(|s| s.0).chain([segs[segs.len() - 1].1]).collect() };
     let lanes = vec![
         polyline(bezier(cross.1, cross.1 + across * 60.0, Vec2::new(625.0, 1005.0), Vec2::new(735.0, 975.0), 16)),
         polyline(bezier(cross.0, cross.0 - across * 45.0, Vec2::new(590.0, 450.0), Vec2::new(470.0, 490.0), 18)),
@@ -1592,7 +1595,10 @@ mod tests {
         let (cross_a, cross_b) = v.avenues[1];
         for lane in &v.lanes {
             let (a, b) = (lane[0], *lane.last().unwrap());
-            assert!(a.distance(cross_a) < 0.5 || a.distance(cross_b) < 0.5, "a lane starts at {a}, off the cross street");
+            assert!(
+                a.distance(cross_a) < 0.5 || a.distance(cross_b) < 0.5,
+                "a lane starts at {a}, off the cross street"
+            );
             let length: f32 = lane.windows(2).map(|w| w[0].distance(w[1])).sum();
             assert!(length > 150.0, "a lane {length:.0} m long");
             let off = lane.iter().map(|&p| seg_dist(p, a, b)).fold(0.0, f32::max);
@@ -1603,7 +1609,12 @@ mod tests {
             // Gentle enough to drive: under 12 % anywhere.
             for w in along(lane, 5.0).windows(2) {
                 let rise = terrain::ground_height(w[1].x, w[1].y) - terrain::ground_height(w[0].x, w[0].y);
-                assert!(rise.abs() / w[0].distance(w[1]) < 0.12, "a lane climbs {:.0} % at {}", 100.0 * rise.abs() / w[0].distance(w[1]), w[0]);
+                assert!(
+                    rise.abs() / w[0].distance(w[1]) < 0.12,
+                    "a lane climbs {:.0} % at {}",
+                    100.0 * rise.abs() / w[0].distance(w[1]),
+                    w[0]
+                );
             }
             // Lined with houses: one every 25 m of it or closer, on its two sides, each with a door
             // path from this lane.
@@ -1620,7 +1631,9 @@ mod tests {
                 .paths
                 .iter()
                 .filter(|p| !p.lit)
-                .filter(|p| p.points.iter().any(|&q| lane.windows(2).any(|w| seg_dist(q, w[0], w[1]) < STREET_HALF_WIDTH)))
+                .filter(|p| {
+                    p.points.iter().any(|&q| lane.windows(2).any(|w| seg_dist(q, w[0], w[1]) < STREET_HALF_WIDTH))
+                })
                 .count();
             assert!(doors * 2 > near.len(), "{doors} door paths off a lane of {} houses", near.len());
         }
@@ -1631,11 +1644,8 @@ mod tests {
     #[test]
     fn holiday_chalets_dot_the_lower_slopes() {
         let v = layout();
-        let out: Vec<&Structure> = v
-            .structures
-            .iter()
-            .filter(|s| s.kind == Kind::Chalet && street_of(&v, s.center.xz()) > 45.0)
-            .collect();
+        let out: Vec<&Structure> =
+            v.structures.iter().filter(|s| s.kind == Kind::Chalet && street_of(&v, s.center.xz()) > 45.0).collect();
         assert!(out.len() >= 12, "{} chalets out on the slopes", out.len());
         for s in &out {
             let c = s.center.xz();
@@ -1683,10 +1693,7 @@ mod tests {
 
     /// Which side of `line` `p` is on: positive on the left.
     fn side_of(line: &[Vec2], p: Vec2) -> f32 {
-        let w = line
-            .windows(2)
-            .min_by(|a, b| seg_dist(p, a[0], a[1]).total_cmp(&seg_dist(p, b[0], b[1])))
-            .unwrap();
+        let w = line.windows(2).min_by(|a, b| seg_dist(p, a[0], a[1]).total_cmp(&seg_dist(p, b[0], b[1]))).unwrap();
         (w[1] - w[0]).perp_dot(p - w[0])
     }
 
@@ -1701,78 +1708,5 @@ mod tests {
         let q = mid(v.piste);
         assert!(seg_dist(q, v.piste.0, v.piste.1) < 0.01);
         assert!(CENTRE.distance(Vec2::ZERO) > RADIUS + 400.0, "the town is apart from the field");
-    }
-}
-
-#[cfg(test)]
-mod map_dump {
-    use super::*;
-    #[test]
-    #[ignore]
-    fn dump_map() {
-        let v = village().unwrap();
-        let o = crate::farms::outskirts().unwrap();
-        let step: f32 = std::env::var("STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(10.0);
-        let mut s = String::new();
-        let mut z = 1400.0;
-        while z >= 300.0 {
-            let mut x = 200.0;
-            while x <= 1350.0 {
-                let p = Vec2::new(x, z);
-                let g = |p: Vec2| terrain::ground_height(p.x, p.y);
-                let slope = ((g(p + Vec2::X * 3.0) - g(p - Vec2::X * 3.0)) / 6.0)
-                    .hypot((g(p + Vec2::Y * 3.0) - g(p - Vec2::Y * 3.0)) / 6.0)
-                    .atan()
-                    .to_degrees();
-                let c = if v.structures.iter().any(|st| st.kind != Kind::Pylon && inside(st, p, 2.0)) {
-                    '#'
-                } else if o.sheds.iter().any(|st| st.contains(p, 3.0)) {
-                    'F'
-                } else if street_of(v, p) < 5.0 {
-                    '='
-                } else if o.tracks.iter().any(|t| t.windows(2).any(|w| seg_dist(p, w[0], w[1]) < 5.0)) {
-                    't'
-                } else if seg_dist(p, v.lift.bottom.xz(), v.lift.top.xz()) < 6.0 {
-                    'L'
-                } else if piste(p.x, p.y) > 0.3 {
-                    'P'
-                } else if path_of(v, p) < 3.0 {
-                    '.'
-                } else if o.yards.iter().chain([&o.pasture, &o.meadow]).any(|r| {
-                    let b = r.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), &q| (lo.min(q), hi.max(q)));
-                    p.cmpge(b.0).all() && p.cmple(b.1).all()
-                }) {
-                    'y'
-                } else {
-                    let k = (slope / 4.0) as u32;
-                    if k < 10 { char::from_digit(k, 10).unwrap() } else { '^' }
-                };
-                s.push(c);
-                x += step;
-            }
-            s.push_str(&format!(" z={z} h@x=700:{:.0}\n", terrain::ground_height(700.0, z)));
-            z -= step;
-        }
-        println!("{s}");
-        let mut z = 1300.0;
-        while z >= 400.0 {
-            let mut line = format!("{z:5}:");
-            let mut x = 250.0;
-            while x <= 1100.0 {
-                line.push_str(&format!("{:4.0}", terrain::ground_height(x, z)));
-                x += 40.0;
-            }
-            println!("{line}");
-            z -= 40.0;
-        }
-        let houses = v.structures.iter().filter(|s| matches!(s.kind, Kind::Chalet | Kind::Hotel | Kind::Shop)).count();
-        let lodges = v.structures.iter().filter(|s| s.kind == Kind::Hotel).count();
-        println!("houses {houses} lodges {lodges} paths {} fences {}", v.paths.len(), v.fences.len());
-        for lane in &v.lanes {
-            let near = v.structures.iter().filter(|s| matches!(s.kind, Kind::Chalet | Kind::Hotel) && line_dist(lane, s.center.xz()) < 40.0).count();
-            println!("lane {} m: {near} houses", line_length(lane));
-        }
-        let out = v.structures.iter().filter(|s| s.kind == Kind::Chalet && street_of(v, s.center.xz()) > 45.0).count();
-        println!("out {out}");
     }
 }

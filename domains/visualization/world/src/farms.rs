@@ -267,7 +267,8 @@ pub fn ground_plan(road_to_field: &[(Vec2, Vec2)], cross: (Vec2, Vec2)) -> (Vec<
     let sites = sites();
     let [west, south, _] = &sites;
     let tracks = tracks_of(road_to_field, cross, &sites).tracks;
-    let mut rings: Vec<Vec<Vec2>> = sites.iter().map(|s| rect(|a, b| s.at(a, b), (-26.0, 28.0), (-15.0, 13.5))).collect();
+    let mut rings: Vec<Vec<Vec2>> =
+        sites.iter().map(|s| rect(|a, b| s.at(a, b), (-26.0, 28.0), (-15.0, 13.5))).collect();
     rings.push(rect(|a, b| west.at(a, b), (-40.0, 50.0), (20.0, 85.0)));
     rings.push(rect(|a, b| south.at(a, b), (-45.0, 45.0), (22.0, 80.0)));
     (tracks, rings)
@@ -294,7 +295,8 @@ fn lay_out(v: &Village) -> Outskirts {
     }
     let [west, south, east] = &sites;
 
-    let Tracks { tracks, road, joins, from_west, junction, out, side } = tracks_of(&v.road_to_field, v.avenues[1], &sites);
+    let Tracks { tracks, road, joins, from_west, junction, out, side } =
+        tracks_of(&v.road_to_field, v.avenues[1], &sites);
 
     // A chapel beside the junction, away from the farms, its door to the tracks; a wayside cross
     // where the west farm's track meets the road.
