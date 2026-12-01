@@ -32,6 +32,8 @@ pub struct Chunk {
     pub relief: Option<Image>,
     /// Its faces steeper than 60°, drawn as rock that runs up the face (see `cliff`).
     pub cliffs: Option<Mesh>,
+    /// The warm light of the village's lamps and windows on it at dusk, where any falls (`glow`).
+    pub glow: Option<Image>,
 }
 
 /// Worker threads for world generation: leave headroom so the app keeps rendering.
@@ -397,6 +399,31 @@ fn bake_chunk(x0: f32, z0: f32, size: f32, res: u32) -> Vec<[f32; 3]> {
     bake(x0, z0, size, res, [0.0; 3], fine_color)
 }
 
+/// The glow texture's size: 56 cm texels, as fine as a pool of light needs.
+const GLOW_TEX: u32 = 1024;
+
+/// The warm light on one chunk's ground (its albedo times the light, for an emissive texture),
+/// if any light falls on it (`glow`).
+fn bake_glow(x0: f32, z0: f32, size: f32) -> Option<Vec<[f32; 3]>> {
+    let lights = crate::glow::lights()?;
+    let (min, max) = (Vec2::new(x0, z0), Vec2::new(x0 + size, z0 + size));
+    if !lights.touches(min, max) {
+        return None;
+    }
+    // Stored at 1/GLOW_HEADROOM, so that where lights overlap the texture does not clip.
+    Some(bake(x0, z0, size, GLOW_TEX, [0.0; 3], |x, z, f| {
+        let e = lights.at(Vec2::new(x, z));
+        if e == [0.0; 3] {
+            return e;
+        }
+        let a = fine_color(x, z, f);
+        [0, 1, 2].map(|i| a[i] * e[i] / GLOW_HEADROOM)
+    }))
+}
+
+/// How much brighter than the light under one lamp post the glow texture can hold.
+const GLOW_HEADROOM: f32 = 2.0;
+
 /// Bakes one chunk's relief into a normal map (see `relief`), over a texel.
 fn bake_relief(x0: f32, z0: f32, size: f32, res: u32) -> Vec<[u8; 2]> {
     let step = size / res as f32;
@@ -739,16 +766,24 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
     });
     let total = specs.len();
     let mut texels = 0u64;
+    let (mut glows, mut glow_time) = (0, 0.0f32);
     let mut out = Vec::with_capacity(total);
     for (k, (&(x0, z0, _, res, _, relief_res), mesh)) in specs.iter().zip(chunk_meshes).enumerate() {
         let relief =
             terrain::real().is_none().then(|| normal_image(bake_relief(x0, z0, size, relief_res), relief_res, false));
         let (mesh, cliffs) = crate::cliff::split(&mesh);
-        out.push(Chunk { mesh, color: to_image(bake_chunk(x0, z0, size, res), res), relief, cliffs });
+        let t = std::time::Instant::now();
+        let glow = bake_glow(x0, z0, size).map(|g| to_image(g, GLOW_TEX));
+        glow_time += t.elapsed().as_secs_f32();
+        glows += glow.is_some() as usize;
+        out.push(Chunk { mesh, color: to_image(bake_chunk(x0, z0, size, res), res), relief, cliffs, glow });
         texels += res as u64 * res as u64;
         progress(k + 1, total);
     }
     info!("terrain: {total} chunks, {:.0} Mtexels baked in {:.1} s", texels as f64 / 1e6, t0.elapsed().as_secs_f32());
+    if glows > 0 {
+        info!("terrain: light on the snow of {glows} chunks baked in {glow_time:.1} s");
+    }
     out
 }
 
@@ -760,8 +795,9 @@ pub fn spawn_terrain_chunks(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     cliff: &mut Option<Handle<StandardMaterial>>,
+    raytracing: bool,
 ) {
-    for Chunk { mesh, color, relief, cliffs } in chunks {
+    for Chunk { mesh, color, relief, cliffs, glow } in chunks {
         if let Some(cliffs) = cliffs {
             let rock = cliff
                 .get_or_insert_with(|| {
@@ -779,6 +815,13 @@ pub fn spawn_terrain_chunks(
         let mat = materials.add(StandardMaterial {
             base_color_texture: Some(images.add(color)),
             normal_map_texture: relief.map(|r| images.add(r)),
+            // The ray tracer lights the snow with the lamps themselves (`glow`).
+            emissive: if glow.is_some() && !raytracing {
+                LinearRgba::WHITE * crate::glow::GLOW * GLOW_HEADROOM
+            } else {
+                LinearRgba::BLACK
+            },
+            emissive_texture: glow.filter(|_| !raytracing).map(|g| images.add(g)),
             perceptual_roughness: 0.93,
             reflectance: 0.25,
             ..default()
