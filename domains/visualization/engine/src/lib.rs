@@ -24,6 +24,7 @@ pub mod festive;
 pub mod field;
 pub mod foam;
 pub mod foliage;
+pub mod furniture;
 pub mod grass;
 pub mod haze;
 pub mod loading;
@@ -32,6 +33,8 @@ pub mod meadow;
 pub mod mesh_util;
 pub mod model;
 pub mod optics;
+pub mod people;
+pub mod piste;
 pub mod pod;
 pub mod rocks;
 pub mod rooftops;
@@ -175,6 +178,7 @@ impl Plugin for EnginePlugin {
                     model::sync_plane,
                     field::update_windsock,
                     scenery::animate_scenery,
+                    people::move_people,
                     camera::unpark_main_camera,
                     camera::update_camera,
                     camera::park_main_camera,
@@ -183,6 +187,7 @@ impl Plugin for EnginePlugin {
                     .chain()
                     .in_set(EngineSet::Draw),
             );
+        app.add_systems(Update, piste::move_chairs.in_set(EngineSet::Draw));
         camera::camera_plugin(app);
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);
