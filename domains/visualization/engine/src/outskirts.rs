@@ -546,9 +546,9 @@ pub fn spawn_outskirts(
     // The rail fences: weathered, silver-grey larch; in winter, snow along the top rails.
     let fences = crate::streetscape::fence_parts(&o.fences, winter, crate::terrain::ground_height);
     let rails = plain(materials, [0.26, 0.22, 0.18], 0.9, 0.0);
-    commands.spawn((Name::new("farm fences"), rt(meshes.add(fences.wood), rails, Transform::IDENTITY)));
+    crate::model::spawn_tiled(commands, meshes, fences.wood, &rails, Name::new("farm fences"));
     if let Some(cap) = fences.snow {
-        commands.spawn((rt(meshes.add(cap), snow.clone(), Transform::IDENTITY), NotShadowCaster));
+        crate::model::spawn_tiled(commands, meshes, cap, &snow, (Name::new("fence snow"), NotShadowCaster));
     }
 
     // The tractors and the woodpiles, all year.

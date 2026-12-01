@@ -452,10 +452,10 @@ pub fn spawn_mountainside(
         if g.idx.is_empty() {
             return;
         }
-        let mut e =
-            commands.spawn((Name::new("mountainside"), rt(meshes.add(g.build()), m.clone(), Transform::IDENTITY)));
-        if !shadow {
-            e.insert(NotShadowCaster);
+        if shadow {
+            crate::model::spawn_tiled(commands, meshes, g.build(), m, Name::new("mountainside"));
+        } else {
+            crate::model::spawn_tiled(commands, meshes, g.build(), m, (Name::new("mountainside"), NotShadowCaster));
         }
     };
     let Parts {
