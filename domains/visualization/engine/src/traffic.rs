@@ -967,7 +967,14 @@ impl Traffic {
             h.clear();
         }
         for (k, sp) in spans.iter().enumerate() {
+            // A car standing in a bay holds only the bay, not the way out of it its nose reaches
+            // into, until it is ready to leave.
+            let veh = &self.vehicles[k];
+            let parked = veh.parked && self.t < veh.wait_until;
             for &(l, _, _) in sp {
+                if parked && l != veh.lane {
+                    continue;
+                }
                 if self.net.lanes[l].gated && !self.holders[l].contains(&k) {
                     self.holders[l].push(k);
                 }
@@ -1187,6 +1194,9 @@ impl Traffic {
             veh.parked = true;
             veh.v = 0.0;
             veh.wait_until = t + stay;
+            // It asks to back out when it is ready to, not while it stands in the bay: the aisle
+            // stays open to the others meanwhile.
+            veh.granted = None;
         }
         self.extend(k);
     }
