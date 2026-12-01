@@ -33,6 +33,7 @@ pub mod meadow;
 pub mod mesh_util;
 pub mod model;
 pub mod optics;
+pub mod people;
 pub mod piste;
 pub mod pod;
 pub mod rocks;
@@ -176,6 +177,7 @@ impl Plugin for EnginePlugin {
                     model::sync_plane,
                     field::update_windsock,
                     scenery::animate_scenery,
+                    people::move_people,
                     camera::unpark_main_camera,
                     camera::update_camera,
                     camera::park_main_camera,

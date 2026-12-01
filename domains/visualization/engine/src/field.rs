@@ -267,6 +267,7 @@ pub fn spawn_world(
     crate::streetscape::spawn_streetscape(commands, meshes, materials, images, &mut bulbs);
     crate::furniture::spawn_furniture(commands, meshes, materials, images, &mut bulbs);
     crate::festive::spawn_festive(commands, meshes, materials, &mut bulbs);
+    crate::people::spawn_people(commands, meshes, materials);
     crate::festive::spawn_bulbs(commands, meshes, materials, &bulbs);
 
     // ---- field furniture: pylons, pilot, windsock ----
