@@ -1002,9 +1002,117 @@ fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     p.distance(a + ab * t)
 }
 
-/// How far (x, z) is from the middle of the nearest street (m); far if there is no town.
+/// How far (x, z) is from the middle of the nearest street (m), up to `STREET_FAR`: a point
+/// further than that from every street is `STREET_FAR` off; far if there is no town.
 pub fn street(x: f32, z: f32) -> f32 {
-    village().map_or(f32::MAX, |v| street_of(v, Vec2::new(x, z)))
+    let Some(ix) = index() else { return f32::MAX };
+    let p = Vec2::new(x, z);
+    ix.cell(p).map_or(STREET_FAR, |c| {
+        ix.streets[c]
+            .iter()
+            .map(|&k| seg_dist(p, ix.segs[k as usize].0, ix.segs[k as usize].1))
+            .fold(STREET_FAR, f32::min)
+    })
+}
+
+/// How far from the streets [`street`] tells the distance exactly (m).
+pub const STREET_FAR: f32 = 40.0;
+
+/// The town's streets, paths and structures by where they are on the ground, so that the many
+/// questions asked of every point of the terrain (`street`, `path`, `indoors`, `clearing`) look
+/// only at what is near it: a grid of cells, each with what comes within reach of it.
+struct Index {
+    lo: Vec2,
+    nx: i32,
+    nz: i32,
+    segs: Vec<(Vec2, Vec2)>,
+    walks: Vec<(Vec2, Vec2)>,
+    /// For each cell: the street segments within `STREET_FAR`, the path segments within a few
+    /// metres, and the structures whose clearing reaches into it.
+    streets: Vec<Vec<u32>>,
+    paths: Vec<Vec<u32>>,
+    houses: Vec<Vec<u32>>,
+}
+
+const CELL: f32 = 16.0;
+
+/// How far round a structure the town keeps the forest back (m).
+fn clearing_reach(s: &Structure) -> f32 {
+    s.size.x.max(s.size.z) * 0.6 + 12.0
+}
+
+impl Index {
+    fn new(v: &Village) -> Index {
+        let walks: Vec<(Vec2, Vec2)> = v.paths.iter().flat_map(|p| p.points.windows(2).map(|w| (w[0], w[1]))).collect();
+        let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+        for &(a, b) in v.streets.iter().chain(&walks) {
+            (lo, hi) = (lo.min(a).min(b), hi.max(a).max(b));
+        }
+        for s in &v.structures {
+            let r = Vec2::splat(clearing_reach(s));
+            (lo, hi) = (lo.min(s.center.xz() - r), hi.max(s.center.xz() + r));
+        }
+        let lo = lo - Vec2::splat(STREET_FAR + CELL);
+        let hi = hi + Vec2::splat(STREET_FAR + CELL);
+        let (nx, nz) = (((hi.x - lo.x) / CELL).ceil() as i32, ((hi.y - lo.y) / CELL).ceil() as i32);
+        let n = (nx * nz) as usize;
+        let mut ix = Index {
+            lo,
+            nx,
+            nz,
+            segs: v.streets.clone(),
+            walks,
+            streets: vec![vec![]; n],
+            paths: vec![vec![]; n],
+            houses: vec![vec![]; n],
+        };
+        // Into every cell that comes within `reach` of the segment from a to b.
+        let cells_near = |ix: &Index, a: Vec2, b: Vec2, reach: f32| -> Vec<usize> {
+            let (l, h) = (a.min(b) - Vec2::splat(reach), a.max(b) + Vec2::splat(reach));
+            let (i0, j0) = (((l.x - ix.lo.x) / CELL).floor() as i32, ((l.y - ix.lo.y) / CELL).floor() as i32);
+            let (i1, j1) = (((h.x - ix.lo.x) / CELL).floor() as i32, ((h.y - ix.lo.y) / CELL).floor() as i32);
+            let half = CELL * std::f32::consts::FRAC_1_SQRT_2;
+            let mut out = vec![];
+            for j in j0.max(0)..=j1.min(ix.nz - 1) {
+                for i in i0.max(0)..=i1.min(ix.nx - 1) {
+                    let mid = ix.lo + (Vec2::new(i as f32, j as f32) + 0.5) * CELL;
+                    if seg_dist(mid, a, b) <= reach + half {
+                        out.push((j * ix.nx + i) as usize);
+                    }
+                }
+            }
+            out
+        };
+        for k in 0..ix.segs.len() {
+            for c in cells_near(&ix, ix.segs[k].0, ix.segs[k].1, STREET_FAR) {
+                ix.streets[c].push(k as u32);
+            }
+        }
+        for k in 0..ix.walks.len() {
+            for c in cells_near(&ix, ix.walks[k].0, ix.walks[k].1, PATH_HALF_WIDTH + 2.0) {
+                ix.paths[c].push(k as u32);
+            }
+        }
+        for (k, s) in v.structures.iter().enumerate() {
+            let at = s.center.xz();
+            for c in cells_near(&ix, at, at, clearing_reach(s)) {
+                ix.houses[c].push(k as u32);
+            }
+        }
+        ix
+    }
+
+    /// The cell `p` is in, if it is in the grid.
+    fn cell(&self, p: Vec2) -> Option<usize> {
+        let (i, j) = (((p.x - self.lo.x) / CELL).floor() as i32, ((p.y - self.lo.y) / CELL).floor() as i32);
+        (i >= 0 && j >= 0 && i < self.nx && j < self.nz).then_some((j * self.nx + i) as usize)
+    }
+}
+
+static INDEX: OnceLock<Index> = OnceLock::new();
+
+fn index() -> Option<&'static Index> {
+    village().map(|v| INDEX.get_or_init(|| Index::new(v)))
 }
 
 fn street_of(v: &Village, p: Vec2) -> f32 {
@@ -1019,12 +1127,13 @@ fn path_of(v: &Village, p: Vec2) -> f32 {
 /// How much of (x, z) is footpath, 0 to 1 (with a soft edge).
 pub fn path(x: f32, z: f32) -> f32 {
     let p = Vec2::new(x, z);
-    match village() {
-        Some(v) if p.distance(CENTRE) < RADIUS + 150.0 => {
-            1.0 - terrain::smoothstep(PATH_HALF_WIDTH - 0.3, PATH_HALF_WIDTH + 0.3, path_of(v, p))
-        }
-        _ => 0.0,
-    }
+    let Some(ix) = index() else { return 0.0 };
+    let Some(c) = ix.cell(p) else { return 0.0 };
+    let d = ix.paths[c]
+        .iter()
+        .map(|&k| seg_dist(p, ix.walks[k as usize].0, ix.walks[k as usize].1))
+        .fold(f32::MAX, f32::min);
+    1.0 - terrain::smoothstep(PATH_HALF_WIDTH - 0.3, PATH_HALF_WIDTH + 0.3, d)
 }
 
 /// Whether `p` is inside structure `s`, or within `margin` of its walls.
@@ -1130,8 +1239,10 @@ pub fn paved(x: f32, z: f32) -> f32 {
 /// Whether (x, z) is inside one of the town's houses (with half a metre to spare) or on the ice
 /// rink: nothing grows there.
 pub fn indoors(x: f32, z: f32) -> bool {
-    let Some(v) = village() else { return false };
-    v.rink.contains(Vec2::new(x, z), 1.0) || v.structures.iter().any(|s| inside(s, Vec2::new(x, z), 0.5))
+    let (Some(v), Some(ix)) = (village(), index()) else { return false };
+    let p = Vec2::new(x, z);
+    v.rink.contains(p, 1.0)
+        || ix.cell(p).is_some_and(|c| ix.houses[c].iter().any(|&k| inside(&v.structures[k as usize], p, 0.5)))
 }
 
 /// Whether (x, z) is on the piste.
@@ -1144,7 +1255,7 @@ pub fn piste(x: f32, z: f32) -> f32 {
 /// How much the town keeps the forest away from (x, z), 0 to 1: its streets, its houses and their
 /// gardens, the rink, the lift's line and the piste. A few trees still stand in the outer gardens.
 pub fn clearing(x: f32, z: f32) -> f32 {
-    let Some(v) = village() else { return 0.0 };
+    let (Some(v), Some(ix)) = (village(), index()) else { return 0.0 };
     let p = Vec2::new(x, z);
     let town = 1.0 - terrain::smoothstep(RADIUS * 0.75, RADIUS, p.distance(CENTRE));
     let streets = 1.0 - terrain::smoothstep(STREET_HALF_WIDTH + 4.0, STREET_HALF_WIDTH + 10.0, street(x, z));
@@ -1155,9 +1266,10 @@ pub fn clearing(x: f32, z: f32) -> f32 {
             18.0,
             seg_dist(p, Vec2::new(lift_line.0, lift_line.1), Vec2::new(lift_line.2, lift_line.3)),
         );
-    let houses = v
-        .structures
+    let near: &[u32] = ix.cell(p).map_or(&[], |c| &ix.houses[c]);
+    let houses = near
         .iter()
+        .map(|&k| &v.structures[k as usize])
         .filter(|s| s.kind != Kind::Pylon)
         .map(|s| {
             1.0 - terrain::smoothstep(
@@ -1688,6 +1800,37 @@ mod tests {
                 assert!(!in_ring(r, c) && d > reach + 5.0, "a house in a farm's yard or field at {c}");
             }
             assert!(c.distance(terrain::LAKE_CENTER) > terrain::LAKE_RADIUS + 100.0);
+        }
+    }
+
+    /// The grid the terrain asks its questions through answers as looking at everything would.
+    #[test]
+    fn the_index_answers_as_the_whole_town_does() {
+        let v = village().unwrap();
+        let mut x = CENTRE.x - 700.0;
+        while x < CENTRE.x + 700.0 {
+            let mut z = CENTRE.y - 700.0;
+            while z < CENTRE.y + 700.0 {
+                let p = Vec2::new(x, z);
+                let want = street_of(v, p).min(STREET_FAR);
+                assert!((street(x, z) - want).abs() < 1e-3, "street at {p}: {} not {want}", street(x, z));
+                let walk = 1.0 - terrain::smoothstep(PATH_HALF_WIDTH - 0.3, PATH_HALF_WIDTH + 0.3, path_of(v, p));
+                assert!((path(x, z) - walk).abs() < 1e-4, "path at {p}");
+                let inn = v.rink.contains(p, 1.0) || v.structures.iter().any(|s| inside(s, p, 0.5));
+                assert_eq!(indoors(x, z), inn, "indoors at {p}");
+                let houses = v
+                    .structures
+                    .iter()
+                    .filter(|s| s.kind != Kind::Pylon)
+                    .map(|s| {
+                        let m = s.size.x.max(s.size.z) * 0.6;
+                        1.0 - terrain::smoothstep(m + 4.0, m + 12.0, p.distance(s.center.xz()))
+                    })
+                    .fold(0.0f32, f32::max);
+                assert!(clearing(x, z) >= houses - 1e-4, "clearing at {p}");
+                z += 3.7;
+            }
+            x += 3.7;
         }
     }
 
