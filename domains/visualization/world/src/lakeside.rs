@@ -25,13 +25,13 @@ pub const BEACH_DEPTH: f32 = 7.0;
 pub const PATH_FROM_WATER: f32 = 9.0;
 
 /// Which way is out of the lake at angle `a` (rad, about the lake's centre, from +x towards +z),
-/// and where the water ends that way: the first point out from the centre where the ground is
-/// above the water.
+/// and where the water ends that way: the first point out from the centre where the ground (as the
+/// land lies: not up the stream's channel, `stream`) is above the water.
 pub fn shore(a: f32) -> (Vec2, Vec2) {
     let c = terrain::LAKE_CENTER;
     let out = Vec2::new(a.cos(), a.sin());
     let mut r = 0.0;
-    while terrain::ground_height(c.x + out.x * r, c.y + out.y * r) < WATER_LEVEL && r < 400.0 {
+    while terrain::natural_height(c.x + out.x * r, c.y + out.y * r) < WATER_LEVEL && r < 400.0 {
         r += 0.25;
     }
     (c + out * r, out)
@@ -406,7 +406,9 @@ mod tests {
     #[test]
     fn the_path_the_benches_and_the_restaurant_are_on_dry_land() {
         let l = l();
-        for p in l.path.iter().chain(l.benches.iter().map(|b| &b.at)) {
+        // (Where it crosses the stream, on its footbridge.)
+        let bridged = |p: &Vec2| crate::stream::deck(p.x, p.y, 0.5).is_some();
+        for p in l.path.iter().filter(|p| !bridged(p)).chain(l.benches.iter().map(|b| &b.at)) {
             assert!(!wet(*p), "the path in the water at {p}");
         }
         for c in l.restaurant.corners().into_iter().chain(l.terrace.corners()).chain(l.beached.iter().map(|b| b.at)) {
