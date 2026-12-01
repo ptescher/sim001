@@ -88,3 +88,34 @@ on: faults −0.01 (valley) and −0.00 (chain); taskings −0.02 and −0.01.
   formations nor the default commander do. Next: train the exploiters on more seeds (to separate
   robustness from noise), and a captain that plans the whole team with the events (the lookahead
   with the tasking in its model, the front in its sight, the fault in its drones).
+
+## Robustness or noise: exploiters trained on 40 seeds (2026-11-30)
+
+The same search, 120 tries, trained on 40 seeds instead of 12, judged on 40 new seeds (valley, v4):
+
+| Target | No events | All three events |
+| --- | --- | --- |
+| raid, hunter | +0.55 | +0.73 |
+| two hunters | +0.92 | **+0.41** |
+| balanced, hunter | +0.90 | **+0.23** |
+| commander | +0.86 | +0.89 |
+| tactician | +1.22 | +1.22 |
+
+- With enough training seeds, **two of the formations are still much harder to exploit with the
+  events on** (two hunters and balanced with a hunter): that part is robustness, not noise. The
+  commander's drop with 12 training seeds (+0.83 to +0.34) was noise: with 40 it is +0.89.
+
+## The commander's two planners (valley, v4, all events, both sides of 100 seeds)
+
+| | Margin |
+| --- | --- |
+| No lookahead, heeding taskings, over no lookahead, blind | **+0.36 ± 0.10** |
+| No lookahead, heeding, over the default commander (lookahead on) | −0.17 ± 0.10 |
+| The default commander heeding, over the default blind | −0.02 ± 0.10 |
+| The same, the lookahead doing the reacting (no pull, a lower bar for tasked proposals, 0 or 10) | +0.03 to +0.04 |
+
+- Reacting to a tasking is worth +0.36; the lookahead is worth more than that (+0.17 on top); but
+  the two do not add up: the lookahead plans one drone's change at a time and the reaction moves
+  several, and each undoes the other. **The captain these events call for plans the whole team
+  with them in its model** (several drones at once, a tasking's timing, a front's cloud, a drone's
+  fault): a new captain to build, and the kind of reasoning the test is for.
