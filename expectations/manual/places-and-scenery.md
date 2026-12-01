@@ -10,7 +10,7 @@ This is the default place. It has mountains with granite faces and snow, a mirro
 
 North-east of the field, the valley has a small ski town: a church on its square, hotels, shops and chalets along two streets, fenced gardens with paths to the doors, a car park and an ice rink (a court in summer), and a chairlift up the slope behind it, with a piste beside it. A walk lit by low lamps runs from the streets to the lift.
 
-In winter it is a December afternoon: snow on the ground and the spruce, a frozen lake, the sun already behind the peaks, and the houses lit up for the holidays, with a tree in the square and strings of lights over the ice. In the launcher, pick ALPINE WINTER under Place. From the command line, add `--scene winter` to the sim or to `--station`.
+In winter it is a December afternoon: snow on the ground and the spruce, a frozen lake, the sun already behind the peaks, and the houses lit up for the holidays, smoke rising from their chimneys and icicles along the eaves, with a tree in the square and strings of lights over the ice. In the launcher, pick ALPINE WINTER under Place. From the command line, add `--scene winter` to the sim or to `--station`.
 
 ## Real places
 

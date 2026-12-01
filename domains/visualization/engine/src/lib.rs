@@ -34,6 +34,7 @@ pub mod model;
 pub mod optics;
 pub mod pod;
 pub mod rocks;
+pub mod rooftops;
 pub mod scatter;
 pub mod scenery;
 pub mod sensor;
@@ -188,6 +189,7 @@ impl Plugin for EnginePlugin {
         scatter::scatter_plugin(app);
         cards::cards_plugin(app);
         impostor::impostor_plugin(app);
+        rooftops::rooftops_plugin(app);
     }
 }
 
