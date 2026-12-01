@@ -18,6 +18,14 @@ In winter it is a December afternoon: snow on the ground and the spruce, a froze
 
 On the lake's south shore, west of the runway's approaches, there is a restaurant with a terrace over the water, two wooden jetties, a dark timber boathouse on stilts, and a path along the shore with benches. In summer people sunbathe on a little beach and swim off it, rowing and pedal boats are moored at the jetties, and a few drift and bob out on the water. In winter the lake is frozen: a rink is swept on the ice with skaters going round it, coloured ice-fishing huts stand out on it with people at their holes and sledge tracks out to them, the boats lie upside down on the shore under snow, the jetties are snowed over, and at dusk the restaurant and one of the huts are lit. Only the restaurant is solid for the drone.
 
+### The mountainside
+
+Hiking trails leave the ends of the farm tracks and climb the slopes, zig-zagging in switchbacks where the ground is steep: one behind the lift to an alpine hut and on to a summit with a wooden cross, one on the far side of the valley up to a high pasture and a viewpoint with a cross and a bench. Red-white-red waymarks are painted on rocks and posts beside them, and yellow signposts stand where they start, meet and end. The hut has a stone ground floor, timber above, shutters, a flag, and a terrace with tables and parasols in summer; a goods cableway runs down from it over steel pylons to a shed on the valley floor. Log shepherds' huts with dry-stone pens stand on the high pastures, and cairns mark the high ground. In winter the trails are faint snowshoe tracks, snow lies on the walls and roofs, and the hut's windows are lit at dusk. The hut, the shepherds' huts, the cableway's pylons and its shed are solid for the drone; its cable is not.
+
+### The mountain stream
+
+A stream rises in a gully high on the south-western mountains, comes down the slope in small cascades with white water, wanders across the valley floor west of the airfield (well clear of the runway and its approaches) between gravel banks lined with willows and alders, and runs into the lake at the west end of the lakeside. A timber footbridge carries the shore path over its mouth and another carries a hiking trail over it; a road or farm track that crosses it gets a stone or timber bridge, solid for the drone. In winter its banks are under snow and it is mostly frozen and snowed over, with dark open water here and there.
+
 ## Real places
 
 Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:

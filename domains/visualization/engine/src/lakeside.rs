@@ -71,6 +71,12 @@ pub enum Mover {
 pub struct ShorePath(pub Route);
 
 /// Where something by the lake is at time `t`.
+/// Where a walker's feet are at `p`: on the ground, or on the stream's footbridge.
+pub fn walk_height(p: Vec2) -> f32 {
+    visualization_world::stream::deck(p.x, p.y, 0.0)
+        .map_or_else(|| ground_height(p.x, p.y), |d| d + crate::stream::DECK_UP)
+}
+
 pub fn pose(m: &Mover, t: f32, path: &Route) -> Transform {
     match *m {
         Mover::Boat(b) => {
@@ -96,7 +102,7 @@ pub fn pose(m: &Mover, t: f32, path: &Route) -> Transform {
         }
         Mover::Stroller { speed, offset } => {
             let (p, d) = path.at(offset + speed * t);
-            Transform::from_xyz(p.x, ground_height(p.x, p.y), p.y).with_rotation(facing(d))
+            Transform::from_xyz(p.x, walk_height(p), p.y).with_rotation(facing(d))
         }
         Mover::Swimmer { at, phase } => {
             // Breast stroke round a small circle: the head rises and dips with each stroke.
@@ -258,6 +264,11 @@ fn ribbon(g: &mut GeoBuilder, line: &[Vec2], w: f32, up: f32, on_ice: bool) {
     let mut last: Option<(u32, u32)> = None;
     let mut s = 0.0;
     for (i, &p) in line.iter().enumerate() {
+        // Over the stream the way goes on over its footbridge (`stream`).
+        if !on_ice && visualization_world::stream::deck(p.x, p.y, 0.5).is_some() {
+            last = None;
+            continue;
+        }
         let d = line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)];
         let side = d.perp().normalize_or_zero() * w / 2.0;
         if i > 0 {
@@ -1153,8 +1164,10 @@ mod tests {
         for i in 0..50 {
             let t = i as f32 * 11.0;
             let at = pose(&Mover::Stroller { speed: 1.2, offset: 5.0 }, t, &path).translation;
-            assert!(!is_water(at.x, at.z), "a walker in the lake at {at}");
-            assert!((at.y - ground_height(at.x, at.z)).abs() < 1e-4);
+            let bridged = visualization_world::stream::deck(at.x, at.z, 0.0).is_some();
+            assert!(bridged || !is_water(at.x, at.z), "a walker in the lake at {at}");
+            assert!((at.y - walk_height(Vec2::new(at.x, at.z))).abs() < 1e-4);
+            assert!(at.y >= ground_height(at.x, at.z) - 1e-4, "a walker under the ground at {at}");
             for (k, s) in l().swimmers.iter().enumerate() {
                 let at = pose(&Mover::Swimmer { at: *s, phase: k as f32 }, t, &path).translation;
                 assert!(is_water(at.x, at.z), "a swimmer ashore at {at}");

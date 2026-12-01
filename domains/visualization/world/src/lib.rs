@@ -10,4 +10,5 @@ pub mod lakeside;
 pub mod realsite;
 pub mod stream;
 pub mod terrain;
+pub mod trails;
 pub mod village;

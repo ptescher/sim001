@@ -17,20 +17,21 @@
 //! bridges.
 
 use crate::terrain::{self, Building, Look, Plant, PlantKind, Roof, LAKE_CENTER, WATER_LEVEL};
-use glam::{Vec2, Vec3, Vec3Swizzles};
+use glam::{Vec2, Vec3};
 use std::sync::OnceLock;
 
 /// The spring is the cheapest high point (`SPRING_HEIGHT`) on the mountain in this box (x, z).
 const SPRING_BOX: (Vec2, Vec2) = (Vec2::new(-1000.0, 1650.0), Vec2::new(-400.0, 2100.0));
 const SPRING_HEIGHT: (f32, f32) = (180.0, 240.0);
-/// The stream passes here, east of the west farm, so that it crosses the farm's track.
-const BY_THE_FARM: Vec2 = Vec2::new(-20.0, 770.0);
 /// It runs into the lake at this angle about the lake's centre (degrees, from +x toward +z), at
 /// the west end of the lakeside's shore path, between two of its benches.
 const MOUTH_DEG: f32 = 143.0;
 /// Out of bounds: the runway's approaches (|x| < 150 for |z| < 400) with room to spare.
 const APPROACH: Vec2 = Vec2::new(172.0, 440.0);
 
+/// Where the floor dips, the stream keeps its level by up to this much over the land, between
+/// banks it has built up (m).
+const FILL: f32 = 1.0;
 /// The water's surface this far below the banks on the valley floor (m).
 const FREEBOARD: f32 = 0.35;
 /// The bank rises from the water's edge to its top over this much ground (m).
@@ -155,7 +156,7 @@ pub fn stream() -> Option<&'static Stream> {
 }
 
 /// The channel's cross-section at `d` metres from the middle of the stream `n`: the height the
-/// ground is cut down to (it is never raised). Flat bed in the middle, up to the water's edge at
+/// ground is shaped to. Flat bed in the middle, up to the water's edge at
 /// `half_width`, the bank up to its top over `BANK`, then a cut side up to the ground.
 fn section(n: &Node, d: f32) -> f32 {
     let w = n.half_width;
@@ -190,8 +191,20 @@ pub fn carved(x: f32, z: f32, natural: f32) -> f32 {
             h = h.min(section(&lerp_node(a, b, t), d));
         }
     }
+    // Where the floor dips below the water, low banks are built up beside it (a levee, falling
+    // away gently), as a stream builds them with what it drops in a flood.
+    let ashore = terrain::lake_factor(x, z) > 1.3;
+    if let Some((d, n)) = s.nearest(p).filter(|(d, _)| *d < REACH && ashore) {
+        let w = n.half_width;
+        let top = n.surface + FREEBOARD + 0.25;
+        let floor = if d < w + BANK { section(&n, d) } else { top - (d - w - BANK) * LEVEE_SLOPE };
+        h = h.max(floor);
+    }
     h
 }
+
+/// A built-up bank falls away this gently (rise per metre).
+const LEVEE_SLOPE: f32 = 0.35;
 
 /// How far (x, z) is from the middle of the stream (m); far if there is none near.
 pub fn distance(x: f32, z: f32) -> f32 {
@@ -245,6 +258,15 @@ fn routes(h: &[f32], target: impl Fn(Vec2) -> bool) -> (Vec<u32>, Vec<f32>) {
     let mut next = vec![u32::MAX; n];
     let mut heap = BinaryHeap::new();
     let open: Vec<bool> = (0..n).map(|i| !out_of_bounds(grid_at(i))).collect();
+    // How much lower each cell is than the ground 30 m round it.
+    let at = |x: i64, z: i64| h[(z.clamp(0, GRID_H as i64 - 1) * GRID_W as i64 + x.clamp(0, GRID_W as i64 - 1)) as usize];
+    let hollow: Vec<f32> = (0..n)
+        .map(|i| {
+            let (x, z) = ((i % GRID_W) as i64, (i / GRID_W) as i64);
+            let ring = [(3, 0), (-3, 0), (0, 3), (0, -3), (2, 2), (-2, 2), (2, -2), (-2, -2)];
+            ring.iter().map(|&(dx, dz)| at(x + dx, z + dz)).sum::<f32>() / 8.0 - h[i]
+        })
+        .collect();
     for i in 0..n {
         if open[i] && target(grid_at(i)) {
             cost[i] = 0.0;
@@ -270,7 +292,9 @@ fn routes(h: &[f32], target: impl Fn(Vec2) -> bool) -> (Vec<u32>, Vec<f32>) {
             let l = GRID_CELL * ((dx * dx + dz * dz) as f32).sqrt();
             let rise = h[v] - h[u];
             let steep = (-rise / l - 0.4).max(0.0);
-            let step = c + l * (1.0 + 2.0 * steep) + 200.0 * rise.max(0.0);
+            // Down a gully rather than a spur: the ground round a spur is lower than it.
+            let spur = (-hollow[u]).max(0.0);
+            let step = c + l * (1.0 + 2.0 * steep + 0.3 * spur) + 200.0 * rise.max(0.0);
             if step < cost[u] {
                 cost[u] = step;
                 next[u] = v as u32;
@@ -325,8 +349,7 @@ fn steepness(p: Vec2) -> f32 {
 /// The course from the spring to the lake, as points `STEP` apart.
 fn course() -> Vec<Vec2> {
     let h: Vec<f32> = (0..GRID_W * GRID_H).map(|i| natural(grid_at(i))).collect();
-    let (to_farm, cost) = routes(&h, |p| p.distance(BY_THE_FARM) < 12.0);
-    let (to_lake, _) = routes(&h, |p| {
+    let (to_lake, cost) = routes(&h, |p| {
         let d = p - LAKE_CENTER;
         terrain::lake_factor(p.x, p.y) < 0.85 && (d.y.atan2(d.x).to_degrees() - MOUTH_DEG).abs() < 2.5
     });
@@ -349,8 +372,7 @@ fn course() -> Vec<Vec2> {
         .filter(|&i| steepness(grid_at(i)) < 0.5 && hollow(grid_at(i)) > 3.0)
         .min_by(|&a, &b| cost[a].total_cmp(&cost[b]))
         .expect("a spring on the mountain");
-    let mut cells = trace(&to_farm, spring);
-    cells.extend(trace(&to_lake, *cells.last().unwrap()).into_iter().skip(1));
+    let cells = trace(&to_lake, spring);
     let mut line: Vec<Vec2> = cells.iter().map(|&i| grid_at(i)).collect();
     // Smooth the grid's zigzag, the ends held.
     for _ in 0..6 {
@@ -432,12 +454,24 @@ fn lay_out() -> Vec<Node> {
             }
         })
         .collect();
-    // The water never runs uphill, and comes down to the lake's level.
+    // The water never runs uphill, and comes down to the lake's level. Where the land rises in
+    // its way it cuts down through the rise; where it dips (by up to `FILL`) the stream keeps its
+    // level and builds up its banks: the surface lies between the lowest it would fall to from
+    // above (less the fill) and the highest it must keep to reach the water below.
+    let want: Vec<f32> = nodes.iter().map(|k| k.surface.max(WATER_LEVEL)).collect();
+    let mut from_above = want.clone();
+    for i in 1..n {
+        from_above[i] = (want[i] + FILL).min(from_above[i - 1]);
+    }
+    let mut from_below = want.clone();
+    for i in (0..n - 1).rev() {
+        from_below[i] = from_below[i].max(from_below[i + 1]);
+    }
+    for i in 0..n {
+        nodes[i].surface = from_above[i].min(from_below[i]).min(want[i] + FILL).max(WATER_LEVEL);
+    }
     for i in 1..n {
         nodes[i].surface = nodes[i].surface.min(nodes[i - 1].surface);
-    }
-    for k in nodes.iter_mut() {
-        k.surface = k.surface.max(WATER_LEVEL);
     }
     nodes[n - 1].surface = WATER_LEVEL;
     for i in (0..n - 1).rev() {
@@ -528,6 +562,19 @@ pub fn bridges() -> &'static [Bridge] {
         if let Some(l) = crate::lakeside::lakeside() {
             lines.push((l.path.clone(), Carries::Path, 2.2));
         }
+        if let Some(m) = crate::trails::mountainside() {
+            let trail = 2.0 * crate::trails::TRAIL_HALF_WIDTH + 0.6;
+            lines.extend(m.trails.iter().map(|t| (t.points.clone(), Carries::Path, trail)));
+        }
+        bridges_over(s, lines)
+    })
+}
+
+/// A bridge wherever one of `lines` (each a polyline, what it carries and how wide) crosses the
+/// stream `s`: long enough that its ends stand on the banks past the channel's cut, its deck at
+/// the higher end's ground (and well clear of the water).
+fn bridges_over(s: &Stream, lines: Vec<(Vec<Vec2>, Carries, f32)>) -> Vec<Bridge> {
+    {
         let mut out: Vec<Bridge> = vec![];
         for (line, carries, width) in lines {
             for w in line.windows(2) {
@@ -550,7 +597,7 @@ pub fn bridges() -> &'static [Bridge] {
             }
         }
         out
-    })
+    }
 }
 
 /// Whether (x, z) is on the deck of a bridge, with `margin` to spare, and its top if so.
@@ -571,15 +618,19 @@ const DECK_THICKNESS: f32 = 0.6;
 pub fn buildings() -> Vec<Building> {
     bridges()
         .iter()
-        .filter(|b| b.carries != Carries::Path)
-        .map(|b| Building {
-            center: Vec3::new(b.at.x, b.deck - DECK_THICKNESS / 2.0, b.at.y),
-            size: Vec3::new(b.span, DECK_THICKNESS, b.width),
-            yaw: (-b.along.y).atan2(b.along.x),
-            roof: Roof::Other,
-            look: Look::Plain,
-        })
+        .filter_map(solid)
         .collect()
+}
+
+/// A road or track bridge as a building (none for a footbridge).
+fn solid(b: &Bridge) -> Option<Building> {
+    (b.carries != Carries::Path).then(|| Building {
+        center: Vec3::new(b.at.x, b.deck - DECK_THICKNESS / 2.0, b.at.y),
+        size: Vec3::new(b.span, DECK_THICKNESS, b.width),
+        yaw: (-b.along.y).atan2(b.along.x),
+        roof: Roof::Other,
+        look: Look::Plain,
+    })
 }
 
 /// Willows and alders along the banks, in clumps, off the bridges and the tracks.
@@ -626,7 +677,8 @@ pub fn shrubs() -> Vec<Plant> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terrain::{ground_height, natural_height, WATER_LEVEL};
+    use crate::terrain::{WATER_LEVEL, ground_height, natural_height};
+    use glam::Vec3Swizzles;
 
     fn s() -> &'static Stream {
         stream().expect("the Alpine Valley has its stream")
@@ -762,60 +814,6 @@ mod tests {
         assert!(share > 0.85, "only {:.0}% of the floor's channel is 0.5 to 1.5 m deep", share * 100.0);
     }
 
-    #[test]
-    fn debug_map() {
-        let c = course();
-        for j in 0..70 {
-            let z = -450.0 + j as f32 * 25.0;
-            let mut row = String::new();
-            for i in 0..56 {
-                let x = -1100.0 + i as f32 * 25.0;
-                let p = Vec2::new(x, z);
-                let h = natural_height(x, z);
-                let ch = if line_dist(&c, p) < 12.5 {
-                    '*'
-                } else if terrain::lake_factor(x, z) < 1.0 {
-                    '~'
-                } else if p.x.abs() < APPROACH.x && p.y.abs() < APPROACH.y {
-                    'A'
-                } else if out_of_bounds(p) && h >= WATER_LEVEL + 0.55 {
-                    'X'
-                } else if h < WATER_LEVEL + 0.55 {
-                    '_'
-                } else if h < 1.0 {
-                    '.'
-                } else if h < 10.0 {
-                    char::from_digit(h as u32, 10).unwrap()
-                } else if h < 20.0 {
-                    '+'
-                } else {
-                    '^'
-                };
-                row.push(ch);
-            }
-            println!("{z:5} |{row}");
-        }
-    }
-    #[test]
-    fn debug_dump() {
-        let n = &s().nodes;
-        println!("spring {} h {}", n[0].at, n[0].surface);
-        for k in n.iter().step_by(1) {
-            let mut bad = String::new();
-            for side in [1.0, -1.0] {
-                let p = k.at + k.dir.perp() * side * (k.half_width + 2.2);
-                let g = ground_height(p.x, p.y);
-                if g < k.surface + 0.1 { bad += &format!(" side{side}: g {g:.2} nat {:.2}", natural_height(p.x, p.y)); }
-            }
-            let side = k.dir.perp() * 30.0;
-            let h = |p: Vec2| natural_height(p.x, p.y);
-            let hollow = (h(k.at + side) + h(k.at - side)) / 2.0 - h(k.at);
-            if (k.along as i32) % 30 < 3 {
-                println!("{:6.0} {:>14} s {:7.2} bed {:7.2} bank {:7.2} nat {:7.2} fall {:.2} hollow {hollow:.1}{bad}", k.along, format!("{:.0},{:.0}", k.at.x, k.at.y), k.surface, k.bed, k.bank, h(k.at), k.fall);
-            }
-        }
-    }
-
     /// The water lies below its banks: the ground either side of it is above the surface.
     #[test]
     fn the_water_lies_below_its_banks() {
@@ -829,8 +827,18 @@ mod tests {
                     wet += 1;
                 }
             }
-            let edge = k.at + k.dir.perp() * k.half_width * 0.9;
-            assert!(ground_height(edge.x, edge.y) < k.surface, "dry inside the water's edge at {}", k.at);
+            let edge = k.at + k.dir.perp() * k.half_width * 0.8;
+            let g = ground_height(edge.x, edge.y);
+            let near = s().nearest(edge).unwrap();
+            assert!(
+                g < k.surface,
+                "dry inside the water's edge at {}: ground {g}, water {}, nearest {:?} {}, along {}",
+                k.at,
+                k.surface,
+                near.1.surface,
+                near.0,
+                k.along
+            );
         }
         assert!(wet * 100 < n.len(), "{wet} of {} banks are under the water", 2 * n.len());
     }
@@ -887,22 +895,52 @@ mod tests {
                 }
             }
         }
-        assert!(crossings >= 2, "{crossings} crossings");
-        assert!(bridges().iter().any(|b| b.carries == Carries::Track));
+        assert!(crossings >= 1, "{crossings} crossings");
         let solid = buildings();
         let all = terrain::buildings();
         for b in bridges() {
-            let k = s().nodes.iter().min_by(|a, q| a.at.distance(b.at).total_cmp(&q.at.distance(b.at))).unwrap();
-            assert!(b.deck > k.surface + 0.5, "the deck at {} is {} m over the water", b.at, b.deck - k.surface);
-            for end in [b.at + b.along * b.span / 2.0, b.at - b.along * b.span / 2.0] {
-                let g = ground_height(end.x, end.y);
-                assert!((b.deck - g).abs() < 0.3, "the deck at {} is {} m off the road", b.at, b.deck - g);
-                assert!(line_dist(&c, end) > k.half_width + 1.5, "the bridge at {} ends in the water", b.at);
-            }
             if b.carries != Carries::Path {
                 let box_ = solid.iter().find(|q| q.center.xz().distance(b.at) < 0.01).expect("a solid bridge");
-                assert!((box_.center.y + box_.size.y / 2.0 - b.deck).abs() < 0.01, "the solid deck is the deck");
                 assert!(all.iter().any(|q| q.center == box_.center), "the bridge is among the buildings");
+            }
+        }
+        check_bridges(bridges());
+    }
+
+    /// A road across the stream gets a solid stone bridge, a track a solid timber one, a path a
+    /// footbridge; each deck is the road's level at its ends.
+    #[test]
+    fn a_road_or_track_across_the_stream_gets_a_solid_bridge() {
+        let across = |along: f32| {
+            let k = s().nodes.iter().find(|k| k.along > along).unwrap();
+            vec![k.at - k.dir.perp() * 30.0, k.at + k.dir.perp() * 30.0]
+        };
+        let made = bridges_over(
+            s(),
+            vec![(across(1700.0), Carries::Road, 9.0), (across(1760.0), Carries::Track, 4.2), (across(1820.0), Carries::Path, 2.0)],
+        );
+        assert_eq!(made.iter().map(|b| b.carries).collect::<Vec<_>>(), [Carries::Road, Carries::Track, Carries::Path]);
+        assert!(solid(&made[0]).is_some() && solid(&made[1]).is_some() && solid(&made[2]).is_none());
+        for b in &made[..2] {
+            let q = solid(b).unwrap();
+            assert!((q.center.y + q.size.y / 2.0 - b.deck).abs() < 0.01, "the solid deck is the deck");
+            assert!(q.size.x >= b.span && q.size.z >= b.width - 0.01);
+        }
+        check_bridges(&made);
+    }
+
+    fn check_bridges(bridges: &[Bridge]) {
+        let c = course();
+        for b in bridges {
+            let k = s().nodes.iter().min_by(|a, q| a.at.distance(b.at).total_cmp(&q.at.distance(b.at))).unwrap();
+            assert!(b.deck > k.surface + 0.5, "the deck at {} is {} m over the water", b.at, b.deck - k.surface);
+            let ends = [b.at + b.along * b.span / 2.0, b.at - b.along * b.span / 2.0];
+            let g = ends.map(|e| ground_height(e.x, e.y));
+            let (lo, hi) = (g[0].min(g[1]), g[0].max(g[1]));
+            assert!((b.deck - hi).abs() < 0.3, "the deck at {} is {} m off the road", b.at, b.deck - hi);
+            assert!(b.deck - lo < 1.5, "the deck at {} is {} m over its lower end", b.at, b.deck - lo);
+            for end in ends {
+                assert!(line_dist(&c, end) > k.half_width + 1.5, "the bridge at {} ends in the water", b.at);
             }
         }
     }

@@ -406,7 +406,9 @@ mod tests {
     #[test]
     fn the_path_the_benches_and_the_restaurant_are_on_dry_land() {
         let l = l();
-        for p in l.path.iter().chain(l.benches.iter().map(|b| &b.at)) {
+        // (Where it crosses the stream, on its footbridge.)
+        let bridged = |p: &Vec2| crate::stream::deck(p.x, p.y, 0.5).is_some();
+        for p in l.path.iter().filter(|p| !bridged(p)).chain(l.benches.iter().map(|b| &b.at)) {
             assert!(!wet(*p), "the path in the water at {p}");
         }
         for c in l.restaurant.corners().into_iter().chain(l.terrace.corners()).chain(l.beached.iter().map(|b| b.at)) {
