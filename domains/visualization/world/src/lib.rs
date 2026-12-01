@@ -8,5 +8,6 @@ pub mod environment;
 pub mod farms;
 pub mod lakeside;
 pub mod realsite;
+pub mod stream;
 pub mod terrain;
 pub mod village;

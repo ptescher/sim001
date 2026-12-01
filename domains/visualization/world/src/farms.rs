@@ -215,9 +215,9 @@ impl Site {
 /// The farms (the middle of the yard, and the way the house and the barn line up): one in the
 /// meadows west of the town, its track to the road to the field, and two south of the town, their
 /// tracks meeting at a chapel on the way out of the cross street.
-const WEST: (Vec2, Vec2) = (Vec2::new(-140.0, 830.0), Vec2::new(1.0, 0.1));
-const SOUTH: (Vec2, Vec2) = (Vec2::new(610.0, 70.0), Vec2::new(-1.0, 0.1));
-const EAST: (Vec2, Vec2) = (Vec2::new(830.0, 320.0), Vec2::new(-1.0, -0.6));
+pub(crate) const WEST: (Vec2, Vec2) = (Vec2::new(-140.0, 830.0), Vec2::new(1.0, 0.1));
+pub(crate) const SOUTH: (Vec2, Vec2) = (Vec2::new(610.0, 70.0), Vec2::new(-1.0, 0.1));
+pub(crate) const EAST: (Vec2, Vec2) = (Vec2::new(830.0, 320.0), Vec2::new(-1.0, -0.6));
 /// Where the west farm's track meets the road (near here), and how far out of the cross street the
 /// chapel's junction is (m).
 const WEST_JOINS: Vec2 = Vec2::new(215.0, 560.0);
@@ -365,6 +365,7 @@ fn huts(v: &Village, o: &Outskirts) -> Vec<Shed> {
             && o.tracks.iter().all(|t| line_dist(t, p) > 20.0)
             && o.yards.iter().chain([&o.pasture, &o.meadow]).all(|y| !in_ring(y, p) && line_dist(y, p) > 15.0)
             && o.cross.pos.xz().distance(p) > 40.0
+            && crate::stream::distance(p.x, p.y) > 30.0
             && out.iter().all(|s| s.center.xz().distance(p) > HUTS_APART);
         if !open {
             continue;
@@ -395,6 +396,7 @@ fn fences(v: &Village, o: &Outskirts) -> Vec<Vec<Vec2>> {
             && p.distance(village::CENTRE) > village::RADIUS - 20.0
             && o.cross.pos.xz().distance(p) > 2.0
             && terrain::lake_factor(p.x, p.y) > 1.3
+            && crate::stream::distance(p.x, p.y) > 5.0
             && v.structures.iter().all(|s| s.center.xz().distance(p) > 0.5 * s.size.x.max(s.size.z) + 3.0)
     };
     let mut lines = vec![];
