@@ -126,6 +126,9 @@ pub struct TeamView {
     /// The weather of the game, as both teams are told it (v4).
     #[serde(default)]
     pub weather: Weather,
+    /// The taskings the team has been told of (events).
+    #[serde(default)]
+    pub taskings: Vec<crate::Tasking>,
 }
 
 /// The umpire's word: the clock, the scores and the outcome. The same for every seat. (In the
@@ -253,6 +256,7 @@ impl Game {
             enemies,
             bearings: map.bearings.clone(),
             weather: self.weather,
+            taskings: self.told_taskings(),
         }
     }
 }

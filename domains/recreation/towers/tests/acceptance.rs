@@ -918,6 +918,35 @@ fn bindings() -> Bindings<World> {
             w.game.look();
         })
         .on("the Red scout circles near the Blue home tower for 10 seconds", |w| w.run(10.0))
+        .observe("the taskings", |w| if w.game.rules.taskings { "on" } else { "off" })
+        .arrange("the taskings", |w, v| w.game.rules.taskings = v.as_str() == Some("on"))
+        .observe("the tasking", |w| {
+            let west = w.game.tower("west");
+            match w.game.taskings.first() {
+                Some(t) if t.tower == west => match (t.from - w.game.time).round() as i32 {
+                    d if d <= 0 => "on the west tower now",
+                    30 => "on the west tower in 30 seconds",
+                    90 => "on the west tower in 90 seconds",
+                    _ => "none",
+                },
+                _ => "none",
+            }
+        })
+        .arrange("the tasking", |w, v| {
+            let west = w.game.tower("west");
+            let now = w.game.time;
+            w.game.taskings = match v.as_str() {
+                Some("on the west tower now") => vec![recreation_towers::Tasking::at(west, now)],
+                Some("on the west tower in 30 seconds") => vec![recreation_towers::Tasking::at(west, now + 30.0)],
+                Some("on the west tower in 90 seconds") => vec![recreation_towers::Tasking::at(west, now + 90.0)],
+                _ => vec![],
+            };
+        })
+        .observe("the tasking of the west tower on the Blue map", |w| {
+            let west = w.game.tower("west");
+            if w.game.view(Team::Blue).taskings.iter().any(|t| t.tower == west) { "announced" } else { "unknown" }
+        })
+        .on("the tasking runs for 10 seconds", |w| w.run(10.0))
         .observe("the cloud base", |w| match w.game.weather.cloud_base {
             0.0 => "none".to_string(),
             c => format!("{c:.0} m"),
@@ -1211,6 +1240,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "22-fight.expect",
         "23-jammer.expect",
         "24-weather.expect",
+        "25-taskings.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

@@ -289,6 +289,30 @@ pub struct Rules {
     /// The weather changes from game to game (v4): a host draws a [`Weather`] for each.
     #[serde(default)]
     pub weather: bool,
+    /// Higher command gives [`Tasking`]s during the game (events): a host draws them for each.
+    #[serde(default)]
+    pub taskings: bool,
+    /// What a tasking multiplies a tower's points by; 0 for the standard 3.
+    #[serde(default)]
+    pub tasking_factor: f32,
+}
+
+/// An order from higher command during the game: a tower is worth `factor` times its points from
+/// `from` to `until` (s of the game), and both teams are told at `told`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tasking {
+    pub tower: usize,
+    pub told: f32,
+    pub from: f32,
+    pub until: f32,
+    pub factor: f32,
+}
+
+impl Tasking {
+    /// The standard tasking: three times the points for two minutes, told a minute before.
+    pub fn at(tower: usize, from: f32) -> Tasking {
+        Tasking { tower, told: from - 60.0, from, until: from + 120.0, factor: 3.0 }
+    }
 }
 
 /// The weather of a game (v4), as both commanders are told it before the game.
@@ -363,6 +387,8 @@ impl Default for Rules {
             jam_found: 0.0,
             jam_drain: 0.0,
             weather: false,
+            taskings: false,
+            tasking_factor: 0.0,
         }
     }
 }
@@ -409,6 +435,7 @@ impl Rules {
             jam_drain: 0.5,
             weather: true,
             heavy_cost: 6.0,
+            taskings: true,
             ..Rules::default()
         }
     }
@@ -627,6 +654,8 @@ pub struct Game {
     pub revealed: Vec<bool>,
     /// The weather (v4); the default is clear, as today's game.
     pub weather: Weather,
+    /// What higher command orders during the game (events).
+    pub taskings: Vec<Tasking>,
 }
 
 impl Game {
@@ -688,6 +717,7 @@ impl Game {
             tags_left: vec![rules.tags; n],
             revealed: vec![false; n],
             weather: Weather::default(),
+            taskings: vec![],
         }
     }
 
@@ -1032,8 +1062,10 @@ impl Game {
 
     fn score(&mut self, dt: f32) {
         for team in Team::BOTH {
-            let points: f32 =
-                self.towers.iter().filter(|t| t.holder == Some(team)).map(|t| self.rules.points(t.kind)).sum();
+            let points: f32 = (0..self.towers.len())
+                .filter(|&t| self.towers[t].holder == Some(team))
+                .map(|t| self.points_now(t))
+                .sum();
             let s = &mut self.score[team.index()];
             *s = (*s + points * dt).min(self.rules.win_score);
         }
@@ -1203,6 +1235,24 @@ impl Game {
 }
 
 impl Game {
+    /// What tower `t` scores each second now: its kind's points, times a tasking's factor while
+    /// one runs on it.
+    pub fn points_now(&self, t: usize) -> f32 {
+        let base = self.rules.points(self.towers[t].kind);
+        let factor = self
+            .taskings
+            .iter()
+            .filter(|k| k.tower == t && self.time >= k.from && self.time < k.until)
+            .map(|k| k.factor)
+            .fold(1.0, f32::max);
+        base * factor
+    }
+
+    /// The taskings both teams have been told of and that have not ended.
+    pub fn told_taskings(&self) -> Vec<Tasking> {
+        self.taskings.iter().filter(|k| self.time >= k.told && self.time < k.until).copied().collect()
+    }
+
     /// Whether drone `i`'s team hears its telemetry: it is in contact, and loud.
     pub fn heard(&self, i: usize) -> bool {
         !self.jammed[i] && self.posture[i] != Posture::Quiet
@@ -1889,6 +1939,27 @@ mod tests {
         assert!(tag(Vec2::new(0.0, 5.0)), "from behind");
         assert!(!tag(Vec2::new(0.0, -5.0)), "head on");
         assert!(!tag(Vec2::new(5.0, 0.0)), "from the side");
+    }
+
+    #[test]
+    fn a_tasking_triples_a_towers_points_while_it_runs_and_is_told_a_minute_before() {
+        assert!(Rules::v4().taskings && !Rules::default().taskings);
+        let mut g = Game::new(Rules::v4());
+        (g.towers[1].holder, g.towers[1].control) = (Some(Team::Blue), 1.0);
+        g.taskings = vec![Tasking::at(1, 100.0)];
+        g.time = 30.0;
+        assert!(g.view(Team::Blue).taskings.is_empty(), "70 s before it starts");
+        g.time = 50.0;
+        assert_eq!(g.view(Team::Red).taskings.len(), 1, "50 s before: told to both teams");
+        g.time = 100.0;
+        let before = g.score[0];
+        run(&mut g, 10.0);
+        assert!((g.score[0] - before - 40.0).abs() < 0.01, "home 10 and the west tower 30: {}", g.score[0] - before);
+        g.time = 220.0;
+        let before = g.score[0];
+        run(&mut g, 10.0);
+        assert!((g.score[0] - before - 20.0).abs() < 0.01, "over: {}", g.score[0] - before);
+        assert!(g.view(Team::Blue).taskings.is_empty(), "an ended tasking is not shown");
     }
 
     #[test]

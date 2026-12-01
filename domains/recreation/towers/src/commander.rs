@@ -120,6 +120,8 @@ pub struct Commander {
     queues: Vec<Option<(Order, Vec<Queued>)>>,
     /// What the commander had in hand at its last decision (for advisors beside it).
     hand: Option<Hand>,
+    /// It values a tower by the tasking it is told of (events).
+    heed_taskings: bool,
 }
 
 impl Commander {
@@ -145,6 +147,7 @@ impl Commander {
             advice_margin: ADVICE_MARGIN,
             queues: vec![None; n],
             hand: None,
+            heed_taskings: true,
         }
         .with_lookahead(std::env::var("SIM001_LOOKAHEAD").as_deref() != Ok("0"))
     }
@@ -152,6 +155,22 @@ impl Commander {
     /// Thinks ahead or not: with the [`Lookahead`] advisor, at no delay, or with no advisor at all
     /// (this takes every advisor away). A commander has the lookahead unless `SIM001_LOOKAHEAD` is
     /// `0`; with it set to `blind`, the lookahead never updates its belief.
+    /// The same, ignoring the taskings it is told of (to measure what heeding them is worth).
+    pub fn blind_to_taskings(self) -> Commander {
+        Commander { heed_taskings: false, ..self }
+    }
+
+    /// What tower `t` is worth each second to this commander: its kind's points, times the factor
+    /// of a tasking it has been told of (running, or starting within the minute).
+    fn worth(&self, view: &TeamView, t: usize) -> f32 {
+        let factor = if self.heed_taskings {
+            view.taskings.iter().filter(|k| k.tower == t).map(|k| k.factor).fold(1.0, f32::max)
+        } else {
+            1.0
+        };
+        self.rules.points(view.towers[t].kind) * factor
+    }
+
     pub fn with_lookahead(mut self, on: bool) -> Commander {
         self.advisors.clear();
         self.late.clear();
@@ -243,6 +262,14 @@ impl Commander {
     /// has been behind at a contested tower for [`GIVE_UP`] gives it up, and is not sent back to
     /// it for [`STAY_AWAY`].
     pub fn decide(&mut self, view: &TeamView) -> Vec<(usize, Order)> {
+        // A commander blind to taskings decides, and lets its advisors look, as if it were told none.
+        let unseen;
+        let view = if self.heed_taskings || view.taskings.is_empty() {
+            view
+        } else {
+            unseen = TeamView { taskings: vec![], ..view.clone() };
+            &unseen
+        };
         let dt = self.last.map_or(0.0, |t| (view.time - t).max(0.0));
         self.last = Some(view.time);
         for k in 0..self.orders.len() {
@@ -361,6 +388,35 @@ impl Commander {
                 self.orders[k] = Some(Order::Take(t));
             }
         }
+        // A tasking on a tower the team does not hold, and that no drone goes to, pulls the nearest
+        // drone that is up from whatever it was doing.
+        if self.heed_taskings {
+            for task in view.taskings.iter().filter(|k| !ours(k.tower)) {
+                let t = task.tower;
+                // Enough weight to win it (two), from the nearest drones that can be there before
+                // it ends.
+                let weight = |orders: &[Option<Order>]| -> f32 {
+                    (0..orders.len())
+                        .filter(|&k| orders[k] == Some(Order::Take(t)))
+                        .map(|k| self.rules.class(k).weight())
+                        .sum()
+                };
+                while weight(&self.orders) < 2.0 {
+                    let candidates = view.drones.iter().filter(|d| {
+                        up[d.k]
+                            && !away[d.k][t]
+                            && self.orders[d.k] != Some(Order::Take(t))
+                            && view.time + d.at.distance(view.towers[t].at) / CRUISE < task.until - 30.0
+                    });
+                    let Some(d) = candidates
+                        .min_by(|a, b| a.at.distance(view.towers[t].at).total_cmp(&b.at.distance(view.towers[t].at)))
+                    else {
+                        break;
+                    };
+                    self.orders[d.k] = Some(Order::Take(t));
+                }
+            }
+        }
         // The heavy, which counts double, goes to the spire, the tower most worth fighting for.
         for t in (0..view.towers.len()).filter(|&t| view.towers[t].kind == Kind::Spire && !ours(t)) {
             if let Some(d) = view.drones.iter().find(|d| {
@@ -387,9 +443,10 @@ impl Commander {
                 || view.drones[k].battery
                     >= self.rules.bingo + flight + capture + view.towers[t].at.distance(base) / CRUISE + REFUEL_MARGIN
         };
+        let worth: Vec<f32> = (0..view.towers.len()).map(|t| self.worth(view, t)).collect();
         let cost = |k: usize, t: usize| {
             let (flight, capture) = time(k, t);
-            (flight + capture) / self.rules.points(view.towers[t].kind)
+            (flight + capture) / worth[t]
         };
         loop {
             let mut best: Option<(usize, usize)> = None;
@@ -460,8 +517,12 @@ impl Commander {
         self.proposals.retain(|p| p.until >= now);
         let mut best: Option<usize> = None;
         let mut keep = vec![true; self.proposals.len()];
+        // A drone sent to a tasked tower stays there: the advisors' model does not know taskings.
+        let tasked = |o: Option<Order>| {
+            self.heed_taskings && matches!(o, Some(Order::Take(t)) if view.taskings.iter().any(|k| k.tower == t))
+        };
         for (i, p) in self.proposals.iter().enumerate() {
-            if !self.fits(p, view, &hand) {
+            if tasked(self.orders.get(p.drone).copied().flatten()) || !self.fits(p, view, &hand) {
                 keep[i] = false;
             } else if p.gain > self.advice_margin && best.is_none_or(|b| p.gain > self.proposals[b].gain) {
                 best = Some(i);
@@ -615,6 +676,56 @@ mod tests {
         g.battery[i] = battery;
         g.reported[i] = battery;
         (g, west)
+    }
+
+    #[test]
+    fn a_tasking_draws_a_drone_to_its_tower_unless_the_commander_is_blind_to_it() {
+        // Over the west tower, the drone takes it; with the centre tasked (three times its points,
+        // starting now), the centre is worth the flight.
+        let (mut g, west) = over_the_west_tower(240.0);
+        let centre = g.tower("centre");
+        g.taskings = vec![crate::Tasking::at(centre, 0.0)];
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        assert_eq!(decide(&mut c, &g)[0], Some(Order::Take(centre)));
+        let mut blind = Commander::new(g.rules).with_lookahead(false).blind_to_taskings();
+        assert_eq!(decide(&mut blind, &g)[0], Some(Order::Take(west)));
+    }
+
+    #[test]
+    fn a_tasking_pulls_the_nearest_busy_drone_to_its_tower() {
+        // Every drone already has a tower to take; the centre is tasked: the nearest drone goes.
+        let (mut g, west) = over_the_west_tower(240.0);
+        let (centre, east) = (g.tower("centre"), g.tower("east"));
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        let mut blind = Commander::new(g.rules).with_lookahead(false).blind_to_taskings();
+        for k in [&mut c, &mut blind] {
+            k.assign(0, Some(Order::Take(west)));
+            k.assign(1, Some(Order::Take(east)));
+            k.assign(2, Some(Order::Take(east)));
+        }
+        g.taskings = vec![crate::Tasking::at(centre, 30.0)];
+        let orders = decide(&mut c, &g);
+        assert!(orders.contains(&Some(Order::Take(centre))), "{orders:?}");
+        assert!(!decide(&mut blind, &g).contains(&Some(Order::Take(centre))));
+    }
+
+    #[test]
+    fn advice_does_not_move_a_drone_off_a_tasked_tower() {
+        let (mut g, _) = over_the_west_tower(240.0);
+        let (centre, east) = (g.tower("centre"), g.tower("east"));
+        g.taskings = vec![crate::Tasking::at(centre, 30.0)];
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        c.assign(0, Some(Order::Take(centre)));
+        c.advise([Proposal {
+            drone: 0,
+            order: Order::Take(east),
+            queue: vec![],
+            gain: 1000.0,
+            until: 1e9,
+            made: 0.0,
+            why: Default::default(),
+        }]);
+        assert_eq!(decide(&mut c, &g)[0], Some(Order::Take(centre)));
     }
 
     #[test]

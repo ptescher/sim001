@@ -458,6 +458,24 @@ impl<'u> Match<'u> {
             game.weather.visibility = if rng.bool() { 100.0 + 150.0 * rng.f32() } else { 0.0 };
         }
         game.weather.wind = wind;
+        // Taskings (events), drawn after everything else: two, at random towers, starting from 2
+        // minutes in, each over by the end of the game.
+        if rules.taskings {
+            let latest = rules.duration - 120.0;
+            // Only a tower both teams can fight for: not a home tower.
+            let open: Vec<usize> =
+                (0..game.towers.len()).filter(|&t| game.towers[t].kind != recreation_towers::Kind::Fort).collect();
+            game.taskings = (0..2)
+                .map(|_| {
+                    let tower = open[rng.usize(..open.len())];
+                    let mut k = recreation_towers::Tasking::at(tower, 120.0 + rng.f32() * (latest - 120.0));
+                    if rules.tasking_factor > 0.0 {
+                        k.factor = rules.tasking_factor;
+                    }
+                    k
+                })
+                .collect();
+        }
         game.look();
         Match {
             game,
@@ -1221,6 +1239,21 @@ mod tests {
         assert_eq!(m.game.view(Team::Blue).weather, m.game.weather, "and both teams are told it");
         let today = Match::new(3);
         assert_eq!((today.game.weather.cloud_base, today.game.weather.visibility), (0.0, 0.0));
+    }
+
+    #[test]
+    fn with_taskings_each_seed_draws_two_and_today_has_none() {
+        let rules = Rules::v4();
+        for seed in 0..20 {
+            let m = Match::with_rules(rules, seed);
+            assert_eq!(m.game.taskings.len(), 2, "seed {seed}");
+            for t in &m.game.taskings {
+                assert!(t.tower < m.game.towers.len() && t.from >= 120.0 && t.until <= rules.duration, "{t:?}");
+            }
+        }
+        let a = Match::with_rules(rules, 4).game.taskings;
+        assert_ne!(a, Match::with_rules(rules, 5).game.taskings, "seeds differ");
+        assert!(Match::new(4).game.taskings.is_empty());
     }
 
     #[test]
