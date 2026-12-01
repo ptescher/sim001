@@ -193,6 +193,24 @@ pub fn lamp_posts() -> Vec<(Vec3, usize)> {
             }
         }
     }
+    // Along the residential lanes, a post on alternate sides, each on its own (no garland).
+    for lane in &v.lanes {
+        let points = village::points_along(lane, 1.0);
+        let mut k = 0;
+        let mut t = LAMP_EVERY / 2.0;
+        while (t as usize) < points.len() - 1 {
+            let i = t as usize;
+            let dir = (points[i + 1] - points[i]).normalize_or_zero();
+            let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+            let p = points[i] + dir.perp() * side * (STREET_HALF_WIDTH + 1.2);
+            t += LAMP_EVERY;
+            k += 1;
+            // Clear of the houses and of every other street (where the lane bends near one).
+            if clear(p) && village::street(p.x, p.y) > STREET_HALF_WIDTH + 0.8 {
+                posts.push((ground(p), posts.len()));
+            }
+        }
+    }
     posts
 }
 
