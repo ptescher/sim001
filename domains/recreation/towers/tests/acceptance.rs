@@ -918,6 +918,87 @@ fn bindings() -> Bindings<World> {
             w.game.look();
         })
         .on("the Red scout circles near the Blue home tower for 10 seconds", |w| w.run(10.0))
+        .observe("the taskings", |w| if w.game.rules.taskings { "on" } else { "off" })
+        .arrange("the taskings", |w, v| w.game.rules.taskings = v.as_str() == Some("on"))
+        .observe("the tasking", |w| {
+            let west = w.game.tower("west");
+            match w.game.taskings.first() {
+                Some(t) if t.tower == west => match (t.from - w.game.time).round() as i32 {
+                    d if d <= 0 => "on the west tower now",
+                    30 => "on the west tower in 30 seconds",
+                    90 => "on the west tower in 90 seconds",
+                    _ => "none",
+                },
+                _ => "none",
+            }
+        })
+        .arrange("the tasking", |w, v| {
+            let west = w.game.tower("west");
+            let now = w.game.time;
+            w.game.taskings = match v.as_str() {
+                Some("on the west tower now") => vec![recreation_towers::Tasking::at(west, now)],
+                Some("on the west tower in 30 seconds") => vec![recreation_towers::Tasking::at(west, now + 30.0)],
+                Some("on the west tower in 90 seconds") => vec![recreation_towers::Tasking::at(west, now + 90.0)],
+                _ => vec![],
+            };
+        })
+        .observe("the tasking of the west tower on the Blue map", |w| {
+            let west = w.game.tower("west");
+            if w.game.view(Team::Blue).taskings.iter().any(|t| t.tower == west) { "announced" } else { "unknown" }
+        })
+        .on("the tasking runs for 10 seconds", |w| w.run(10.0))
+        .observe("the fronts", |w| if w.game.rules.fronts { "on" } else { "off" })
+        .arrange("the fronts", |w, v| w.game.rules.fronts = v.as_str() == Some("on"))
+        .observe("the front", |w| {
+            let home = w.game.map.towers[0];
+            match w.game.fronts.first() {
+                Some(f) if f.at == home && f.until <= w.game.time => "over the Blue home tower, passed",
+                Some(f) if f.at == home && f.from > w.game.time => "over the Blue home tower in 2 minutes",
+                Some(f) if f.at == home => "over the Blue home tower now",
+                _ => "none",
+            }
+        })
+        .arrange("the front", |w, v| {
+            let (home, now) = (w.game.map.towers[0], w.game.time);
+            w.game.fronts = match v.as_str() {
+                Some("over the Blue home tower now") => {
+                    vec![recreation_towers::Front::over(home, now - 1.0, now + 120.0)]
+                }
+                Some("over the Blue home tower, passed") => {
+                    vec![recreation_towers::Front::over(home, now - 200.0, now - 1.0)]
+                }
+                Some("over the Blue home tower in 2 minutes") => {
+                    vec![recreation_towers::Front::over(home, now + 120.0, now + 240.0)]
+                }
+                _ => vec![],
+            };
+            w.weather_all_along();
+        })
+        .observe("the front on the Blue map", |w| {
+            if w.game.view(Team::Blue).fronts.is_empty() { "unknown" } else { "forecast" }
+        })
+        .observe("the faults", |w| if w.game.rules.faults { "on" } else { "off" })
+        .arrange("the faults", |w, v| w.game.rules.faults = v.as_str() == Some("on"))
+        .observe("the fault of the first Blue drone", |w| {
+            fault_name(w.game.faults[w.game.drone(Team::Blue, 0)].map(|f| f.0))
+        })
+        .arrange("the fault of the first Blue drone", |w, v| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.faults[i] = None;
+            w.game.fault_known[i] = None;
+            if let Some(kind) = fault(v) {
+                w.game.fail(i, kind);
+            }
+            w.game.look();
+        })
+        .observe("the fault of the first Blue drone on the Blue map", |w| {
+            fault_name(w.game.view(Team::Blue).drones[0].fault)
+        })
+        .on("the first Blue drone has a battery fault", |w| {
+            let i = w.game.drone(Team::Blue, 0);
+            w.game.fail(i, recreation_towers::FaultKind::Battery);
+            w.game.look();
+        })
         .observe("the cloud base", |w| match w.game.weather.cloud_base {
             0.0 => "none".to_string(),
             c => format!("{c:.0} m"),
@@ -1167,6 +1248,26 @@ fn payload_name(p: Payload) -> &'static str {
     }
 }
 
+fn fault(v: &Value) -> Option<recreation_towers::FaultKind> {
+    use recreation_towers::FaultKind::*;
+    match v.as_str() {
+        Some("battery") => Some(Battery),
+        Some("GPS") => Some(Gps),
+        Some("link") => Some(Link),
+        _ => None,
+    }
+}
+
+fn fault_name(f: Option<recreation_towers::FaultKind>) -> &'static str {
+    use recreation_towers::FaultKind::*;
+    match f {
+        None => "none",
+        Some(Battery) => "battery",
+        Some(Gps) => "GPS",
+        Some(Link) => "link",
+    }
+}
+
 fn suite() -> Acceptance {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
     Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage()
@@ -1211,6 +1312,9 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "22-fight.expect",
         "23-jammer.expect",
         "24-weather.expect",
+        "25-taskings.expect",
+        "26-fronts.expect",
+        "27-faults.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

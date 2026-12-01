@@ -76,6 +76,9 @@ pub struct OwnDrone {
     /// What it carries (v4).
     #[serde(default)]
     pub payload: Payload,
+    /// Its fault, as its team last heard (events).
+    #[serde(default)]
+    pub fault: Option<crate::FaultKind>,
     /// The enemy sees it now: the game tells the team (`plans/game-tooling.md`, the owner's rule of
     /// 2026-11-26), as it tells the team which enemy drones the team sees.
     #[serde(default)]
@@ -126,6 +129,12 @@ pub struct TeamView {
     /// The weather of the game, as both teams are told it (v4).
     #[serde(default)]
     pub weather: Weather,
+    /// The taskings the team has been told of (events).
+    #[serde(default)]
+    pub taskings: Vec<crate::Tasking>,
+    /// The forecast of the weather fronts (events): told to both teams at the start.
+    #[serde(default)]
+    pub fronts: Vec<crate::Front>,
 }
 
 /// The umpire's word: the clock, the scores and the outcome. The same for every seat. (In the
@@ -219,6 +228,7 @@ impl Game {
                     silent: self.silent[i],
                     battery: self.reported[i],
                     payload: d.payload,
+                    fault: self.fault_known[i],
                     spotted: self.maps[team.other().index()].drones.get(i).copied().flatten().is_some_and(|s| s.seen),
                 }
             })
@@ -253,6 +263,8 @@ impl Game {
             enemies,
             bearings: map.bearings.clone(),
             weather: self.weather,
+            taskings: self.told_taskings(),
+            fronts: self.fronts.iter().map(|f| crate::Front { from: f.told_from, until: f.told_until, ..*f }).collect(),
         }
     }
 }

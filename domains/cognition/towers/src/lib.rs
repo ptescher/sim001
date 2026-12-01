@@ -136,6 +136,12 @@ impl<C: Captain + ?Sized> Captain for &mut C {
     }
 }
 
+impl Captain for recreation_towers::Planner {
+    fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String> {
+        Ok(recreation_towers::Planner::decide(self, view))
+    }
+}
+
 impl Captain for recreation_towers::Commander {
     fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String> {
         Ok(recreation_towers::Commander::decide(self, view))
@@ -458,6 +464,51 @@ impl<'u> Match<'u> {
             game.weather.visibility = if rng.bool() { 100.0 + 150.0 * rng.f32() } else { 0.0 };
         }
         game.weather.wind = wind;
+        // A weather front (events): a storm cell somewhere over the field, drifting with the wind,
+        // for two to four minutes from 2 minutes in; its forecast off by up to half a minute.
+        if rules.fronts {
+            let from = 120.0 + rng.f32() * (rules.duration - 420.0);
+            let until = from + 120.0 + rng.f32() * 120.0;
+            let off = |rng: &mut fastrand::Rng| (rng.f32() * 2.0 - 1.0) * 30.0;
+            let (r, a) = (400.0 * rng.f32().sqrt(), rng.f32() * std::f32::consts::TAU);
+            let mut f = recreation_towers::Front::over(Vec2::new(a.cos(), a.sin()) * r, from, until);
+            f.drift = wind;
+            f.radius = 150.0 + 100.0 * rng.f32();
+            f.cloud_base = 30.0 + 20.0 * rng.f32();
+            f.visibility = 80.0 + 70.0 * rng.f32();
+            f.told_from = from + off(&mut rng);
+            f.told_until = until + off(&mut rng);
+            game.fronts = vec![f];
+        }
+        // Faults (events): each drone, three times in ten, fails once, at a time and in a way drawn.
+        if rules.faults {
+            use recreation_towers::FaultKind::*;
+            for i in 0..game.drones.len() {
+                if rng.f32() < 0.3 {
+                    let at = 60.0 + rng.f32() * (rules.duration - 120.0);
+                    let kind = [Battery, Gps, Link][rng.usize(..3)];
+                    game.fault_plan.push((at, i, kind));
+                }
+            }
+        }
+        // Taskings (events), drawn after everything else: two, at random towers, starting from 2
+        // minutes in, each over by the end of the game.
+        if rules.taskings {
+            let latest = rules.duration - 120.0;
+            // Only a tower both teams can fight for: not a home tower.
+            let open: Vec<usize> =
+                (0..game.towers.len()).filter(|&t| game.towers[t].kind != recreation_towers::Kind::Fort).collect();
+            game.taskings = (0..2)
+                .map(|_| {
+                    let tower = open[rng.usize(..open.len())];
+                    let mut k = recreation_towers::Tasking::at(tower, 120.0 + rng.f32() * (latest - 120.0));
+                    if rules.tasking_factor > 0.0 {
+                        k.factor = rules.tasking_factor;
+                    }
+                    k
+                })
+                .collect();
+        }
         game.look();
         Match {
             game,
@@ -1221,6 +1272,46 @@ mod tests {
         assert_eq!(m.game.view(Team::Blue).weather, m.game.weather, "and both teams are told it");
         let today = Match::new(3);
         assert_eq!((today.game.weather.cloud_base, today.game.weather.visibility), (0.0, 0.0));
+    }
+
+    #[test]
+    fn with_taskings_each_seed_draws_two_and_today_has_none() {
+        let rules = Rules::v4();
+        for seed in 0..20 {
+            let m = Match::with_rules(rules, seed);
+            assert_eq!(m.game.taskings.len(), 2, "seed {seed}");
+            for t in &m.game.taskings {
+                assert!(t.tower < m.game.towers.len() && t.from >= 120.0 && t.until <= rules.duration, "{t:?}");
+            }
+        }
+        let a = Match::with_rules(rules, 4).game.taskings;
+        assert_ne!(a, Match::with_rules(rules, 5).game.taskings, "seeds differ");
+        assert!(Match::new(4).game.taskings.is_empty());
+    }
+
+    #[test]
+    fn with_fronts_each_seed_draws_one_that_drifts_with_the_wind_and_today_has_none() {
+        for seed in 0..20 {
+            let m = Match::with_rules(Rules::v4(), seed);
+            let [f] = m.game.fronts.as_slice() else { panic!("one front: {:?}", m.game.fronts) };
+            assert_eq!(f.drift, m.game.weather.wind);
+            assert!(f.from >= 120.0 && f.until > f.from && f.until <= Rules::v4().duration, "{f:?}");
+            assert!((f.told_from - f.from).abs() <= 30.0 && (f.told_until - f.until).abs() <= 30.0);
+        }
+        assert!(Match::new(4).game.fronts.is_empty());
+    }
+
+    #[test]
+    fn with_faults_some_drones_of_each_seed_have_one_planned_and_today_none() {
+        let plans: Vec<_> = (0..20).map(|s| Match::with_rules(Rules::v4(), s).game.fault_plan).collect();
+        let n: usize = plans.iter().map(|p| p.len()).sum();
+        assert!((20..=100).contains(&n), "about 3 of 10 drones a game: {n} in 20 games");
+        for p in &plans {
+            for &(at, i, _) in p {
+                assert!(at >= 60.0 && at <= Rules::v4().duration - 60.0 && i < 10);
+            }
+        }
+        assert!(Match::new(4).game.fault_plan.is_empty());
     }
 
     #[test]

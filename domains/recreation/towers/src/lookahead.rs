@@ -103,6 +103,9 @@ struct SimTower {
     control: f32,
     /// +1 our team holds it, −1 the enemy, 0 nobody.
     holder: i8,
+    /// The taskings the team was told of on it, at most two: from, until (s of the game), factor
+    /// (a factor of 0 is no tasking).
+    tasks: [(f32, f32, f32); 2],
 }
 
 /// The game as the model plays it.
@@ -118,6 +121,8 @@ pub struct Sim {
     theirs: Vec<Mover>,
     /// Points of our team minus the enemy's so far.
     pub score: f32,
+    /// The game time it has got to (s).
+    time: f32,
 }
 
 impl Sim {
@@ -143,6 +148,7 @@ impl Sim {
             .map(|t| SimTower {
                 at: t.at,
                 points: rules.points(t.kind),
+                tasks: [(0.0, 0.0, 0.0); 2],
                 control: t.control * sign,
                 holder: match t.holder {
                     Some(h) if h == view.team => 1,
@@ -185,6 +191,12 @@ impl Sim {
                 Mover { at, alt, goal: Some(goal), weight: rules.class(k).weight(), high, low, grounded: 0.0 }
             })
             .collect();
+        let mut towers = towers;
+        for k in &view.taskings {
+            if let Some(slot) = towers.get_mut(k.tower).and_then(|t| t.tasks.iter_mut().find(|s| s.2 == 0.0)) {
+                *slot = (k.from, k.until, k.factor);
+            }
+        }
         Sim {
             circle: rules.circle_radius,
             ceiling: rules.circle_ceiling,
@@ -195,6 +207,7 @@ impl Sim {
             ours,
             theirs,
             score: 0.0,
+            time: view.time,
         }
     }
 
@@ -295,13 +308,28 @@ impl Sim {
             } else if (t.holder == 1 && t.control <= 0.0) || (t.holder == -1 && t.control >= 0.0) {
                 t.holder = 0;
             }
-            self.score += f32::from(t.holder) * t.points * dt;
+            let now = self.time;
+            let factor =
+                t.tasks.iter().filter(|&&(from, until, _)| now >= from && now < until).map(|k| k.2).fold(1.0, f32::max);
+            self.score += f32::from(t.holder) * t.points * factor * dt;
         }
+        self.time += dt;
     }
 
     /// How well it stands: the points so far, and what the bars are worth.
     pub fn value(&self) -> f32 {
-        self.score + PROGRESS * self.towers.iter().map(|t| t.control * t.points).sum::<f32>()
+        // Progress on a bar is worth the tower's points as they are when the horizon ends: tasked,
+        // if its tasking runs then.
+        let now = self.time;
+        let worth = |t: &SimTower| {
+            t.points
+                * t.tasks
+                    .iter()
+                    .filter(|&&(from, until, _)| now >= from && now < until)
+                    .map(|k| k.2)
+                    .fold(1.0, f32::max)
+        };
+        self.score + PROGRESS * self.towers.iter().map(|t| t.control * worth(t)).sum::<f32>()
     }
 }
 
@@ -498,6 +526,38 @@ mod tests {
         sim.towers[west].control = 0.5;
         sim.run(30.0);
         assert!((sim.towers[west].control - 0.8).abs() < 1e-3, "{}", sim.towers[west].control);
+    }
+
+    #[test]
+    fn a_tasked_tower_scores_its_tasked_points_only_while_the_tasking_runs() {
+        let (rules, mut g) = setup();
+        let home = g.tower("Blue home");
+        // Blue's home tower is tasked from 10 s to 20 s from now: of 30 s, 10 at three times.
+        g.taskings =
+            vec![crate::Tasking { tower: home, told: g.time, from: g.time + 10.0, until: g.time + 20.0, factor: 3.0 }];
+        let view = g.view(Team::Blue);
+        let belief = Belief::new(rules, Team::Blue);
+        let red_home = g.tower("Red home");
+        let mut sim = Sim::new(&rules, &view, &[None, None, None], &belief, 0);
+        sim.run(30.0);
+        let p = rules.points(view.towers[home].kind);
+        let r = rules.points(view.towers[red_home].kind);
+        assert!((sim.score - (50.0 * p - 30.0 * r)).abs() < 0.5, "{}", sim.score);
+    }
+
+    #[test]
+    fn progress_on_a_tower_tasked_at_the_end_of_the_horizon_is_worth_its_tasked_points() {
+        let (rules, mut g) = setup();
+        let west = g.tower("west");
+        g.taskings = vec![crate::Tasking::at(west, g.time + 30.0)];
+        let belief = Belief::new(rules, Team::Blue);
+        let mut sim = Sim::new(&rules, &g.view(Team::Blue), &[None, None, None], &belief, 0);
+        sim.towers[west].control = 0.5;
+        let before = sim.value();
+        sim.time = g.time + 40.0;
+        let during = sim.value();
+        let p = rules.points(g.towers[west].kind);
+        assert!((during - before - 2.0 * PROGRESS * 0.5 * p).abs() < 1e-3, "{before} then {during}");
     }
 
     #[test]

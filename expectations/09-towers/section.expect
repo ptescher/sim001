@@ -244,6 +244,34 @@ Vocabulary:
     Say: wait 10 seconds while B1 flies quiet
   Event: the first Blue drone flies to the west circle
     Say: send B1 to the west tower, and wait until it circles the tower low
+  # Events: taskings.
+  State: the taskings are off | on
+    Set: {value}
+    Shows: on: higher command gives taskings during the game
+  State: the tasking is none | on the west tower now | on the west tower in 30 seconds | on the west tower in 90 seconds
+    Shows: on the west tower now: the west tower shows x3 and the time left of the tasking
+  State: the tasking of the west tower on the Blue map is unknown | announced
+    Shows: announced: the Blue map shows the tasking on the west tower, and the time until it starts
+  Event: the tasking runs for 10 seconds
+    Say: wait 10 seconds while the tasking runs
+  # Events: weather fronts.
+  State: the fronts are off | on
+    Set: {value}
+    Shows: on: a storm cell of low cloud drifts across the valley during the game
+  State: the front is none | over the Blue home tower now | over the Blue home tower, passed | over the Blue home tower in 2 minutes
+    Shows: over the Blue home tower now: low cloud hides the Blue home tower and the drones near it
+  State: the front on the Blue map is unknown | forecast
+    Shows: forecast: the Blue map shows where the front comes, and when
+  # Events: faults.
+  State: the faults are off | on
+    Set: {value}
+    Shows: on: a drone can fail during the game
+  State: the fault of the first Blue drone is none | battery | GPS | link
+    Shows: GPS: B1 cannot hold an orbit
+  State: the fault of the first Blue drone on the Blue map is none | battery | GPS | link
+    Shows: GPS: the card of B1 shows GPS FAULT
+  Event: the first Blue drone has a battery fault
+    Say: watch B1 lose a battery cell
   # The v4 rules: the weather.
   Event: the Red scout circles near the Blue home tower for 10 seconds
     Say: wait 10 seconds while the Red scout circles 100 m from the Blue home tower
@@ -574,6 +602,12 @@ Vocabulary:
     And the jammers are off
     And the cloud base is none
     And the visibility is unlimited
+    And the taskings are off
+    And the tasking is none
+    And the fronts are off
+    And the front is none
+    And the faults are off
+    And the fault of the first Blue drone is none
     And the payload of the Red scout is a camera
     And the payload of the first Blue drone is a camera
     And the payload of the first Blue drone on the Red map is unknown

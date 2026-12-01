@@ -230,6 +230,12 @@ pub fn lake_factor(x: f32, z: f32) -> f32 {
 }
 
 pub fn ground_height(x: f32, z: f32) -> f32 {
+    crate::village::benched(x, z, natural_height(x, z))
+}
+
+/// The ground as the land lies, before the town's lift cuts a bench into the slope for its top
+/// station (`village::benched`).
+pub fn natural_height(x: f32, z: f32) -> f32 {
     if let Some(r) = real() {
         return r.height(x, z);
     }
