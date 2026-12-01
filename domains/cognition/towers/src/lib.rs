@@ -136,6 +136,12 @@ impl<C: Captain + ?Sized> Captain for &mut C {
     }
 }
 
+impl Captain for recreation_towers::Planner {
+    fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String> {
+        Ok(recreation_towers::Planner::decide(self, view))
+    }
+}
+
 impl Captain for recreation_towers::Commander {
     fn decide(&mut self, view: &TeamView) -> Result<Vec<(usize, Order)>, String> {
         Ok(recreation_towers::Commander::decide(self, view))

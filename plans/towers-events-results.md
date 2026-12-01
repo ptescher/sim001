@@ -119,3 +119,40 @@ The same search, 120 tries, trained on 40 seeds instead of 12, judged on 40 new 
   several, and each undoes the other. **The captain these events call for plans the whole team
   with them in its model** (several drones at once, a tasking's timing, a front's cloud, a drone's
   fault): a new captain to build, and the kind of reasoning the test is for.
+
+## The whole-team planner (2026-11-30)
+
+Built: `recreation_towers::Planner`. The default commander (lookahead off, blind to taskings)
+gives the base orders (recharging, landing, defence, a GPS-faulted drone home); every 5 s the
+planner asks the lookahead's model (`change_gains`) for the best change of one free drone's order,
+applies it, asks again with that drone held, up to three changes a decision, each kept only if it
+gains more than the margin; a change stands 30 s unless the commander takes the drone back. The
+model now scores a tasked tower at its factor while the tasking runs, and values progress on a
+bar at the tower's worth when the horizon ends. A front is not in it (the model has no sight).
+`Planner::blind` plans without the taskings. "planner" and "planner, blind" are in the v4
+population.
+
+Tuning (valley, v4, all events, both sides of 60 seeds, the planner over the default commander):
+margin 3 at 90 s −0.39; 20 at 45 s +0.39; 40 at 45 s +0.15; 40 at 90 s −0.05; 80 at 90 s +0.13;
+10, 15, 20, 25 at 45 s: +0.44, +0.38, +0.39, +0.29; 20 at 30 s +0.15, at 60 s +0.36. Chosen: 15
+points at 45 s.
+
+Judged on 100 seeds the tuning never saw (2,000,000 and up), both sides:
+
+| Planner over | Valley | Chain |
+| --- | --- | --- |
+| the default commander | **+0.24 ± 0.10** | +0.13 ± 0.09 |
+| itself, blind to taskings | +0.03 ± 0.11 | +0.01 ± 0.09 |
+| the tactician | +0.69 ± 0.10 | −0.39 ± 0.08 |
+
+Its exploiter (valley, 120 tries on 40 seeds, judged on 40 new): **+0.66 ± 0.13**, against +0.89
+for the default commander; the answer is again a quiet spread with a heavy drone at the centre.
+
+- **Planning the team as a whole is the best captain so far on the valley** (+0.24 over the
+  commander, and harder to exploit), and level-to-better on the chain, where the tactician is
+  still ahead of it.
+- **It gains nothing from heeding taskings.** With no margin it does send more weight to a tasked
+  tower than its blind twin (a unit test); at the margin that wins games, the model judges a
+  second drone there not worth 15 points. Whether that is the model's limit (no sight, no
+  batteries, one change at a time even when held) or taskings at ×3 being too small a prize for a
+  good captain is the open question.
