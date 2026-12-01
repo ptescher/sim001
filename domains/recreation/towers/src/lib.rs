@@ -25,6 +25,7 @@ mod instruction;
 mod loadout;
 mod lookahead;
 pub mod map;
+mod planner;
 pub mod record;
 pub mod seat;
 pub mod svg;
@@ -41,6 +42,7 @@ pub use instruction::{Instruction, MAX_QUEUE, Queued, Standing, When, queue_of};
 pub use loadout::{Airframe, Loadout, MAX_AIRFRAMES, Payload};
 pub use lookahead::Model;
 pub use map::Map;
+pub use planner::Planner;
 pub use view::{EnemyDrone, Order, OwnDrone, Sites, TeamView, TowerView, Umpire};
 
 use glam::Vec2;

@@ -286,6 +286,18 @@ fn v4_formations(rules: Rules) -> Vec<(&'static str, Make)> {
         entry("commander, relay", None, &relay, false),
         entry("commander, blind", None, &spares, false),
     ];
+    // The whole-team planner (recreation_towers::Planner), heeding the events and blind to them.
+    for (name, blind) in [("planner", false), ("planner, blind", true)] {
+        let loadout = spares.clone().fitted(&rules);
+        out.push((
+            name,
+            Box::new(move || {
+                let p = recreation_towers::Planner::new(rules);
+                let captain = if blind { p.blind() } else { p };
+                Box::new(Loaded { captain: Prepared { captain, autonomy: Persist }, loadout: loadout.clone() })
+            }),
+        ));
+    }
     let posts: Vec<(&'static str, [Post; 5])> = match rules.layout {
         LayoutKind::Chain => vec![
             ("mass centre", [Centre; 5]),
