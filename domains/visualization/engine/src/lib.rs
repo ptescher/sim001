@@ -32,6 +32,7 @@ pub mod meadow;
 pub mod mesh_util;
 pub mod model;
 pub mod optics;
+pub mod outskirts;
 pub mod pod;
 pub mod rocks;
 pub mod scatter;

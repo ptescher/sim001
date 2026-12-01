@@ -5,6 +5,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod environment;
+pub mod farms;
 pub mod realsite;
 pub mod terrain;
 pub mod village;

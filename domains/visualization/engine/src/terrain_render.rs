@@ -312,7 +312,7 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
         c = mix(c, tar, smoothstep(0.5, 1.0, paved));
     }
     // The town's footpaths: trodden gravel.
-    let walk = visualization_world::village::path(x, z) * (1.0 - paved);
+    let walk = visualization_world::village::path(x, z).max(visualization_world::farms::track(x, z)) * (1.0 - paved);
     if walk > 0.0 {
         let gravel = scale([0.17, 0.15, 0.12], 0.85 + 0.3 * blade.abs());
         c = mix(c, gravel, walk * 0.9);
@@ -826,6 +826,7 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
     if visualization_world::village::paved(x, z) > 0.3
         || visualization_world::village::path(x, z) > 0.3
         || visualization_world::village::indoors(x, z)
+        || visualization_world::farms::track(x, z) > 0.6
     {
         return none;
     }
