@@ -324,7 +324,9 @@ pub struct Plant {
 /// Deterministic tree scatter. Keeps the field, runway approaches and lake clear.
 /// Probability of a tree at a spot: patchy woods plus a ring around the field edge.
 pub fn forest_density(x: f32, z: f32) -> f32 {
-    wild_forest(x, z) - 3.0 * crate::farms::clearing(x, z) - 3.0 * crate::trails::clearing(x, z)
+    wild_forest(x, z)
+        - 3.0 * crate::farms::clearing(x, z)
+        - 3.0 * crate::trails::clearing(x, z)
         - 3.0 * crate::stream::clearing(x, z)
 }
 

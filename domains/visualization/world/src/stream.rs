@@ -16,7 +16,7 @@
 //! Laid out once, the same every time. The engine's `stream` module draws the water and the
 //! bridges.
 
-use crate::terrain::{self, Building, Look, Plant, PlantKind, Roof, LAKE_CENTER, WATER_LEVEL};
+use crate::terrain::{self, Building, LAKE_CENTER, Look, Plant, PlantKind, Roof, WATER_LEVEL};
 use glam::{Vec2, Vec3};
 use std::sync::OnceLock;
 
@@ -87,11 +87,11 @@ impl Stream {
             let (a, b) = (s.nodes[i].at, s.nodes[i + 1].at);
             let mut seen = vec![];
             for p in [a, b, (a + b) / 2.0] {
-                if let Some(c) = s.cell(p) {
-                    if !seen.contains(&c) {
-                        seen.push(c);
-                        s.cells[c].push(i as u32);
-                    }
+                if let Some(c) = s.cell(p)
+                    && !seen.contains(&c)
+                {
+                    seen.push(c);
+                    s.cells[c].push(i as u32);
                 }
             }
         }
@@ -259,7 +259,8 @@ fn routes(h: &[f32], target: impl Fn(Vec2) -> bool) -> (Vec<u32>, Vec<f32>) {
     let mut heap = BinaryHeap::new();
     let open: Vec<bool> = (0..n).map(|i| !out_of_bounds(grid_at(i))).collect();
     // How much lower each cell is than the ground 30 m round it.
-    let at = |x: i64, z: i64| h[(z.clamp(0, GRID_H as i64 - 1) * GRID_W as i64 + x.clamp(0, GRID_W as i64 - 1)) as usize];
+    let at =
+        |x: i64, z: i64| h[(z.clamp(0, GRID_H as i64 - 1) * GRID_W as i64 + x.clamp(0, GRID_W as i64 - 1)) as usize];
     let hollow: Vec<f32> = (0..n)
         .map(|i| {
             let (x, z) = ((i % GRID_W) as i64, (i / GRID_W) as i64);
@@ -616,10 +617,7 @@ const DECK_THICKNESS: f32 = 0.6;
 /// The road and track bridges as buildings: what the drone can hit (the footbridges are too
 /// slight). The engine's `stream` module draws them.
 pub fn buildings() -> Vec<Building> {
-    bridges()
-        .iter()
-        .filter_map(solid)
-        .collect()
+    bridges().iter().filter_map(solid).collect()
 }
 
 /// A road or track bridge as a building (none for a footbridge).
@@ -917,7 +915,11 @@ mod tests {
         };
         let made = bridges_over(
             s(),
-            vec![(across(1700.0), Carries::Road, 9.0), (across(1760.0), Carries::Track, 4.2), (across(1820.0), Carries::Path, 2.0)],
+            vec![
+                (across(1700.0), Carries::Road, 9.0),
+                (across(1760.0), Carries::Track, 4.2),
+                (across(1820.0), Carries::Path, 2.0),
+            ],
         );
         assert_eq!(made.iter().map(|b| b.carries).collect::<Vec<_>>(), [Carries::Road, Carries::Track, Carries::Path]);
         assert!(solid(&made[0]).is_some() && solid(&made[1]).is_some() && solid(&made[2]).is_none());

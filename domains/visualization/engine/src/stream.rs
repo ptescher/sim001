@@ -171,10 +171,8 @@ pub fn spawn_stream(
         });
         let calm = ribbon(nodes, |k, _| k.surface + LIFT, all, |_, _| [1.0; 4]);
         if let Some(mesh) = calm {
-            commands.spawn((
-                Flowing { mat: water.clone(), speed: 0.6 },
-                rt(meshes.add(mesh), water, Transform::IDENTITY),
-            ));
+            commands
+                .spawn((Flowing { mat: water.clone(), speed: 0.6 }, rt(meshes.add(mesh), water, Transform::IDENTITY)));
         }
         let white = materials.add(StandardMaterial {
             base_color_texture: Some(images.add(foam())),
@@ -183,17 +181,11 @@ pub fn spawn_stream(
             normal_map_texture: Some(normals),
             ..default()
         });
-        let falls = ribbon(
-            nodes,
-            |k, _| k.surface + LIFT * 2.0,
-            |a, b| a.fall.max(b.fall) > WHITE_WATER,
-            |_, _| [1.0; 4],
-        );
+        let falls =
+            ribbon(nodes, |k, _| k.surface + LIFT * 2.0, |a, b| a.fall.max(b.fall) > WHITE_WATER, |_, _| [1.0; 4]);
         if let Some(mesh) = falls {
-            commands.spawn((
-                Flowing { mat: white.clone(), speed: 1.6 },
-                rt(meshes.add(mesh), white, Transform::IDENTITY),
-            ));
+            commands
+                .spawn((Flowing { mat: white.clone(), speed: 1.6 }, rt(meshes.add(mesh), white, Transform::IDENTITY)));
         }
     }
     spawn_bridges(commands, meshes, materials, images, course::bridges(), winter);
@@ -236,9 +228,8 @@ impl Frame {
                 let normal = axes[n] * sign;
                 let corner = |a: f32, b: f32| centre + normal + axes[u] * a + axes[v] * b;
                 let (lu, lv) = (axes[u].length() * 2.0 / tile, axes[v].length() * 2.0 / tile);
-                let q = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| {
-                    g.vert(corner(a, b), Vec2::new((a * 0.5 + 0.5) * lu, (b * 0.5 + 0.5) * lv))
-                });
+                let q = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(a, b)| g.vert(corner(a, b), Vec2::new((a * 0.5 + 0.5) * lu, (b * 0.5 + 0.5) * lv)));
                 g.quad(q[0], q[1], q[2], q[3], normal);
             }
         }
@@ -287,7 +278,12 @@ pub fn bridge_meshes(bridges: &[Bridge], winter: bool) -> (GeoBuilder, GeoBuilde
                         for i in 0..=n {
                             let x = -l + b.span * i as f32 / n as f32;
                             let x = x.clamp(-l + 0.06, l - 0.06);
-                            f.block(&mut timber, Vec3::new(x, top + post_h / 2.0, z), Vec3::new(0.05, post_h / 2.0, 0.05), 1.0);
+                            f.block(
+                                &mut timber,
+                                Vec3::new(x, top + post_h / 2.0, z),
+                                Vec3::new(0.05, post_h / 2.0, 0.05),
+                                1.0,
+                            );
                         }
                     }
                 }
