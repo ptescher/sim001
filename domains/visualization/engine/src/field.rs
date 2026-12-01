@@ -265,6 +265,7 @@ pub fn spawn_world(
     // ---- the village's tower and lift (its houses are buildings, above) ----
     crate::village::spawn_village(commands, meshes, materials, images);
     crate::streetscape::spawn_streetscape(commands, meshes, materials, images, &mut bulbs);
+    crate::rooftops::spawn_rooftops(commands, meshes, materials, images);
     crate::furniture::spawn_furniture(commands, meshes, materials, images, &mut bulbs);
     crate::festive::spawn_festive(commands, meshes, materials, &mut bulbs);
     crate::people::spawn_people(commands, meshes, materials);
