@@ -99,6 +99,7 @@ pub fn build(
         bearings: vec![],
         weather: Default::default(),
         taskings: vec![],
+        fronts: vec![],
     };
     let n = rules.drones;
     for s in seen {

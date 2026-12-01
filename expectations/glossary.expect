@@ -532,6 +532,10 @@ Term: Battery swap
   In [[Towers]] with the [[v4 rules]], a drone that is on the ground at its base for 30 s gets a
   full [[battery]].
 
+Term: Front
+  In [[Towers]] with the [[v4 rules]], a storm cell of low cloud and poor visibility that drifts
+  across the valley for a few minutes. Both teams get its forecast at the start.
+
 Term: Tasking
   In [[Towers]] with the [[v4 rules]], an order from higher command during the game: one tower is
   worth three times its points for two minutes. Both teams are told a minute before it starts.
