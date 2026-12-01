@@ -32,6 +32,7 @@ pub mod meadow;
 pub mod mesh_util;
 pub mod model;
 pub mod optics;
+pub mod piste;
 pub mod pod;
 pub mod rocks;
 pub mod scatter;
@@ -182,6 +183,7 @@ impl Plugin for EnginePlugin {
                     .chain()
                     .in_set(EngineSet::Draw),
             );
+        app.add_systems(Update, piste::move_chairs.in_set(EngineSet::Draw));
         camera::camera_plugin(app);
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);
