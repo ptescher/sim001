@@ -474,6 +474,17 @@ impl<'u> Match<'u> {
             f.told_until = until + off(&mut rng);
             game.fronts = vec![f];
         }
+        // Faults (events): each drone, three times in ten, fails once, at a time and in a way drawn.
+        if rules.faults {
+            use recreation_towers::FaultKind::*;
+            for i in 0..game.drones.len() {
+                if rng.f32() < 0.3 {
+                    let at = 60.0 + rng.f32() * (rules.duration - 120.0);
+                    let kind = [Battery, Gps, Link][rng.usize(..3)];
+                    game.fault_plan.push((at, i, kind));
+                }
+            }
+        }
         // Taskings (events), drawn after everything else: two, at random towers, starting from 2
         // minutes in, each over by the end of the game.
         if rules.taskings {
@@ -1282,6 +1293,19 @@ mod tests {
             assert!((f.told_from - f.from).abs() <= 30.0 && (f.told_until - f.until).abs() <= 30.0);
         }
         assert!(Match::new(4).game.fronts.is_empty());
+    }
+
+    #[test]
+    fn with_faults_some_drones_of_each_seed_have_one_planned_and_today_none() {
+        let plans: Vec<_> = (0..20).map(|s| Match::with_rules(Rules::v4(), s).game.fault_plan).collect();
+        let n: usize = plans.iter().map(|p| p.len()).sum();
+        assert!((20..=100).contains(&n), "about 3 of 10 drones a game: {n} in 20 games");
+        for p in &plans {
+            for &(at, i, _) in p {
+                assert!(at >= 60.0 && at <= Rules::v4().duration - 60.0 && i < 10);
+            }
+        }
+        assert!(Match::new(4).game.fault_plan.is_empty());
     }
 
     #[test]

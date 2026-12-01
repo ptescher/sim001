@@ -122,6 +122,8 @@ pub struct Commander {
     hand: Option<Hand>,
     /// It values a tower by the tasking it is told of (events).
     heed_taskings: bool,
+    /// It brings home a drone that reports a fault it cannot work with (events).
+    heed_faults: bool,
 }
 
 impl Commander {
@@ -148,6 +150,7 @@ impl Commander {
             queues: vec![None; n],
             hand: None,
             heed_taskings: true,
+            heed_faults: true,
         }
         .with_lookahead(std::env::var("SIM001_LOOKAHEAD").as_deref() != Ok("0"))
     }
@@ -156,6 +159,11 @@ impl Commander {
     /// (this takes every advisor away). A commander has the lookahead unless `SIM001_LOOKAHEAD` is
     /// `0`; with it set to `blind`, the lookahead never updates its belief.
     /// The same, ignoring the taskings it is told of (to measure what heeding them is worth).
+    /// The same, ignoring the faults its drones report (to measure what heeding them is worth).
+    pub fn blind_to_faults(self) -> Commander {
+        Commander { heed_faults: false, ..self }
+    }
+
     pub fn blind_to_taskings(self) -> Commander {
         Commander { heed_taskings: false, ..self }
     }
@@ -324,6 +332,13 @@ impl Commander {
                 self.recharging[d.k] = d.battery < BACK_TO_WORK * full;
             } else {
                 self.recharging[d.k] = d.phase == Phase::Flying && d.battery <= need;
+            }
+            // A drone that reports a GPS fault cannot take a tower: home for repair (a landing, where
+            // there is a swap to repair it).
+            if self.heed_faults && d.fault == Some(crate::FaultKind::Gps) && d.phase == Phase::Flying {
+                self.recharging[d.k] = true;
+                charge[d.k] = Some(if self.rules.swap_time > 0.0 { Order::Land } else { Order::Home });
+                continue;
             }
             if self.recharging[d.k] {
                 let depot = (0..view.towers.len())
@@ -726,6 +741,18 @@ mod tests {
             why: Default::default(),
         }]);
         assert_eq!(decide(&mut c, &g)[0], Some(Order::Take(centre)));
+    }
+
+    #[test]
+    fn a_drone_with_a_gps_fault_is_sent_home_for_repair_unless_the_commander_is_blind_to_faults() {
+        let (mut g, west) = over_the_west_tower(240.0);
+        let i = g.drone(Team::Blue, 0);
+        g.fail(i, crate::FaultKind::Gps);
+        g.look();
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        assert_eq!(decide(&mut c, &g)[0], Some(Order::Home));
+        let mut blind = Commander::new(g.rules).with_lookahead(false).blind_to_faults();
+        assert_eq!(decide(&mut blind, &g)[0], Some(Order::Take(west)));
     }
 
     #[test]

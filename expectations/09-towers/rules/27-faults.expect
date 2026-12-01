@@ -1,0 +1,51 @@
+Feature: Faults
+  In the [[v4 rules]], a drone can fail during the game. A [[fault]] is one of three. A battery
+  fault takes away a cell: 30 % of a full battery, at once. A GPS fault leaves the drone unable to
+  hold an orbit, so it counts in no tower's circle. A link fault cuts the drone off from its team
+  for 30 s. The team knows of a fault only from the telemetry of the drone, so only while the drone
+  is loud and in contact. The ground crew repairs a fault at a [[battery swap]].
+
+  Expectation: A battery fault takes 30 % of a full battery
+    Given the faults are on
+    And the battery of the first Blue drone is 200 s
+    And the first Blue drone is low in the mid lane
+    When the first Blue drone has a battery fault
+    Then the battery of the first Blue drone is 128 s
+
+  Expectation: A drone with a GPS fault counts in no circle
+    Given the faults are on
+    And the fault of the first Blue drone is GPS
+    And the west tower is neutral
+    And the control of the west tower is 0 %
+    And the first Blue drone is in the west circle
+    And the Blue drones in the west circle are 1
+    When the first Blue drone circles the west tower for 20 seconds
+    Then the control of the west tower is 0 %
+
+  Expectation: A link fault cuts a drone off
+    Given the faults are on
+    And the fault of the first Blue drone is link
+    And the first Blue drone is low in the mid lane
+    Then the link of the first Blue drone is cut
+
+  Expectation: The team knows the fault of a drone that it hears
+    Given the faults are on
+    And the fault of the first Blue drone is GPS
+    And the emission of the first Blue drone is loud
+    And the first Blue drone is low in the mid lane
+    Then the fault of the first Blue drone on the Blue map is GPS
+
+  Expectation: The team does not know the fault of a quiet drone
+    Given the faults are on
+    And the fault of the first Blue drone is GPS
+    And the emission of the first Blue drone is quiet
+    And the first Blue drone is low in the mid lane
+    Then the fault of the first Blue drone on the Blue map is none
+
+  Expectation: A battery swap repairs a fault
+    Given the faults are on
+    And the battery swap is on
+    And the fault of the first Blue drone is GPS
+    And the first Blue drone is at its base
+    When the first Blue drone waits on the ground for its swap
+    Then the fault of the first Blue drone is none

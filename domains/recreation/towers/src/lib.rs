@@ -298,7 +298,24 @@ pub struct Rules {
     /// A weather [`Front`] crosses the valley during the game (events): a host draws one.
     #[serde(default)]
     pub fronts: bool,
+    /// Drones fail during the game (events): a host draws when, which and how.
+    #[serde(default)]
+    pub faults: bool,
 }
+
+/// A failure of a drone during the game (events). A battery swap repairs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FaultKind {
+    /// A cell fails: 30 % of a full battery goes at once.
+    Battery,
+    /// The drone cannot hold an orbit: it counts in no circle.
+    Gps,
+    /// The link drops: out of contact for [`LINK_FAULT`] s.
+    Link,
+}
+
+/// How long a link fault cuts a drone off (s).
+pub const LINK_FAULT: f32 = 30.0;
 
 /// A storm cell during the game: low cloud and poor visibility in a disc that drifts with the wind
 /// from `from` to `until` (s of the game). Both teams are told a forecast at the start: where it
@@ -432,6 +449,7 @@ impl Default for Rules {
             taskings: false,
             tasking_factor: 0.0,
             fronts: false,
+            faults: false,
         }
     }
 }
@@ -480,6 +498,7 @@ impl Rules {
             heavy_cost: 6.0,
             taskings: true,
             fronts: true,
+            faults: true,
             ..Rules::default()
         }
     }
@@ -702,6 +721,11 @@ pub struct Game {
     pub taskings: Vec<Tasking>,
     /// The weather fronts of the game (events).
     pub fronts: Vec<Front>,
+    /// The fault each drone has now, and when it began (events); what its team last heard of it;
+    /// and the faults still to come: (when, drone, fault).
+    pub faults: Vec<Option<(FaultKind, f32)>>,
+    pub fault_known: Vec<Option<FaultKind>>,
+    pub fault_plan: Vec<(f32, usize, FaultKind)>,
 }
 
 impl Game {
@@ -765,6 +789,9 @@ impl Game {
             weather: Weather::default(),
             taskings: vec![],
             fronts: vec![],
+            faults: vec![None; n],
+            fault_known: vec![None; n],
+            fault_plan: vec![],
         }
     }
 
@@ -821,6 +848,15 @@ impl Game {
         }
         let dt = dt.min(self.time_left());
         self.time += dt;
+        // The faults that are due (events).
+        let now = self.time;
+        let due: Vec<(f32, usize, FaultKind)> = self.fault_plan.iter().filter(|f| f.0 <= now).copied().collect();
+        self.fault_plan.retain(|f| f.0 > now);
+        for (_, i, kind) in due {
+            if self.drones[i].phase != Phase::Down {
+                self.fail(i, kind);
+            }
+        }
         self.capture(dt);
         self.power(dt);
         self.fight();
@@ -912,7 +948,8 @@ impl Game {
             }
         }
         for (i, hop) in hops.iter().enumerate() {
-            let jammed = hop.is_none();
+            // A link fault cuts the drone off on its own: no friend relays it.
+            let jammed = hop.is_none() || self.has_fault(i, FaultKind::Link);
             self.jammed[i] = jammed;
             self.silent[i] = if jammed { self.silent[i] + dt } else { 0.0 };
         }
@@ -924,6 +961,7 @@ impl Game {
             }
             if self.heard(i) {
                 self.reported[i] = self.battery[i];
+                self.fault_known[i] = self.faults[i].map(|f| f.0);
             }
         }
     }
@@ -981,6 +1019,7 @@ impl Game {
             if swapping {
                 if reached(self.ground_for[i], r.swap_time) {
                     self.battery[i] = full;
+                    self.faults[i] = None;
                     self.tags_left[i] = r.tags;
                 }
                 continue;
@@ -1059,6 +1098,7 @@ impl Game {
         self.battery[i] = self.rules.battery(self.drones[i].class);
         self.down_for[i] = None;
         self.tags_left[i] = self.rules.tags;
+        self.faults[i] = None;
     }
 
     /// Is drone `d` in the circle of the tower at `at`? A tagger counts for nothing in a circle.
@@ -1075,7 +1115,13 @@ impl Game {
             // Drones in the circle, each by its weight.
             let mut count = [0.0f32; 2];
             let mut present = [0usize; 2];
-            for d in self.drones.iter().filter(|d| self.in_circle(d, at)) {
+            // A drone with a GPS fault cannot hold an orbit: it counts in no circle.
+            for (_, d) in self
+                .drones
+                .iter()
+                .enumerate()
+                .filter(|(j, d)| self.in_circle(d, at) && !self.has_fault(*j, FaultKind::Gps))
+            {
                 count[d.team.index()] += d.class.weight();
                 present[d.team.index()] += 1;
             }
@@ -1298,6 +1344,24 @@ impl Game {
 }
 
 impl Game {
+    /// Drone `i` fails now.
+    pub fn fail(&mut self, i: usize, kind: FaultKind) {
+        self.faults[i] = Some((kind, self.time));
+        if kind == FaultKind::Battery {
+            let full = self.rules.battery(self.drones[i].class);
+            self.battery[i] = (self.battery[i] - 0.3 * full).max(0.0);
+        }
+    }
+
+    /// Whether drone `i` has this fault now (a link fault lasts [`LINK_FAULT`] s).
+    pub fn has_fault(&self, i: usize, kind: FaultKind) -> bool {
+        match self.faults[i] {
+            Some((FaultKind::Link, since)) => kind == FaultKind::Link && self.time - since < LINK_FAULT,
+            Some((k, _)) => k == kind,
+            None => false,
+        }
+    }
+
     /// What tower `t` scores each second now: its kind's points, times a tasking's factor while
     /// one runs on it.
     pub fn points_now(&self, t: usize) -> f32 {
@@ -2052,6 +2116,48 @@ mod tests {
         assert_eq!(g.view(Team::Red).fronts.len(), 1, "both teams are told the forecast");
         g.fronts[0].told_from = 40.0;
         assert_eq!(g.view(Team::Blue).fronts[0].from, 40.0, "the forecast, not the truth");
+    }
+
+    #[test]
+    fn faults_come_when_planned_do_what_they_say_are_heard_and_are_repaired_at_a_swap() {
+        assert!(Rules::v4().faults && !Rules::default().faults);
+        let west = Game::new(Rules::v4()).towers[1].at;
+        let (mut g, i) = canopy(west + Vec2::new(30.0, 0.0), 17.0);
+        (g.towers[1].holder, g.towers[1].control) = (Some(Team::Blue), 1.0);
+        g.battery[i] = 200.0;
+        g.fault_plan = vec![(5.0, i, FaultKind::Battery)];
+        run(&mut g, 4.0);
+        assert!(g.faults[i].is_none());
+        run(&mut g, 2.0);
+        // 72 s gone at once; the depot Blue holds gives 2 s a second net for the 6 s.
+        assert!((g.battery[i] - (200.0 - 72.0 + 12.0)).abs() < 1.0, "{}", g.battery[i]);
+        assert_eq!(g.view(Team::Blue).drones[0].fault, Some(FaultKind::Battery), "heard");
+        // GPS: it counts in no circle.
+        (g.towers[1].holder, g.towers[1].control) = (None, 0.0);
+        g.fail(i, FaultKind::Gps);
+        run(&mut g, 10.0);
+        assert_eq!(g.towers[1].control, 0.0);
+        // Link: cut for 30 s, then back.
+        g.fail(i, FaultKind::Link);
+        g.look();
+        assert!(g.jammed[i]);
+        run(&mut g, 31.0);
+        assert!(!g.jammed[i]);
+        // A swap repairs it.
+        let base = g.rules.base(Team::Blue);
+        g.fail(i, FaultKind::Gps);
+        g.drones[i] = Drone { at: base, alt: 0.0, phase: Phase::Ground, ..g.drones[i] };
+        run(&mut g, 30.0);
+        assert!(g.faults[i].is_none());
+    }
+
+    #[test]
+    fn a_quiet_drone_does_not_tell_its_fault() {
+        let (mut g, i) = canopy(Vec2::new(-200.0, 0.0), 50.0);
+        g.posture[i] = Posture::Quiet;
+        g.fail(i, FaultKind::Gps);
+        g.step(0.1);
+        assert_eq!(g.view(Team::Blue).drones[0].fault, None);
     }
 
     #[test]
