@@ -14,6 +14,10 @@ Round the town lie its farms: three farmsteads, each a farmhouse and a big dark 
 
 In winter it is a December afternoon: snow on the ground and the spruce, a frozen lake, the sun already behind the peaks, and the houses lit up for the holidays, smoke rising from their chimneys and icicles along the eaves, with a tree in the square, a lit Christmas market, snowmen and strings of lights over the ice, skaters going round it, and skiers carving down the piste. In the launcher, pick ALPINE WINTER under Place. From the command line, add `--scene winter` to the sim or to `--station`.
 
+### The lakeside
+
+On the lake's south shore, west of the runway's approaches, there is a restaurant with a terrace over the water, two wooden jetties, a dark timber boathouse on stilts, and a path along the shore with benches. In summer people sunbathe on a little beach and swim off it, rowing and pedal boats are moored at the jetties, and a few drift and bob out on the water. In winter the lake is frozen: a rink is swept on the ice with skaters going round it, coloured ice-fishing huts stand out on it with people at their holes and sledge tracks out to them, the boats lie upside down on the shore under snow, the jetties are snowed over, and at dusk the restaurant and one of the huts are lit. Only the restaurant is solid for the drone.
+
 ## Real places
 
 Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:

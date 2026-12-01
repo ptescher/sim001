@@ -19,6 +19,7 @@ pub mod cards;
 pub mod cliff;
 pub mod clouds;
 pub mod impostor;
+pub mod lakeside;
 
 pub mod festive;
 pub mod field;
@@ -189,6 +190,7 @@ impl Plugin for EnginePlugin {
                     .in_set(EngineSet::Draw),
             );
         app.add_systems(Update, piste::move_chairs.in_set(EngineSet::Draw));
+        app.add_systems(Update, lakeside::move_lakeside.in_set(EngineSet::Draw));
         camera::camera_plugin(app);
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);

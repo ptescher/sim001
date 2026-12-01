@@ -334,7 +334,7 @@ pub fn wild_forest(x: f32, z: f32) -> f32 {
     let density = fbm(x / 160.0 + 40.0, z / 160.0 - 20.0, 3);
     let ring = (-(r - 230.0).powi(2) / 900.0).exp() * 0.5;
     // The village keeps its streets, gardens and piste clear (`village::clearing`).
-    (density - 0.45) * 2.2 + ring - 3.0 * crate::village::clearing(x, z)
+    (density - 0.45) * 2.2 + ring - 3.0 * crate::village::clearing(x, z) - 3.0 * crate::lakeside::clearing(x, z)
 }
 
 pub fn trees() -> Vec<Tree> {
@@ -599,6 +599,7 @@ pub fn buildings() -> Vec<Building> {
     ];
     all.extend(crate::village::buildings());
     all.extend(crate::farms::buildings());
+    all.extend(crate::lakeside::buildings());
     all
 }
 

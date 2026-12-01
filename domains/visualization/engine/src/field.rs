@@ -270,6 +270,7 @@ pub fn spawn_world(
     crate::outskirts::spawn_outskirts(commands, meshes, materials, images);
     crate::festive::spawn_festive(commands, meshes, materials, &mut bulbs);
     crate::people::spawn_people(commands, meshes, materials);
+    crate::lakeside::spawn_lakeside(commands, meshes, materials, images, &mut bulbs);
     crate::festive::spawn_bulbs(commands, meshes, materials, &bulbs);
 
     // ---- field furniture: pylons, pilot, windsock ----

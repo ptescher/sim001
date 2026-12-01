@@ -470,8 +470,8 @@ fn block(g: &mut GeoBuilder, lo: Vec3, hi: Vec3) {
 }
 
 /// Where a standing person's hips are (m), and how far apart their legs.
-const HIP: f32 = 0.9;
-const HIP_SIDE: f32 = 0.095;
+pub const HIP: f32 = 0.9;
+pub const HIP_SIDE: f32 = 0.095;
 
 /// A standing person's meshes, in their own frame (facing +x, feet on y = 0): a leg (hung from the
 /// hip, at the origin), the jacket with its arms, the head, the hat.
