@@ -3,7 +3,10 @@
 //! The lift's haul rope is one loop: up one side of the line of pylons, round a bullwheel at the
 //! top station, down the other side and round a bullwheel at the bottom, sagging a little between
 //! its supports. Quad chairs hang from it a little under forty metres apart and ride it at a
-//! fixed-grip lift's 2.3 m/s ([`move_chairs`]).
+//! fixed-grip lift's 2.3 m/s ([`move_chairs`]). At each station the rope comes down to a bullwheel
+//! low under an open terminal roof and runs level over the deck, so that the chairs come round at
+//! knee height, to sit down on and to stand up from ([`stations`]: the terminals, the queue and
+//! the ticket hut at the bottom, the restaurant's terrace at the top).
 //!
 //! In winter the piste is a working ski run: groomed in corduroy down the fall line, a little
 //! brighter than the snow beside it (painted into the ground, [`paint_winter`]), with ski tracks in
@@ -19,24 +22,21 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
-use visualization_world::village::{self, Lift, PISTE_HALF_WIDTH};
+use visualization_world::village::{self, DECK_OUT, Lift, PISTE_HALF_WIDTH};
+
+pub mod stations;
 
 /// The chairs' speed along the rope (m/s): a fixed-grip chairlift's.
 pub const CHAIR_SPEED: f32 = 2.3;
 /// From the grip on the rope down to the seat (m).
-pub const HANG: f32 = 2.62;
+pub const HANG: f32 = village::CHAIR_HANG;
 /// The two sides of the rope are this far apart (m): the bullwheels' diameter.
 pub const CABLE_GAP: f32 = 5.0;
 /// A chair about every this many metres of rope.
 const CHAIR_EVERY: f32 = 38.0;
-/// The rope sags this share of a span in the middle.
-const SAG: f32 = 0.012;
-/// Each bullwheel turns this far (m) beyond its station's end, toward the other station, at the
-/// cable's height there and at least this high (m) over the ground, so that a chair clears it.
-const WHEEL_OUT: f32 = 4.0;
-const WHEEL_UP: f32 = 4.2;
-/// The stations' lengths along the lift (m), as laid out (`village`).
-const STATION_HALF: [f32; 2] = [8.0, 6.0];
+/// The rope sags this share of a span in the middle (not over a station's deck, where sheaves
+/// hold it level).
+const SAG: f32 = village::CABLE_SAG;
 
 /// The haul rope's loop: up one side of the lift and down the other, round a bullwheel at each end.
 #[derive(Resource)]
@@ -53,25 +53,17 @@ pub struct Chair(pub usize);
 
 impl CableLoop {
     pub fn of(l: &Lift) -> CableLoop {
-        let (a, b) = (l.bottom.xz(), l.top.xz());
-        let length = a.distance(b);
-        let d2 = (b - a) / length;
+        let d2 = l.dir();
         let dir = Vec3::new(d2.x, 0.0, d2.y);
         // Right of the line, looking up it: the chairs climb on this side, as traffic keeps right.
         let side = Vec3::new(-d2.y, 0.0, d2.x);
-        let wheel = |t: f32| {
-            let p = a + d2 * t;
-            // Over the highest ground the wheel turns above, on a slope.
-            let ground = (0..16)
-                .map(|k| p + Vec2::from_angle(TAU * k as f32 / 16.0) * (CABLE_GAP / 2.0 + 1.0))
-                .chain([p])
-                .map(|q| terrain::ground_height(q.x, q.y))
-                .fold(f32::MIN, f32::max);
-            Vec3::new(p.x, (ground + WHEEL_UP).max(l.cable_at(t / length)), p.y)
-        };
-        let wheels = [wheel(STATION_HALF[0] + WHEEL_OUT), wheel(length - STATION_HALF[1] - WHEEL_OUT)];
-        let mut supports = vec![wheels[0]];
+        // Each bullwheel low over its station's deck, and the rope held level from it to the front
+        // of the deck.
+        let on = |p: Vec2, h: f32| Vec3::new(p.x, h, p.y);
+        let wheels = [on(l.bottom.xz(), l.cable_bottom), on(l.top.xz(), l.cable_top)];
+        let mut supports = vec![wheels[0], on(l.at_station(0, DECK_OUT.1, 0.0), l.cable_bottom)];
         supports.extend(l.pylons.iter().map(|&(foot, h)| foot + Vec3::Y * h));
+        supports.push(on(l.at_station(1, DECK_OUT.1, 0.0), l.cable_top));
         supports.push(wheels[1]);
         let r = CABLE_GAP / 2.0;
         // One side, from the bottom wheel to the top, sagging between supports.
@@ -79,7 +71,8 @@ impl CableLoop {
             let mut out = vec![];
             for w in supports.windows(2) {
                 let (p, q) = (w[0] + off, w[1] + off);
-                let sag = SAG * p.xz().distance(q.xz());
+                let span = p.xz().distance(q.xz());
+                let sag = if span > 2.0 * DECK_OUT.1 { SAG * span } else { 0.0 };
                 for k in 0..10 {
                     let u = k as f32 / 10.0;
                     out.push(p.lerp(q, u) - Vec3::Y * 4.0 * sag * u * (1.0 - u));
@@ -406,7 +399,12 @@ fn colour(materials: &mut Assets<StandardMaterial>, c: [f32; 3], rough: f32, met
 
 /// The lift: its pylons, the rope, the bullwheels and the chairs; and in winter the piste's poles,
 /// lights, cannons, the snowcat and the flags at the bottom station.
-pub fn spawn_ski_area(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
+pub fn spawn_ski_area(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
     let Some(v) = village::village() else { return };
     let steel = colour(materials, [0.55, 0.57, 0.60], 0.45, 0.8);
     let rope = colour(materials, [0.12, 0.12, 0.13], 0.5, 0.6);
@@ -431,21 +429,7 @@ pub fn spawn_ski_area(commands: &mut Commands, meshes: &mut Assets<Mesh>, materi
         wire.bar(w[0], w[1], 0.06);
     }
     commands.spawn((rt(wire.mesh(meshes), rope, Transform::IDENTITY), NotShadowCaster));
-    let wheel = meshes.add(
-        Torus { minor_radius: 0.15, major_radius: CABLE_GAP / 2.0 }
-            .mesh()
-            .minor_resolution(8)
-            .major_resolution(32)
-            .build(),
-    );
-    let mut posts = Parts::default();
-    for c in lp.wheels {
-        commands.spawn(rt(wheel.clone(), steel.clone(), Transform::from_translation(c)));
-        let ground = terrain::ground_height(c.x, c.z);
-        posts.bar(Vec3::new(c.x, ground, c.z), c + Vec3::Y * 0.4, 0.5);
-        posts.cube(c + Vec3::Y * 0.45, Vec3::new(1.2, 0.25, 1.2), Quat::IDENTITY);
-    }
-    commands.spawn(rt(posts.mesh(meshes), steel.clone(), Transform::IDENTITY));
+    stations::spawn_stations(commands, meshes, materials, images, l, &lp);
 
     // The chairs, placed where they are at the start; `move_chairs` carries them round.
     let (frame, pad) = chair();
@@ -559,13 +543,13 @@ fn spawn_winter(
     commands.spawn(rt(steelwork.mesh(meshes), grey.clone(), at));
     commands.spawn(rt(beacon.mesh(meshes), orange.clone(), at));
 
-    // Feather flags either side of the bottom station's loading end.
+    // Feather flags either side of the front of the bottom station's deck.
     let lift_dir = (l.top - l.bottom).with_y(0.0).normalize();
     let side = Vec3::new(-lift_dir.z, 0.0, lift_dir.x);
     let mut flag_poles = Parts::default();
     let mut flags: [Parts; 3] = Default::default();
     for (k, s) in [-8.0f32, -10.0, 8.0, 10.0].into_iter().enumerate() {
-        let p = l.bottom.xz() + lift_dir.xz() * (STATION_HALF[0] + 1.0 + k as f32 % 2.0 * 2.5) + side.xz() * s;
+        let p = l.at_station(0, DECK_OUT.1 + 1.5 + k as f32 % 2.0 * 2.5, s);
         let foot = Vec3::new(p.x, terrain::ground_height(p.x, p.y), p.y);
         flag_poles.bar(foot - Vec3::Y * 0.3, foot + Vec3::Y * 4.6, 0.05);
         let cloth = foot + Vec3::Y * 2.9 + side * s.signum() * 0.4;
@@ -608,7 +592,8 @@ mod tests {
     fn the_cable_loops_up_one_side_and_down_the_other() {
         let l = lift();
         let c = CableLoop::of(l);
-        let len = l.bottom.xz().distance(l.top.xz());
+        // The rope's length up the slope, end to end (it climbs steeply near the top).
+        let len = Vec3::new(l.bottom.x, l.cable_bottom, l.bottom.z).distance(Vec3::new(l.top.x, l.cable_top, l.top.z));
         assert!(
             c.length() > 2.0 * len * 0.97 && c.length() < 2.0 * len * 1.08,
             "the loop is {:.0} m for a {len:.0} m lift",
