@@ -499,7 +499,8 @@ fn wood_piles(site: &mut Site) {
     }
 }
 
-/// Snowmen in a few chalets' gardens.
+/// Snowmen in a few chalets' gardens, on the level terrace round the house (off the bank or the
+/// retaining wall at its edge).
 fn garden_snowmen(site: &mut Site) {
     let chalets: Vec<(usize, Structure)> =
         site.v.structures.iter().copied().enumerate().filter(|(_, s)| s.kind == Kind::Chalet).collect();
@@ -507,8 +508,8 @@ fn garden_snowmen(site: &mut Site) {
         if rnd(i as u32, 64) > 0.14 {
             continue;
         }
-        let (hx, hz) = (s.size.x / 2.0 + 3.0, s.size.z / 2.0 + 3.0);
-        for (x, z) in [(hx, hz), (-hx, hz), (hx, -hz), (-hx, -hz), (hx + 0.5, 0.0), (-hx - 0.5, 0.0)] {
+        let (hx, hz) = (s.size.x / 2.0 + 1.6, s.size.z / 2.0 + 1.6);
+        for (x, z) in [(hx, hz), (-hx, hz), (hx, -hz), (-hx, -hz), (hx + 0.2, 0.0), (-hx - 0.2, 0.0)] {
             let c = s.center.xz() + turn(Vec2::new(x, z), s.yaw);
             let out = (c - s.center.xz()).normalize();
             if site.try_place(grounded(What::Snowman, c, facing(out) + 0.5, SNOWMAN)) {

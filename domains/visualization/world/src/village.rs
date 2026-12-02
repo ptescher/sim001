@@ -77,6 +77,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether it is set into the slope as a house is, on a terrace and a plinth: the houses, the
+    /// church and its tower, and the lift's huts.
+    pub fn terraced(self) -> bool {
+        matches!(self, Kind::Chalet | Kind::Shop | Kind::Hotel | Kind::Church | Kind::Tower | Kind::LiftStation)
+    }
+
     /// How a building of this kind is built: the hotels and the shops on the square are lodges,
     /// the houses chalets.
     pub fn look(self) -> Look {
@@ -88,7 +94,10 @@ impl Kind {
     }
 }
 
-/// One structure: its box (centred, `size` across, turned by `yaw` about +Y) and its roof.
+/// One structure: its box (centred, `size` across, turned by `yaw` about +Y) and its roof. A
+/// house's box starts at its ground floor ([`Structure::floor`]); under it a stone plinth reaches
+/// `plinth` metres down into the ground, the basement storey where the slope falls away. Its front,
+/// the face it turns to the street (`front`, the way that face looks), stands at the street's level.
 #[derive(Clone, Copy, Debug)]
 pub struct Structure {
     pub kind: Kind,
@@ -96,6 +105,39 @@ pub struct Structure {
     pub size: Vec3,
     pub yaw: f32,
     pub roof: Roof,
+    pub front: Vec2,
+    pub plinth: f32,
+}
+
+impl Structure {
+    /// The level of its ground floor: the bottom of its box (m).
+    pub fn floor(&self) -> f32 {
+        self.center.y - self.size.y / 2.0
+    }
+
+    /// From the box's own frame (x, z) to the ground's.
+    pub fn to_world(&self, local: Vec2) -> Vec2 {
+        let (s, c) = self.yaw.sin_cos();
+        self.center.xz() + Vec2::new(local.x * c + local.y * s, -local.x * s + local.y * c)
+    }
+
+    /// From the ground's (x, z) into the box's own frame.
+    pub fn to_local(&self, p: Vec2) -> Vec2 {
+        let d = p - self.center.xz();
+        let (s, c) = self.yaw.sin_cos();
+        Vec2::new(d.x * c - d.y * s, d.x * s + d.y * c)
+    }
+
+    /// The middle of its front face (x, z), and half the face's length.
+    pub fn front_face(&self) -> (Vec2, f32) {
+        let l = self.to_local(self.center.xz() + self.front);
+        let (hx, hz) = (self.size.x / 2.0, self.size.z / 2.0);
+        if l.x.abs() > l.y.abs() {
+            (self.to_world(Vec2::new(hx * l.x.signum(), 0.0)), hz)
+        } else {
+            (self.to_world(Vec2::new(0.0, hz * l.y.signum())), hx)
+        }
+    }
 }
 
 /// The chairlift: its two bullwheels' feet (on the ground), each pylon's foot and top, the cable's
@@ -371,6 +413,10 @@ pub struct Village {
     /// The shops, cafés and hotel doors on the ground floors of the houses that front the square
     /// and the main street ([`Shopfront`]).
     pub shops: Vec<Shopfront>,
+    /// The level shelves cut into the slope for the houses ([`Terrace`]), and the stone walls that
+    /// hold the slope up behind the deep ones.
+    pub terraces: Terraces,
+    pub retaining_walls: Vec<RetainingWall>,
 }
 
 /// What a ground floor on the square or the main street is.
@@ -484,19 +530,321 @@ pub fn village() -> Option<&'static Village> {
     crate::environment::has_village().then(|| VILLAGE.get_or_init(lay_out))
 }
 
-/// A house's box standing on the ground: its foot at the lowest of its corners, so it never floats.
-fn standing(kind: Kind, at: Vec2, size: Vec3, yaw: f32, roof: Roof) -> Structure {
-    let (s, c) = yaw.sin_cos();
-    let corner = |dx: f32, dz: f32| {
-        let p = at + Vec2::new(dx * c + dz * s, -dx * s + dz * c);
-        terrain::ground_height(p.x, p.y)
-    };
+/// How far a house's floor stands above the ground at its street door: a step (m).
+pub const DOOR_STEP: f32 = 0.15;
+/// How far (m) the ground may stand over a house's floor at its walls: where a terrace may not be
+/// cut deep enough, next to a street, the floor is raised to keep to it.
+const BURIED_AT_MOST: f32 = 0.2;
+/// Round a house, the level terrace cut for it reaches this far out from its walls (m); beyond, the
+/// slope it was cut from comes back: over `TERRACE_BANK` where the cut is shallow, behind a stone
+/// retaining wall `RETAINING_THICK` thick where it is deeper.
+pub const TERRACE_APRON: f32 = 2.5;
+pub const TERRACE_BANK: f32 = 3.0;
+pub const RETAINING_THICK: f32 = 0.6;
+/// A cut at least this deep (m) is held by a retaining wall.
+const RETAINING_FROM: f32 = 0.35;
+
+/// A house's box set into the slope: its front, the face it turns to the nearest street, at the
+/// level of that street. Its floor is a step above the ground at the middle of its front, and the
+/// ground round it is cut down to that level ([`Terrace`]); next to a street, where the cut stops
+/// short of the paving, the floor is raised as far as it must be for the ground there to stay
+/// under it (the high end of a long front on a sloping street). Where the slope falls away from
+/// it, its stone plinth goes down to the ground (worked out once the terraces are cut,
+/// [`plinths_and_walls`]). A kiosk stands on its lowest corner.
+fn standing(
+    kind: Kind,
+    at: Vec2,
+    size: Vec3,
+    yaw: f32,
+    roof: Roof,
+    streets: &[(Vec2, Vec2)],
+    others: &[Structure],
+) -> Structure {
+    let front = front_of(at, size, yaw, streets, others);
+    let mut s = Structure { kind, center: Vec3::new(at.x, 0.0, at.y), size, yaw, roof, front, plinth: 0.0 };
+    let ground = |p: Vec2| terrain::ground_height(p.x, p.y);
     let (hx, hz) = (size.x / 2.0, size.z / 2.0);
-    let foot =
-        [corner(-hx, -hz), corner(hx, -hz), corner(hx, hz), corner(-hx, hz)].into_iter().fold(f32::MAX, f32::min);
-    // Sunk a little, so that the ground at the high corner meets the wall.
-    let foot = foot - 0.3;
-    Structure { kind, center: Vec3::new(at.x, foot + size.y / 2.0, at.y), size, yaw, roof }
+    if !kind.terraced() {
+        let corners = [(-hx, -hz), (hx, -hz), (hx, hz), (-hx, hz)].map(|(x, z)| ground(s.to_world(Vec2::new(x, z))));
+        // Sunk a little, so that the ground at the high corner meets the wall.
+        let foot = corners.into_iter().fold(f32::MAX, f32::min) - 0.3;
+        s.center.y = foot + size.y / 2.0;
+        return s;
+    }
+    let (face, _) = s.front_face();
+    let mut floor = ground(face + front * 0.6) + DOOR_STEP;
+    // The terrace's cut, `kept` short of the paving, leaves (1 - kept) of the ground's height over
+    // its level standing.
+    for p in walls_round(&s, 0.3, 1.0) {
+        let left = 1.0 - kept(p, streets);
+        if left > 0.0 {
+            floor = floor.max(ground(p) + DOOR_STEP - (DOOR_STEP + BURIED_AT_MOST) / left);
+        }
+    }
+    s.center.y = floor + size.y / 2.0;
+    s
+}
+
+/// How much of a terrace's cut is made at `p`, 0 to 1: none on a street or the square, all of it a
+/// metre or so off their edge.
+fn kept(p: Vec2, streets: &[(Vec2, Vec2)]) -> f32 {
+    let street = streets.iter().map(|&(a, b)| seg_dist(p, a, b)).fold(f32::MAX, f32::min);
+    terrain::smoothstep(STREET_HALF_WIDTH + 0.3, STREET_HALF_WIDTH + 1.2, street)
+        * terrain::smoothstep(SQUARE_RADIUS + 0.3, SQUARE_RADIUS + 1.2, p.distance(CENTRE))
+}
+
+/// Points round the walls of `s`'s box, `out` metres out from it, at most `step` apart.
+fn walls_round(s: &Structure, out: f32, step: f32) -> Vec<Vec2> {
+    let (hx, hz) = (s.size.x / 2.0 + out, s.size.z / 2.0 + out);
+    let corners = [(-hx, -hz), (hx, -hz), (hx, hz), (-hx, hz), (-hx, -hz)].map(|(x, z)| s.to_world(Vec2::new(x, z)));
+    points_along(&corners, step)
+}
+
+/// The way a house at `at`, `size` across and turned by `yaw`, looks to its street: the one of its
+/// four faces most turned toward the nearest point of the nearest street that has room in front of
+/// it for a door (no house of `others` standing a few metres before it).
+fn front_of(at: Vec2, size: Vec3, yaw: f32, streets: &[(Vec2, Vec2)], others: &[Structure]) -> Vec2 {
+    let to = streets
+        .iter()
+        .map(|&(a, b)| {
+            let ab = b - a;
+            a + ab * ((at - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0)
+        })
+        .min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
+        .map_or(Vec2::X, |q| (q - at).normalize_or(Vec2::X));
+    let (s, c) = yaw.sin_cos();
+    let mut faces = [
+        (Vec2::new(c, -s), size.x / 2.0),
+        (Vec2::new(-c, s), size.x / 2.0),
+        (Vec2::new(s, c), size.z / 2.0),
+        (Vec2::new(-s, -c), size.z / 2.0),
+    ];
+    faces.sort_by(|a, b| b.0.dot(to).total_cmp(&a.0.dot(to)));
+    let open = |(n, reach): (Vec2, f32)| {
+        (1..=6).all(|k| {
+            let p = at + n * (reach + 0.5 * k as f32);
+            [-1.0, 0.0, 1.0].iter().all(|&x| others.iter().all(|o| !inside(o, p + n.perp() * x, 0.3)))
+        })
+    };
+    faces.iter().copied().find(|&f| f.0.dot(to) > -0.3 && open(f)).unwrap_or(faces[0]).0
+}
+
+/// The level shelf cut into the slope for a house: its box's footprint (centred at `center`,
+/// `half` either way in its own frame, turned by `yaw`), level at `level` out to
+/// [`TERRACE_APRON`] beyond its walls. Only cut, never filled: where the slope falls away the
+/// house's plinth carries it. The ground under a street or the square is not cut.
+#[derive(Clone, Debug)]
+pub struct Terrace {
+    pub center: Vec2,
+    pub yaw: f32,
+    pub half: Vec2,
+    pub level: f32,
+    /// The streets near enough to it that the cut stops short of them.
+    streets: Vec<(Vec2, Vec2)>,
+}
+
+impl Terrace {
+    fn of(s: &Structure, streets: &[(Vec2, Vec2)]) -> Terrace {
+        let (center, half) = (s.center.xz(), Vec2::new(s.size.x, s.size.z) / 2.0);
+        let reach = half.length() + TERRACE_APRON + TERRACE_BANK + STREET_HALF_WIDTH + 2.0;
+        let near = streets.iter().copied().filter(|&(a, b)| seg_dist(center, a, b) < reach).collect();
+        Terrace { center, yaw: s.yaw, half, level: s.floor() - DOOR_STEP, streets: near }
+    }
+
+    /// How far out beyond its walls `p` is (m, the larger of the two ways; inside, negative).
+    fn off(&self, p: Vec2) -> f32 {
+        let d = p - self.center;
+        let (s, c) = self.yaw.sin_cos();
+        let local = Vec2::new(d.x * c - d.y * s, d.x * s + d.y * c);
+        (local.abs() - self.half).max_element()
+    }
+
+    /// How far (m) it cuts the ground at `p`, `ground` high there before it is cut.
+    fn cut(&self, p: Vec2, ground: f32) -> f32 {
+        let depth = ground - self.level;
+        if depth <= 0.0 {
+            return 0.0;
+        }
+        let off = self.off(p);
+        // A gentle bank where the cut is shallow, a wall's thickness where it is deep.
+        let width = TERRACE_BANK
+            - (TERRACE_BANK - RETAINING_THICK) * terrain::smoothstep(RETAINING_FROM - 0.1, RETAINING_FROM + 0.3, depth);
+        let w = 1.0 - terrain::smoothstep(TERRACE_APRON, TERRACE_APRON + width, off);
+        if w <= 0.0 {
+            return 0.0;
+        }
+        w * kept(p, &self.streets) * depth
+    }
+}
+
+/// The town's terraces, by where they are on the ground: a grid of cells, each with the terraces
+/// that reach into it.
+#[derive(Clone, Debug, Default)]
+pub struct Terraces {
+    pub list: Vec<Terrace>,
+    lo: Vec2,
+    nx: i32,
+    nz: i32,
+    cells: Vec<Vec<u32>>,
+}
+
+impl Terraces {
+    fn new(list: Vec<Terrace>) -> Terraces {
+        if list.is_empty() {
+            return Terraces::default();
+        }
+        let reach = |t: &Terrace| Vec2::splat(t.half.length() + TERRACE_APRON + TERRACE_BANK);
+        let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+        for t in &list {
+            (lo, hi) = (lo.min(t.center - reach(t)), hi.max(t.center + reach(t)));
+        }
+        let (nx, nz) = (((hi.x - lo.x) / CELL).ceil() as i32, ((hi.y - lo.y) / CELL).ceil() as i32);
+        let mut cells = vec![vec![]; (nx * nz) as usize];
+        for (k, t) in list.iter().enumerate() {
+            let (a, b) = (t.center - reach(t), t.center + reach(t));
+            let (i0, j0) = (((a.x - lo.x) / CELL).floor() as i32, ((a.y - lo.y) / CELL).floor() as i32);
+            let (i1, j1) = (((b.x - lo.x) / CELL).floor() as i32, ((b.y - lo.y) / CELL).floor() as i32);
+            for j in j0.max(0)..=j1.min(nz - 1) {
+                for i in i0.max(0)..=i1.min(nx - 1) {
+                    cells[(j * nx + i) as usize].push(k as u32);
+                }
+            }
+        }
+        Terraces { list, lo, nx, nz, cells }
+    }
+
+    /// The ground at `p`, `ground` high before the terraces are cut into it: cut as deep as the
+    /// deepest terrace there cuts it, but on the terrace of the house nearest it no deeper than
+    /// that terrace's level (a neighbour's deeper terrace stops at a retaining wall round it, or
+    /// halfway between the two houses).
+    pub fn ground(&self, p: Vec2, ground: f32) -> f32 {
+        if self.cells.is_empty() {
+            return ground;
+        }
+        let (i, j) = (((p.x - self.lo.x) / CELL).floor() as i32, ((p.y - self.lo.y) / CELL).floor() as i32);
+        if i < 0 || j < 0 || i >= self.nx || j >= self.nz {
+            return ground;
+        }
+        let near = &self.cells[(j * self.nx + i) as usize];
+        let cut = near.iter().map(|&k| self.list[k as usize].cut(p, ground)).fold(0.0, f32::max);
+        let h = ground - cut;
+        // The nearest house's terrace, and how much nearer it is than the next.
+        let (mut first, mut second) = ((f32::MAX, 0usize), f32::MAX);
+        for &k in near {
+            let off = self.list[k as usize].off(p);
+            if off < first.0 {
+                (first, second) = ((off, k as usize), first.0);
+            } else {
+                second = second.min(off);
+            }
+        }
+        let t = &self.list[first.1];
+        let floor = ground.min(t.level);
+        if floor <= h {
+            return h;
+        }
+        let own = (1.0 - terrain::smoothstep(TERRACE_APRON, TERRACE_APRON + RETAINING_THICK, first.0))
+            * terrain::smoothstep(0.0, 0.4, second - first.0);
+        h + own * (floor - h)
+    }
+}
+
+/// A stretch of stone retaining wall at the back of a terrace, holding up the slope it was cut
+/// from: `length` along its own x (turned by `yaw` about +Y, as a building is), `thick` across,
+/// from `foot` (in the ground) to `top` (a coping a little over the ground behind it).
+#[derive(Clone, Copy, Debug)]
+pub struct RetainingWall {
+    pub center: Vec2,
+    pub yaw: f32,
+    pub length: f32,
+    pub thick: f32,
+    pub foot: f32,
+    pub top: f32,
+}
+
+thread_local! {
+    /// Set while this thread lays the town out: the ground it asks about then is the ground before
+    /// the terraces are cut (they are cut for the houses it is placing).
+    static LAYING_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The ground at (x, z), `ground` high as the land lies (with the stream and the lift's bench cut
+/// into it), with the houses' terraces cut into it.
+pub fn terraced(x: f32, z: f32, ground: f32) -> f32 {
+    if LAYING_OUT.with(|l| l.get()) {
+        return ground;
+    }
+    match village() {
+        Some(v) => v.terraces.ground(Vec2::new(x, z), ground),
+        None => ground,
+    }
+}
+
+/// The ground at `p` of the town as laid out so far: its terraces cut.
+fn ground_of(v: &Village, p: Vec2) -> f32 {
+    v.terraces.ground(p, terrain::ground_untouched(p.x, p.y))
+}
+
+/// Each house's plinth, down from its floor to below the lowest ground round its walls, and the
+/// retaining walls round its terrace where the cut is deep, each a short stretch at its own height,
+/// as a wall steps up a slope. None across a street, a path or another house.
+fn plinths_and_walls(v: &mut Village) {
+    for i in 0..v.structures.len() {
+        let s = v.structures[i];
+        if !s.kind.terraced() {
+            continue;
+        }
+        let lowest = walls_round(&s, 0.15, 1.0).iter().map(|&p| ground_of(v, p)).fold(f32::MAX, f32::min);
+        v.structures[i].plinth = (s.floor() - lowest + 0.3).max(DOOR_STEP + 0.3);
+    }
+    let mut walls = vec![];
+    const PIECE: f32 = 1.5;
+    for (i, s) in v.structures.iter().enumerate() {
+        if !s.kind.terraced() {
+            continue;
+        }
+        let half = Vec2::new(s.size.x, s.size.z) / 2.0;
+        for (axis, sign) in [(0, 1.0f32), (0, -1.0), (1, 1.0), (1, -1.0)] {
+            // Out along `axis` (0: x, 1: z) of the house's frame, on the `sign` side.
+            let (n, a) = if axis == 0 { (Vec2::X, Vec2::Y) } else { (Vec2::Y, Vec2::X) };
+            let out_at = half[axis] + TERRACE_APRON;
+            let reach = half[1 - axis] + TERRACE_APRON + RETAINING_THICK;
+            let count = (2.0 * reach / PIECE).ceil() as usize;
+            let len = 2.0 * reach / count as f32;
+            for k in 0..count {
+                let t = -reach + len * (k as f32 + 0.5);
+                let local = |o: f32| n * sign * o + a * t;
+                let mid = s.to_world(local(out_at + RETAINING_THICK / 2.0));
+                let (f, b) = (s.to_world(local(out_at - 0.3)), s.to_world(local(out_at + RETAINING_THICK + 0.3)));
+                let (front, back) = (ground_of(v, f), ground_of(v, b));
+                // The step the terraces made there: the slope cut back behind it, or a neighbour's
+                // terrace cut below this one in front of it.
+                let was = terrain::ground_untouched(b.x, b.y) - terrain::ground_untouched(f.x, f.y);
+                if (back - front - was).abs() < RETAINING_FROM {
+                    continue;
+                }
+                let blocked = street_of(v, mid) < STREET_HALF_WIDTH + 1.0
+                    || mid.distance(CENTRE) < SQUARE_RADIUS + 1.0
+                    || path_of(v, mid) < PATH_HALF_WIDTH + 0.4
+                    || v.rink.contains(mid, 1.0)
+                    || v.car_park.contains(mid, 1.0)
+                    || v.structures.iter().enumerate().any(|(j, o)| j != i && inside(o, mid, 0.5));
+                if blocked {
+                    continue;
+                }
+                let along = s.to_world(a) - s.center.xz();
+                walls.push(RetainingWall {
+                    center: mid,
+                    yaw: (-along.y).atan2(along.x),
+                    length: len + 0.02,
+                    thick: RETAINING_THICK,
+                    foot: front.min(back) - 0.4,
+                    top: front.max(back) + 0.2,
+                });
+            }
+        }
+    }
+    v.retaining_walls = walls;
 }
 
 fn rnd(i: u32, k: u32) -> f32 {
@@ -504,6 +852,15 @@ fn rnd(i: u32, k: u32) -> f32 {
 }
 
 fn lay_out() -> Village {
+    // The ground asked about while the town is laid out is the ground before its terraces are cut.
+    struct Laying;
+    impl Drop for Laying {
+        fn drop(&mut self) {
+            LAYING_OUT.with(|l| l.set(false));
+        }
+    }
+    LAYING_OUT.with(|l| l.set(true));
+    let _laying = Laying;
     // The main street runs east-north-east through the square; the cross street across it.
     let along = Vec2::new(1.0, 0.35).normalize();
     let across = Vec2::new(-along.y, along.x);
@@ -580,13 +937,24 @@ fn lay_out() -> Village {
     // The square: the church on its north side (the nave across the square, the tower at its
     // west end), two hotels and the shops round the rest.
     let nave_at = CENTRE + across * 42.0;
-    structures.push(standing(Kind::Church, nave_at, Vec3::new(24.0, 14.0, 11.0), street_yaw, Roof::Gable(50.0)));
+    structures.push(standing(
+        Kind::Church,
+        nave_at,
+        Vec3::new(24.0, 14.0, 11.0),
+        street_yaw,
+        Roof::Gable(50.0),
+        &streets,
+        &structures,
+    ));
     let tower_at = nave_at - along * 15.0;
-    structures.push(standing(Kind::Tower, tower_at, Vec3::new(5.5, 30.0, 5.5), street_yaw, Roof::Other));
+    // The tower is built with the nave, on its floor.
+    let mut tower = standing(Kind::Tower, tower_at, Vec3::new(5.5, 30.0, 5.5), street_yaw, Roof::Other, &streets, &[]);
+    tower.center.y = structures[0].floor() + tower.size.y / 2.0;
+    structures.push(tower);
     for (k, side) in [(0u32, -1.0f32), (1, 1.0)] {
         let at = CENTRE - across * 40.0 + along * side * 32.0;
         let size = Vec3::new(30.0 + 6.0 * rnd(k, 1), 15.0 + 3.0 * rnd(k, 2), 14.0);
-        structures.push(standing(Kind::Hotel, at, size, street_yaw, Roof::Gable(36.0)));
+        structures.push(standing(Kind::Hotel, at, size, street_yaw, Roof::Gable(36.0), &streets, &structures));
     }
     for k in 0..4u32 {
         let side = if k % 2 == 0 { -1.0 } else { 1.0 };
@@ -595,7 +963,15 @@ fn lay_out() -> Village {
         if at.distance(nave_at) < 22.0 {
             continue;
         }
-        structures.push(standing(Kind::Shop, at, Vec3::new(13.0, 8.0, 10.0), street_yaw, Roof::Gable(32.0)));
+        structures.push(standing(
+            Kind::Shop,
+            at,
+            Vec3::new(13.0, 8.0, 10.0),
+            street_yaw,
+            Roof::Gable(32.0),
+            &streets,
+            &structures,
+        ));
     }
 
     // Along both streets: lodges (hotels and flats, four storeys and more) near the square and
@@ -672,7 +1048,7 @@ fn lay_out() -> Village {
                     kinds.push(chalet(n, dir, row));
                     for (kind, size, yaw, roof, offset) in kinds {
                         let at = a + dir * t + side_dir * side * offset;
-                        let house = standing(kind, at, size, yaw, roof);
+                        let house = standing(kind, at, size, yaw, roof, &streets, &structures);
                         if at.distance(CENTRE) >= 62.0 && clear_of(&structures, &house, 12.0) {
                             structures.push(house);
                             break;
@@ -702,7 +1078,8 @@ fn lay_out() -> Village {
                     }
                     kinds.push(chalet(n, dir, row));
                     for (kind, size, yaw, roof, offset) in kinds {
-                        let house = standing(kind, p + dir.perp() * side * offset, size, yaw, roof);
+                        let house =
+                            standing(kind, p + dir.perp() * side * offset, size, yaw, roof, &streets, &structures);
                         if clear_of(&structures, &house, 12.0) {
                             structures.push(house);
                             break;
@@ -748,7 +1125,8 @@ fn lay_out() -> Village {
         let normal = terrain::ground_normal(p.x, p.y);
         let down = Vec2::new(normal.x, normal.z).normalize_or(Vec2::X);
         let size = Vec3::new(11.0 + 4.0 * rnd(k, 64), 8.5 + 3.0 * rnd(k, 65), 9.5 + 3.0 * rnd(k, 66));
-        let house = standing(Kind::Chalet, p, size, yaw_of(down), Roof::Gable(40.0 + 6.0 * rnd(k, 67)));
+        let house =
+            standing(Kind::Chalet, p, size, yaw_of(down), Roof::Gable(40.0 + 6.0 * rnd(k, 67)), &streets, &structures);
         if clear_of(&structures, &house, 30.0) {
             structures.push(house);
             holiday += 1;
@@ -793,6 +1171,8 @@ fn lay_out() -> Village {
             size: Vec3::new(DECK_OUT.1 - DECK_OUT.0, deck - low, 2.0 * DECK_ACROSS),
             yaw: lift_yaw,
             roof: Roof::Other,
+            front: Vec2::X,
+            plinth: 0.0,
         });
         let mid = station_point(wheels[end], dir, end, (TERMINAL_OUT.0 + TERMINAL_OUT.1) / 2.0, 0.0);
         works.push(Structure {
@@ -801,16 +1181,40 @@ fn lay_out() -> Village {
             size: Vec3::new(TERMINAL_OUT.1 - TERMINAL_OUT.0, TERMINAL_HEIGHT, 2.0 * TERMINAL_ACROSS),
             yaw: lift_yaw,
             roof: Roof::Other,
+            front: Vec2::X,
+            plinth: 0.0,
         });
     }
     // The lift's hut beside the bottom station, the ticket hut by the queue, and the restaurant
     // beside the top station, on a shelf of the slope.
     let at = |end: usize, out: f32, across: f32| station_point(wheels[end], dir, end, out, across);
-    let bottom_station =
-        standing(Kind::LiftStation, at(0, -1.0, -15.0), Vec3::new(12.0, 6.5, 8.0), lift_yaw, Roof::Gable(25.0));
-    let top_station =
-        standing(Kind::LiftStation, at(1, 15.0, 9.0), Vec3::new(12.0, 6.5, 8.0), lift_yaw, Roof::Gable(25.0));
-    works.push(standing(Kind::Kiosk, at(0, -12.5, -5.0), Vec3::new(3.4, 2.9, 2.6), lift_yaw, Roof::Other));
+    let bottom_station = standing(
+        Kind::LiftStation,
+        at(0, -1.0, -15.0),
+        Vec3::new(12.0, 6.5, 8.0),
+        lift_yaw,
+        Roof::Gable(25.0),
+        &streets,
+        &structures,
+    );
+    let top_station = standing(
+        Kind::LiftStation,
+        at(1, 15.0, 9.0),
+        Vec3::new(12.0, 6.5, 8.0),
+        lift_yaw,
+        Roof::Gable(25.0),
+        &streets,
+        &structures,
+    );
+    works.push(standing(
+        Kind::Kiosk,
+        at(0, -12.5, -5.0),
+        Vec3::new(3.4, 2.9, 2.6),
+        lift_yaw,
+        Roof::Other,
+        &streets,
+        &structures,
+    ));
     // The pylons follow the slope, each as short as it can be while the cable clears the ground
     // from one support to the next: raised a metre at a time where a span runs too low.
     let spans = (length / PYLON_EVERY).round().max(1.0) as u32;
@@ -872,6 +1276,8 @@ fn lay_out() -> Village {
             size: Vec3::new(1.2, h, 1.2),
             yaw: lift_yaw,
             roof: Roof::Other,
+            front: Vec2::X,
+            plinth: 0.0,
         });
     }
     let lift = Lift { bottom, top, pylons, cable_bottom, cable_top, decks };
@@ -892,6 +1298,8 @@ fn lay_out() -> Village {
         lift,
         piste,
         shops: vec![],
+        terraces: Terraces::default(),
+        retaining_walls: vec![],
     };
     let walks = v.paths.len();
     v.paths.extend(door_paths(&v));
@@ -908,6 +1316,9 @@ fn lay_out() -> Village {
         v.paths.truncate(walks);
         v.paths.extend(door_paths(&v));
     }
+    let terraces = v.structures.iter().filter(|s| s.kind.terraced()).map(|s| Terrace::of(s, &v.streets)).collect();
+    v.terraces = Terraces::new(terraces);
+    plinths_and_walls(&mut v);
     v.fences = fences_of(&v);
     v.shops = shopfronts_of(&v);
     v
@@ -922,7 +1333,8 @@ const SHOPS_ALL_WITHIN: f32 = 110.0;
 /// A shop is about this wide (m), at least `SHOP_NARROWEST`; a long front holds a few.
 const SHOP_WIDTH: f32 = 7.0;
 const SHOP_NARROWEST: f32 = 4.0;
-/// A shop's floor is at most this far (m) under the pavement in front of it.
+/// A shop's floor is within this far (m) of the pavement in front of it, over it or under it: a
+/// step or two up to its door.
 pub const SHOP_STEP: f32 = 0.7;
 
 /// How far (m) the face of house `i` at `at`, looking `out` and `half` either way, is from the main street or the
@@ -990,14 +1402,11 @@ fn shopfronts_of(v: &Village) -> Vec<Shopfront> {
     // Nearest the square first.
     fronts.sort_by(|a, b| a.1.distance(CENTRE).total_cmp(&b.1.distance(CENTRE)));
     let open = |house: usize, shop: &Shopfront| {
-        // The pavement in front about level with the ground floor (a lodge's is a storey under its
-        // balconies: on a slope the ground in front of its high end comes up too far).
-        let floor = v.structures[house].center.y - v.structures[house].size.y / 2.0;
-        let level = [-shop.half, 0.0, shop.half].map(|x| {
-            let p = shop.point(x, 0.6);
-            terrain::ground_height(p.x, p.y)
-        });
-        level.iter().all(|&h| h - floor < SHOP_STEP)
+        // The pavement in front about level with the ground floor (where a long front stands along a
+        // sloping street, its low end is too far over the pavement).
+        let floor = v.structures[house].floor();
+        let level = [-shop.half, 0.0, shop.half].map(|x| ground_of(v, shop.point(x, 0.6)));
+        level.iter().all(|&h| (h - floor).abs() < SHOP_STEP)
             && (-10..=10).all(|x| {
                 (0..=6).all(|z| {
                     let p = shop.point(shop.half * x as f32 / 10.0, FRONTAGE * z as f32 / 6.0 + 0.05);
@@ -2179,7 +2588,7 @@ mod tests {
     fn shops_front_the_square_and_the_main_street() {
         let v = layout();
         let main = v.avenues[0];
-        assert!(v.shops.len() >= 16, "{} shopfronts", v.shops.len());
+        assert!(v.shops.len() >= 36, "{} shopfronts", v.shops.len());
         for shop in &v.shops {
             let s = &v.structures[shop.house];
             assert!(matches!(s.kind, Kind::Shop | Kind::Hotel | Kind::Chalet), "a shop in a {:?}", s.kind);
@@ -2207,8 +2616,8 @@ mod tests {
             // Its floor level with the pavement.
             for x in [-shop.half, 0.0, shop.half] {
                 let p = shop.point(x, 0.6);
-                let step = terrain::ground_height(p.x, p.y) - (s.center.y - s.size.y / 2.0);
-                assert!(step < SHOP_STEP, "a shop {step:.2} m under its pavement at {at}");
+                let step = terrain::ground_height(p.x, p.y) - s.floor();
+                assert!(step.abs() < SHOP_STEP, "a shop {step:.2} m off its pavement at {at}");
             }
             // Nothing in front of it: no path, no other house.
             for x in -10..=10 {
@@ -2263,6 +2672,87 @@ mod tests {
                 z += 0.5;
             }
         }
+    }
+
+    /// The houses that stand on the ground as a house does: on a floor, behind a door.
+    fn houses(v: &Village) -> Vec<(usize, &Structure)> {
+        v.structures
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                matches!(s.kind, Kind::Chalet | Kind::Hotel | Kind::Shop | Kind::Church | Kind::LiftStation)
+            })
+            .collect()
+    }
+
+    /// Points round the walls of house `i`, `out` metres out from its box, about a metre apart:
+    /// those in the open (not where a neighbour's walls stand against them, within half a metre).
+    fn round_the_walls(v: &Village, i: usize, out: f32) -> Vec<Vec2> {
+        walls_round(&v.structures[i], out, 1.0)
+            .into_iter()
+            .filter(|&p| {
+                v.structures.iter().enumerate().all(|(j, o)| j == i || o.kind == Kind::Pylon || !inside(o, p, 0.5))
+            })
+            .collect()
+    }
+
+    /// Every house's ground floor is at the level of its street: at the door in the face it turns
+    /// to the street (and at the top of the path to it), the ground is at most a step below the
+    /// floor and never above it.
+    #[test]
+    fn every_house_floor_meets_the_ground_at_its_street_door() {
+        let v = village().unwrap();
+        let mut bad = vec![];
+        for (i, s) in houses(v) {
+            let (face, _) = s.front_face();
+            let mut doors = vec![("front", face + s.front * 0.6)];
+            doors.extend(v.paths.iter().filter(|p| !p.lit && inside(s, p.points[0], 0.05)).map(|p| {
+                let out = (p.points[1] - p.points[0]).normalize();
+                ("path", p.points[0] + out * 0.6)
+            }));
+            for (what, door) in doors {
+                let step = s.floor() - terrain::ground_height(door.x, door.y);
+                if !(-0.05..=0.5).contains(&step) {
+                    bad.push(format!("{:?} {i} at {door} ({what}): floor {step:+.2} m over its door's ground", s.kind));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} doors off the floor:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// No house's walls are buried: round every house the ground is no higher than its floor
+    /// (but for a little).
+    #[test]
+    fn no_wall_is_buried() {
+        let v = village().unwrap();
+        let mut bad = vec![];
+        for (i, s) in houses(v) {
+            let worst = round_the_walls(v, i, 0.3)
+                .iter()
+                .map(|p| terrain::ground_height(p.x, p.y) - s.floor())
+                .fold(f32::MIN, f32::max);
+            if worst > 0.2 {
+                bad.push(format!("{:?} {i} at {}: buried {worst:.2} m", s.kind, s.center.xz()));
+            }
+        }
+        assert!(bad.is_empty(), "{} houses buried:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Where the ground falls away under a house, a stone plinth (its basement storey) carries it
+    /// down into the ground: no floor floats.
+    #[test]
+    fn no_floor_floats_without_a_plinth() {
+        let v = village().unwrap();
+        let mut bad = vec![];
+        for (i, s) in houses(v) {
+            let lowest =
+                round_the_walls(v, i, 0.15).iter().map(|p| terrain::ground_height(p.x, p.y)).fold(f32::MAX, f32::min);
+            let gap = s.floor() - lowest;
+            if gap > 0.5 && s.floor() - s.plinth > lowest - 0.1 {
+                bad.push(format!("{:?} {i} at {}: floats {gap:.2} m, plinth {:.2}", s.kind, s.center.xz(), s.plinth));
+            }
+        }
+        assert!(bad.is_empty(), "{} houses float:\n{}", bad.len(), bad.join("\n"));
     }
 
     /// Which side of `line` `p` is on: positive on the left.

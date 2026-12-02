@@ -269,6 +269,12 @@ pub fn lake_factor(x: f32, z: f32) -> f32 {
 }
 
 pub fn ground_height(x: f32, z: f32) -> f32 {
+    crate::village::terraced(x, z, ground_untouched(x, z))
+}
+
+/// The ground before the town's houses are set into it (`village::terraced`): the land with the
+/// stream's channel and the lift's bench cut into it.
+pub fn ground_untouched(x: f32, z: f32) -> f32 {
     crate::village::benched(x, z, crate::stream::carved(x, z, natural_height(x, z)))
 }
 
