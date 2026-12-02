@@ -16,6 +16,7 @@ pub mod building;
 pub mod camera;
 pub mod capture;
 pub mod cards;
+pub mod church;
 pub mod cliff;
 pub mod clouds;
 pub mod impostor;

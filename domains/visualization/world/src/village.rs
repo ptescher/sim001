@@ -338,7 +338,7 @@ fn queue_entrance_at(wheel: Vec2, dir: Vec2) -> Vec2 {
 
 /// The car park by the lift: a paved rectangle, `half` its half size along and across its own
 /// axes, turned by `yaw` like a building.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CarPark {
     pub centre: Vec2,
     pub half: Vec2,
@@ -417,6 +417,7 @@ pub struct Village {
     /// hold the slope up behind the deep ones.
     pub terraces: Terraces,
     pub retaining_walls: Vec<RetainingWall>,
+    pub churchyard: Churchyard,
 }
 
 /// What a ground floor on the square or the main street is.
@@ -657,7 +658,8 @@ pub struct Terrace {
 
 impl Terrace {
     fn of(s: &Structure, streets: &[(Vec2, Vec2)]) -> Terrace {
-        let (center, half) = (s.center.xz(), Vec2::new(s.size.x, s.size.z) / 2.0);
+        let (offset, half) = footprint(s);
+        let center = s.to_world(offset);
         let reach = half.length() + terrace_reach() + STREET_HALF_WIDTH + 2.0;
         let near = streets.iter().copied().filter(|&(a, b)| seg_dist(center, a, b) < reach).collect();
         Terrace { center, yaw: s.yaw, half, level: s.floor() - DOOR_STEP, streets: near }
@@ -693,6 +695,16 @@ impl Terrace {
             return 0.0;
         }
         cut * kept(p, &self.streets)
+    }
+}
+
+/// The box a structure's terrace is cut round, in its own frame (its middle and half its size
+/// either way): its walls, or the church's churchyard ([`CHURCHYARD`]).
+fn footprint(s: &Structure) -> (Vec2, Vec2) {
+    if s.kind == Kind::Church {
+        ((CHURCHYARD.0 + CHURCHYARD.1) / 2.0, (CHURCHYARD.1 - CHURCHYARD.0) / 2.0)
+    } else {
+        (Vec2::ZERO, Vec2::new(s.size.x, s.size.z) / 2.0)
     }
 }
 
@@ -781,6 +793,56 @@ pub struct RetainingWall {
     pub top: f32,
 }
 
+/// The churchyard round the church, as round a Tyrolean parish church: the church's terrace is
+/// cut round it (not only round the church's walls), its graves stand in rows on the level ground
+/// there, and a low wall goes round it where no retaining wall does. In the church's frame it
+/// reaches from `CHURCHYARD.0` to `.1`, and [`TERRACE_APRON`] beyond.
+#[derive(Clone, Debug, Default)]
+pub struct Churchyard {
+    /// The level ground of the churchyard, as a rectangle (x, z).
+    pub area: CarPark,
+    /// The church's door, at the front of its porch (x, z), and the way it looks out.
+    pub door: Vec2,
+    pub out: Vec2,
+    pub graves: Vec<Grave>,
+    /// Its low walls, where no retaining wall holds up the slope round it: as retaining walls are,
+    /// from `foot` in the ground to `top`.
+    pub walls: Vec<RetainingWall>,
+}
+
+/// In the church's frame, the box the churchyard's terrace is cut round: the church, its tower,
+/// and the ground north of them for the graves (m).
+pub const CHURCHYARD: (Vec2, Vec2) = (Vec2::new(-18.0, -5.5), Vec2::new(12.0, 9.0));
+/// The church's porch, on its front: this deep, this far either side of the middle (m).
+pub const PORCH_DEPTH: f32 = 2.6;
+pub const PORCH_HALF: f32 = 2.1;
+/// A grave is this long and this wide; its rows are this far apart, and the graves of a row this
+/// far apart (m).
+pub const GRAVE_LENGTH: f32 = 1.9;
+pub const GRAVE_WIDTH: f32 = 0.8;
+const GRAVE_ROWS: f32 = 2.8;
+const GRAVE_APART: f32 = 1.25;
+/// A churchyard wall stands this high over the ground on its higher side (m).
+pub const YARD_WALL: f32 = 0.9;
+
+/// A grave: its cross at its head, standing on the ground (`head`), and the grave along `facing`
+/// from it, east, as a grave lies; the cross wrought iron or wood, and on a few a lantern.
+#[derive(Clone, Copy, Debug)]
+pub struct Grave {
+    pub head: Vec3,
+    pub facing: Vec2,
+    pub iron: bool,
+    pub lantern: bool,
+}
+
+impl Grave {
+    /// The grave's outline on the ground (x, z): its head, its foot and its four corners.
+    pub fn outline(&self) -> [Vec2; 6] {
+        let (h, f, s) = (self.head.xz(), self.facing * GRAVE_LENGTH, self.facing.perp() * GRAVE_WIDTH / 2.0);
+        [h, h + f, h + s, h - s, h + f + s, h + f - s]
+    }
+}
+
 thread_local! {
     /// Set while this thread lays the town out: the ground it asks about then is the ground before
     /// the terraces are cut (they are cut for the houses it is placing).
@@ -822,7 +884,7 @@ fn plinths_and_walls(v: &mut Village) {
         if !s.kind.terraced() {
             continue;
         }
-        let half = Vec2::new(s.size.x, s.size.z) / 2.0;
+        let (offset, half) = footprint(s);
         // The wall at the terrace's edge, and where the cut is deep the one behind its shelf.
         let rings = [TERRACE_APRON, TERRACE_APRON + RETAINING_THICK + TERRACE_SHELF];
         for (ring, axis, sign) in rings.iter().flat_map(|&r| [(r, 0, 1.0f32), (r, 0, -1.0), (r, 1, 1.0), (r, 1, -1.0)])
@@ -835,7 +897,7 @@ fn plinths_and_walls(v: &mut Village) {
             let len = 2.0 * reach / count as f32;
             for k in 0..count {
                 let t = -reach + len * (k as f32 + 0.5);
-                let local = |o: f32| n * sign * o + a * t;
+                let local = |o: f32| offset + n * sign * o + a * t;
                 let mid = s.to_world(local(out_at + RETAINING_THICK / 2.0));
                 let (f, b) = (s.to_world(local(out_at - 0.3)), s.to_world(local(out_at + RETAINING_THICK + 0.3)));
                 let (front, back) = (ground_of(v, f), ground_of(v, b));
@@ -850,7 +912,9 @@ fn plinths_and_walls(v: &mut Village) {
                     || path_of(v, mid) < PATH_HALF_WIDTH + 0.4
                     || v.rink.contains(mid, 1.0)
                     || v.car_park.contains(mid, 1.0)
-                    || v.structures.iter().enumerate().any(|(j, o)| j != i && inside(o, mid, 0.5));
+                    || v.structures.iter().enumerate().any(|(j, o)| j != i && inside(o, mid, 0.5))
+                    // (Where two terraces meet, one wall holds the step between them.)
+                    || walls.iter().any(|w: &RetainingWall| w.center.distance(mid) < 0.8);
                 if blocked {
                     continue;
                 }
@@ -1322,6 +1386,7 @@ fn lay_out() -> Village {
         shops: vec![],
         terraces: Terraces::default(),
         retaining_walls: vec![],
+        churchyard: Churchyard::default(),
     };
     let walks = v.paths.len();
     v.paths.extend(door_paths(&v));
@@ -1338,12 +1403,116 @@ fn lay_out() -> Village {
         v.paths.truncate(walks);
         v.paths.extend(door_paths(&v));
     }
+    v.paths.extend(church_path(&v));
     let terraces = v.structures.iter().filter(|s| s.kind.terraced()).map(|s| Terrace::of(s, &v.streets)).collect();
     v.terraces = Terraces::new(terraces);
     plinths_and_walls(&mut v);
     v.fences = fences_of(&v);
     v.shops = shopfronts_of(&v);
+    v.churchyard = churchyard_of(&v);
     v
+}
+
+/// The church's porch door (x, z), and the way it looks out: on the middle of its front.
+fn church_door(church: &Structure) -> (Vec2, Vec2) {
+    let (face, _) = church.front_face();
+    (face + church.front * PORCH_DEPTH, church.front)
+}
+
+/// The path from the church's door, out through its porch, to the street in front.
+fn church_path(v: &Village) -> Option<Path> {
+    let church = v.structures.iter().find(|s| s.kind == Kind::Church)?;
+    let (face, _) = church.front_face();
+    let (door, out) = church_door(church);
+    let (to, _) = nearest_street(v, door + out * 2.0)?;
+    let kerb = to + (door - to).normalize_or_zero() * (STREET_HALF_WIDTH - 0.5);
+    Some(Path { points: vec![face, door, kerb], lit: false })
+}
+
+/// The churchyard round the church: rows of graves on its level ground, facing east, wherever
+/// they are clear of the church and its tower (a walk's width), the paths, the streets and the
+/// square; and a low wall round its edge where no retaining wall stands, but across the streets,
+/// the paths and the square.
+fn churchyard_of(v: &Village) -> Churchyard {
+    let Some(church) = v.structures.iter().find(|s| s.kind == Kind::Church) else { return Churchyard::default() };
+    let terrace = Terrace::of(church, &v.streets);
+    let (offset, half) = footprint(church);
+    let reach = half + Vec2::splat(TERRACE_APRON);
+    let area = CarPark { centre: church.to_world(offset), half: reach, yaw: church.yaw };
+    let (door, out) = church_door(church);
+    // East: along the church's axis, whichever way along it is east.
+    let axis = church.to_world(Vec2::X) - church.center.xz();
+    let sign = if axis.x >= 0.0 { 1.0 } else { -1.0 };
+    let facing = axis * sign;
+    let ground = |p: Vec2| ground_of(v, p);
+    let clear = |p: Vec2| {
+        terrace.off(p) < TERRACE_APRON - 0.7
+            && (ground(p) - terrace.level).abs() < 0.08
+            && street_of(v, p) > STREET_HALF_WIDTH + 1.5
+            && path_of(v, p) > PATH_HALF_WIDTH + 0.7
+            && p.distance(CENTRE) > SQUARE_RADIUS + 2.0
+            && p.distance(door) > 3.0
+            && v.structures.iter().all(|s| !inside(s, p, 1.4))
+    };
+    let mut graves = vec![];
+    let mut n = 0u32;
+    // Rows across the churchyard, from its west end; in each, graves side by side.
+    let (x0, x1) = (offset.x - reach.x + 1.0, offset.x + reach.x - 1.0 - GRAVE_LENGTH);
+    let (z0, z1) = (offset.y - reach.y + 0.8, offset.y + reach.y - 0.8);
+    let mut x = x0;
+    while x <= x1 {
+        let mut z = z0;
+        while z <= z1 {
+            n += 1;
+            // The head at the west end.
+            let west = if sign > 0.0 { x } else { x + GRAVE_LENGTH };
+            let head = church.to_world(Vec2::new(west, z));
+            let grave = Grave {
+                head: Vec3::new(head.x, ground(head), head.y),
+                facing,
+                iron: rnd(n, 90) < 0.5,
+                lantern: rnd(n, 91) < 0.22,
+            };
+            if grave.outline().iter().all(|&p| clear(p)) {
+                graves.push(grave);
+            }
+            z += GRAVE_APART;
+        }
+        x += GRAVE_ROWS;
+    }
+    // The wall: round the churchyard's edge, a piece at a time, where no other wall stands.
+    let mut walls = vec![];
+    const PIECE: f32 = 1.5;
+    let c = area.corners();
+    for k in 0..4 {
+        let (a, b) = (c[k], c[(k + 1) % 4]);
+        let along = (b - a).normalize();
+        // Out of the churchyard.
+        let outward = (((a + b) / 2.0) - area.centre).normalize();
+        let count = (a.distance(b) / PIECE).ceil() as usize;
+        let len = a.distance(b) / count as f32;
+        for j in 0..count {
+            let mid = a + along * len * (j as f32 + 0.5) + outward * (RETAINING_THICK / 2.0);
+            let blocked = street_of(v, mid) < STREET_HALF_WIDTH + 1.0
+                || mid.distance(CENTRE) < SQUARE_RADIUS + 1.0
+                || path_of(v, mid) < PATH_HALF_WIDTH + 0.4
+                || v.structures.iter().any(|o| inside(o, mid, 0.5))
+                || v.retaining_walls.iter().any(|w| w.center.distance(mid) < 1.2);
+            if blocked {
+                continue;
+            }
+            let (inner, outer) = (ground(mid - outward * 0.6), ground(mid + outward * 0.6));
+            walls.push(RetainingWall {
+                center: mid,
+                yaw: (-along.y).atan2(along.x),
+                length: len + 0.02,
+                thick: 0.45,
+                foot: inner.min(outer) - 0.3,
+                top: inner.max(outer) + YARD_WALL,
+            });
+        }
+    }
+    Churchyard { area, door, out, graves, walls }
 }
 
 /// How near the main street or the square a house's face must be for a shop (m, from the kerb or
@@ -1891,7 +2060,9 @@ fn street_trees_of(v: &Village) -> Vec<terrain::Tree> {
             }
             for p in [mid + side, mid - side] {
                 n += 1;
-                let on_paving = street_of(v, p) < STREET_HALF_WIDTH + 1.5 || v.car_park.contains(p, 2.0);
+                let on_paving = street_of(v, p) < STREET_HALF_WIDTH + 1.5
+                    || v.car_park.contains(p, 2.0)
+                    || v.churchyard.area.contains(p, 1.5);
                 if on_paving || v.structures.iter().any(|s| s.kind != Kind::Pylon && inside(s, p, 1.5)) {
                     continue;
                 }
@@ -1921,6 +2092,7 @@ fn garden_trees_of(v: &Village) -> Vec<terrain::Tree> {
                 && seg_dist(p, v.piste.0, v.piste.1) > PISTE_HALF_WIDTH
                 && !v.car_park.contains(p, 3.0)
                 && !v.rink.contains(p, 4.0)
+                && !v.churchyard.area.contains(p, 1.5)
                 && path_of(v, p) > PATH_HALF_WIDTH + 1.5
                 && !v.structures.iter().any(|o| o.kind != Kind::Pylon && inside(o, p, 2.0))
                 && out.iter().all(|t: &terrain::Tree| t.pos.xz().distance(p) > 4.0);
@@ -2059,7 +2231,11 @@ pub fn buildings() -> Vec<Building> {
         .map(|v| {
             v.structures
                 .iter()
-                .map(|s| Building { center: s.center, size: s.size, yaw: s.yaw, roof: s.roof, look: s.kind.look() })
+                .map(|s| {
+                    // The church is drawn by the engine's own module, with its tower.
+                    let roof = if s.kind == Kind::Church { Roof::Other } else { s.roof };
+                    Building { center: s.center, size: s.size, yaw: s.yaw, roof, look: s.kind.look() }
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -2801,6 +2977,122 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} houses float:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// A churchyard lies round the church on its terrace, as round a Tyrolean parish church: graves
+    /// on the level ground, none on a street, a path or the square, nor in front of the church's
+    /// door, to which a path leads from the street.
+    #[test]
+    fn a_churchyard_of_graves_lies_on_the_church_terrace() {
+        let v = village().unwrap();
+        let church = v.structures.iter().find(|s| s.kind == Kind::Church).unwrap();
+        let yard = &v.churchyard;
+        assert!(yard.graves.len() >= 24, "{} graves", yard.graves.len());
+        let terrace = Terrace::of(church, &v.streets);
+        let mut bad = vec![];
+        for g in &yard.graves {
+            for p in g.outline() {
+                let level = terrain::ground_height(p.x, p.y) - terrace.level;
+                let why = if terrace.off(p) > TERRACE_APRON - 0.5 {
+                    "off the terrace"
+                } else if level.abs() > 0.12 {
+                    "not on the level"
+                } else if street_of(v, p) < STREET_HALF_WIDTH + 1.0 {
+                    "on the street"
+                } else if path_of(v, p) < PATH_HALF_WIDTH + 0.5 {
+                    "on a path"
+                } else if p.distance(CENTRE) < SQUARE_RADIUS + 1.0 {
+                    "on the square"
+                } else if p.distance(yard.door) < 2.5 {
+                    "at the door"
+                } else if v.structures.iter().any(|s| inside(s, p, 1.0)) {
+                    "against a wall"
+                } else {
+                    continue;
+                };
+                bad.push(format!("a grave at {p} is {why} ({level:+.2} m)"));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        // The door is at the front of the porch, on the church's front, and a path leads to it.
+        let (face, _) = church.front_face();
+        assert!((yard.door - face).dot(church.front) > 1.5, "the porch stands out from the front");
+        let to_door = v.paths.iter().any(|p| {
+            p.points.iter().any(|q| q.distance(yard.door) < 0.5)
+                && p.points.iter().any(|q| street_of(v, *q) < STREET_HALF_WIDTH)
+        });
+        assert!(to_door, "no path from the street to the church's door");
+    }
+
+    /// The graves stand in rows, each facing east (its cross at its head, to the west), crosses of
+    /// wrought iron and of wood, a few with a lantern.
+    #[test]
+    fn the_graves_stand_in_rows_facing_east() {
+        let v = village().unwrap();
+        let graves = &v.churchyard.graves;
+        let facing = graves[0].facing;
+        assert!(facing.x > 0.9, "they face {facing}, not east");
+        assert!(graves.iter().all(|g| g.facing.abs_diff_eq(facing, 1e-4)), "all alike");
+        // By rows: graves side by side across the way they face.
+        let mut rows: std::collections::BTreeMap<i32, Vec<&Grave>> = Default::default();
+        for g in graves {
+            rows.entry((g.head.xz().dot(facing) / 0.25).round() as i32).or_default().push(g);
+        }
+        let full = rows.values().filter(|r| r.len() >= 3).count();
+        assert!(full >= 4, "{full} rows of three or more, of {} rows", rows.len());
+        for r in rows.values() {
+            for (a, b) in r.iter().zip(r.iter().skip(1)) {
+                let gap = (a.head.xz() - b.head.xz()).dot(facing.perp()).abs();
+                assert!(gap > 1.0 || a.head.xz().distance(b.head.xz()) > 1.0, "graves {gap:.2} m apart");
+            }
+        }
+        // No grave lies on another.
+        for (i, a) in graves.iter().enumerate() {
+            for b in &graves[i + 1..] {
+                let d = b.head.xz() - a.head.xz();
+                let overlap = d.dot(facing).abs() < GRAVE_LENGTH + 0.4 && d.dot(facing.perp()).abs() < 1.0;
+                assert!(!overlap, "graves at {} and {} overlap", a.head, b.head);
+            }
+        }
+        let iron = graves.iter().filter(|g| g.iron).count();
+        assert!(iron > graves.len() / 4 && iron < graves.len() * 3 / 4, "{iron} iron crosses of {}", graves.len());
+        let lit = graves.iter().filter(|g| g.lantern).count();
+        assert!(lit >= 3 && lit * 3 < graves.len(), "{lit} lanterns on {} graves", graves.len());
+    }
+
+    /// A low wall closes the churchyard: round its edge, wherever no street, path or the square
+    /// comes in, there is a wall (its own, or a retaining wall holding up the slope).
+    #[test]
+    fn a_low_wall_closes_the_churchyard() {
+        let v = village().unwrap();
+        let yard = &v.churchyard;
+        assert!(!yard.walls.is_empty());
+        let c = yard.area.corners();
+        let ring = points_along(&[c[0], c[1], c[2], c[3], c[0]], 1.0);
+        let open = |p: Vec2| {
+            street_of(v, p) < STREET_HALF_WIDTH + 2.0
+                || path_of(v, p) < PATH_HALF_WIDTH + 1.5
+                || p.distance(CENTRE) < SQUARE_RADIUS + 2.0
+        };
+        let walled = |p: Vec2| {
+            v.retaining_walls.iter().chain(&yard.walls).any(|w| {
+                let (s, c) = w.yaw.sin_cos();
+                let d = p - w.center;
+                let (along, across) = (d.dot(Vec2::new(c, -s)), d.dot(Vec2::new(s, c)));
+                along.abs() < w.length / 2.0 + 0.3 && across.abs() < w.thick / 2.0 + 0.8
+            })
+        };
+        let edge: Vec<Vec2> = ring.into_iter().filter(|&p| !open(p)).collect();
+        let gaps: Vec<Vec2> = edge.iter().copied().filter(|&p| !walled(p)).collect();
+        assert!(gaps.len() * 8 < edge.len(), "{} of {} m of the edge unwalled: {gaps:?}", gaps.len(), edge.len());
+        for w in &yard.walls {
+            let p = w.center;
+            let across = street_of(v, p) < STREET_HALF_WIDTH + 0.5
+                || path_of(v, p) < PATH_HALF_WIDTH + 0.3
+                || p.distance(CENTRE) < SQUARE_RADIUS + 0.5;
+            assert!(!across, "a wall across the way at {p}");
+            assert!(w.top - w.foot > 0.8, "a wall {:.2} m high", w.top - w.foot);
+        }
     }
 
     /// Which side of `line` `p` is on: positive on the left.

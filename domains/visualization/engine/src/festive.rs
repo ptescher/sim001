@@ -216,7 +216,8 @@ pub fn spawn_bulbs(
 pub fn lamp_posts() -> Vec<(Vec3, usize)> {
     let Some(v) = village::village() else { return vec![] };
     let ground = |p: Vec2| Vec3::new(p.x, crate::terrain::ground_height(p.x, p.y), p.y);
-    let clear = |p: Vec2| !village::indoors(p.x, p.y);
+    // Out of the houses, and away from the churchyard's wall.
+    let clear = |p: Vec2| !village::indoors(p.x, p.y) && !v.churchyard.area.contains(p, 2.5);
     let mut posts = vec![];
     // Round the square, just off the paving.
     let ring = 12;
@@ -391,6 +392,20 @@ fn star_mesh(outer: f32, inner: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No lamp post stands in the churchyard or by its wall, nor is a garland strung across it.
+    #[test]
+    fn no_lamp_lights_the_churchyard() {
+        let yard = village::village().unwrap().churchyard.area;
+        let posts = lamp_posts();
+        for &(foot, to) in &posts {
+            assert!(!yard.contains(foot.xz(), 2.0), "a lamp at {foot}, by the churchyard");
+            for k in 0..=10 {
+                let p = foot.lerp(posts[to].0, k as f32 / 10.0);
+                assert!(!yard.contains(p.xz(), 0.5), "a garland at {p}, over the churchyard");
+            }
+        }
+    }
 
     #[test]
     fn a_string_hangs_a_bulb_every_few_centimetres_and_sags_in_the_middle() {
