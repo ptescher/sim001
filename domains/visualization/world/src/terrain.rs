@@ -269,11 +269,13 @@ pub fn lake_factor(x: f32, z: f32) -> f32 {
 }
 
 pub fn ground_height(x: f32, z: f32) -> f32 {
-    crate::village::benched(x, z, crate::stream::carved(x, z, natural_height(x, z)))
+    let carved = crate::stream::carved(x, z, natural_height(x, z));
+    crate::village::benched(x, z, crate::railway::graded(x, z, carved))
 }
 
-/// The ground as the land lies, before the stream cuts its channel (`stream::carved`) and the
-/// town's lift cuts a bench into the slope for its top station (`village::benched`).
+/// The ground as the land lies, before the stream cuts its channel (`stream::carved`), the
+/// railway's banks and cuttings shape it to the line (`railway::graded`) and the town's lift cuts
+/// a bench into the slope for its top station (`village::benched`).
 pub fn natural_height(x: f32, z: f32) -> f32 {
     if let Some(r) = real() {
         return r.height(x, z);
@@ -368,6 +370,7 @@ pub fn forest_density(x: f32, z: f32) -> f32 {
         - 3.0 * crate::trails::clearing(x, z)
         - 3.0 * crate::stream::clearing(x, z)
         - 3.0 * crate::recreation::clearing(x, z)
+        - 3.0 * crate::railway::clearing(x, z)
 }
 
 /// [`forest_density`] without the farms' clearings, by which the farms are laid out.
@@ -653,6 +656,7 @@ pub fn buildings() -> Vec<Building> {
     all.extend(crate::lakeside::buildings());
     all.extend(crate::trails::buildings());
     all.extend(crate::stream::buildings());
+    all.extend(crate::railway::buildings());
     all
 }
 

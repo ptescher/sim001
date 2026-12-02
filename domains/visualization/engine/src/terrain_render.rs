@@ -355,9 +355,16 @@ fn fine_color_at(x: f32, z: f32, f: &[f32; NF], texel: f32) -> [f32; 3] {
         c = mix(c, gravel, smoothstep(0.0, 0.4, paved));
         c = mix(c, tar, smoothstep(0.5, 1.0, paved));
     }
+    // The railway's bed: grey gravel and cinders beside the ballast, oily and dark near it.
+    let bed = visualization_world::railway::bed(x, z) * (1.0 - paved);
+    if bed > 0.0 && !crate::environment::winter() {
+        let cinders = scale([0.10, 0.095, 0.09], 0.8 + 0.4 * fbm(x / 0.6, z / 0.6, 2));
+        c = mix(c, cinders, bed * 0.9);
+    }
     // The town's footpaths: trodden gravel.
     let walk = visualization_world::village::path(x, z).max(visualization_world::farms::track(x, z)) * (1.0 - paved);
-    let walk = walk.max(visualization_world::trails::path(x, z));
+    let walk = walk.max(visualization_world::trails::path(x, z)).max(visualization_world::railway::path(x, z));
+    let walk = walk.max(visualization_world::railway::yard(x, z) * 0.85);
     if walk > 0.0 {
         let gravel = scale([0.17, 0.15, 0.12], 0.85 + 0.3 * blade.abs());
         c = mix(c, gravel, walk * 0.9);
@@ -933,6 +940,9 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
         || visualization_world::village::indoors(x, z)
         || visualization_world::farms::track(x, z) > 0.6
         || visualization_world::trails::path(x, z) > 0.5
+        || visualization_world::railway::bed(x, z) > 0.2
+        || visualization_world::railway::path(x, z) > 0.3
+        || visualization_world::railway::yard(x, z) > 0.3
     {
         return none;
     }

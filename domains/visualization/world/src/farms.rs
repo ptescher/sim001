@@ -402,6 +402,8 @@ fn huts(v: &Village, o: &Outskirts) -> Vec<Shed> {
             && o.yards.iter().chain([&o.pasture, &o.meadow]).all(|y| !in_ring(y, p) && line_dist(y, p) > 15.0)
             && o.cross.pos.xz().distance(p) > 40.0
             && crate::stream::distance(p.x, p.y) > 30.0
+            && crate::railway::across(p.x, p.y).is_none_or(|(d, _)| d.abs() > 30.0)
+            && crate::recreation::clearing(p.x, p.y) == 0.0
             && out.iter().all(|s| s.center.xz().distance(p) > HUTS_APART);
         if !open {
             continue;

@@ -9,7 +9,8 @@
 //! and there, where it runs slow, a snow bridge across it.
 //!
 //! The bridges: a stone road bridge with parapets, a timber track bridge with kerbs, timber
-//! footbridges with handrails; snow on their decks in winter.
+//! footbridges with handrails, and the railway's steel girder bridge on stone abutments (the
+//! ballast and the track on it are the railway's); snow on their decks in winter.
 
 use crate::mesh_util::{GeoBuilder, normal_map, texture};
 use crate::model::rt;
@@ -270,15 +271,48 @@ impl Frame {
     }
 }
 
-/// The meshes of the bridges: (stone, timber, snow on the decks).
-pub fn bridge_meshes(bridges: &[Bridge], winter: bool) -> (GeoBuilder, GeoBuilder, GeoBuilder) {
+/// The meshes of the bridges: (stone, timber, snow on the decks, steel).
+pub fn bridge_meshes(bridges: &[Bridge], winter: bool) -> (GeoBuilder, GeoBuilder, GeoBuilder, GeoBuilder) {
     let (mut stone, mut timber, mut snow) = (GeoBuilder::default(), GeoBuilder::default(), GeoBuilder::default());
+    let mut steel = GeoBuilder::default();
     for b in bridges {
         let f = Frame::of(b);
         let (l, w) = (b.span / 2.0, b.width / 2.0);
         // The deck stands a hand over the road at its ends, so the road runs up onto it.
         let top = DECK_UP;
         match b.carries {
+            Carries::Rail => {
+                // Two plate girders under a steel trough that holds the ballast, its sides up past
+                // the ballast's edge, a walkway with a railing either side, on stone abutments
+                // that reach down into the banks.
+                for side in [-1.0f32, 1.0] {
+                    let z = side * 1.05;
+                    f.block(&mut steel, Vec3::new(0.0, -0.75, z), Vec3::new(l, 0.6, 0.03), 1.0);
+                    for y in [-1.33, -0.17] {
+                        f.block(&mut steel, Vec3::new(0.0, y, z), Vec3::new(l, 0.04, 0.22), 1.0);
+                    }
+                    // Stiffeners on the webs.
+                    let n = (b.span / 1.5).ceil() as i32;
+                    for k in 1..n {
+                        let x = -l + b.span * k as f32 / n as f32;
+                        f.block(&mut steel, Vec3::new(x, -0.75, z + side * 0.06), Vec3::new(0.02, 0.55, 0.06), 1.0);
+                    }
+                    f.block(&mut steel, Vec3::new(0.0, 0.0, side * (w - 0.04)), Vec3::new(l, 0.55, 0.04), 1.0);
+                    f.block(&mut steel, Vec3::new(0.0, -0.08, side * (w + 0.35)), Vec3::new(l, 0.04, 0.4), 1.0);
+                    for r in [1.05f32, 0.6] {
+                        f.block(&mut steel, Vec3::new(0.0, r, side * (w + 0.72)), Vec3::new(l, 0.025, 0.025), 1.0);
+                    }
+                    let posts = (b.span / 2.0).ceil() as i32;
+                    for k in 0..=posts {
+                        let x = (-l + b.span * k as f32 / posts as f32).clamp(-l + 0.05, l - 0.05);
+                        f.block(&mut steel, Vec3::new(x, 0.5, side * (w + 0.72)), Vec3::new(0.025, 0.55, 0.025), 1.0);
+                    }
+                }
+                f.block(&mut steel, Vec3::new(0.0, -0.1, 0.0), Vec3::new(l, 0.06, w), 1.0);
+                for end in [-1.0, 1.0] {
+                    f.block(&mut stone, Vec3::new(end * (l + 0.2), -2.2, 0.0), Vec3::new(1.0, 2.0, w + 1.0), 2.0);
+                }
+            }
             Carries::Road => {
                 // A stone slab between abutments, with parapets along its sides.
                 f.block(&mut stone, Vec3::new(0.0, top - 0.3, 0.0), Vec3::new(l, 0.3, w), 2.0);
@@ -323,11 +357,16 @@ pub fn bridge_meshes(bridges: &[Bridge], winter: bool) -> (GeoBuilder, GeoBuilde
                 }
             }
         }
-        if winter {
+        if winter && b.carries != Carries::Rail {
             f.block(&mut snow, Vec3::new(0.0, top + 0.04, 0.0), Vec3::new(l - 0.1, 0.04, w - 0.12), 2.0);
         }
+        if winter && b.carries == Carries::Rail {
+            for side in [-1.0f32, 1.0] {
+                f.block(&mut snow, Vec3::new(0.0, -0.01, side * (w + 0.35)), Vec3::new(l, 0.04, 0.38), 2.0);
+            }
+        }
     }
-    (stone, timber, snow)
+    (stone, timber, snow, steel)
 }
 
 fn spawn_bridges(
@@ -338,7 +377,7 @@ fn spawn_bridges(
     bridges: &[Bridge],
     winter: bool,
 ) {
-    let (stone, timber, snow) = bridge_meshes(bridges, winter);
+    let (stone, timber, snow, steel) = bridge_meshes(bridges, winter);
     let stone_tex = images.add(texture(256, |u, v| crate::building::stone_albedo(u * 2.0, (1.0 - v) * 2.0)));
     let planks = images.add(texture(256, |u, v| {
         let board = (v * 5.0).fract();
@@ -350,6 +389,15 @@ fn spawn_bridges(
         (stone, StandardMaterial { base_color_texture: Some(stone_tex), perceptual_roughness: 0.9, ..default() }),
         (timber, StandardMaterial { base_color_texture: Some(planks), perceptual_roughness: 0.85, ..default() }),
         (snow, StandardMaterial { base_color: Color::srgb(0.9, 0.92, 0.95), perceptual_roughness: 0.7, ..default() }),
+        (
+            steel,
+            StandardMaterial {
+                base_color: Color::srgb(0.17, 0.2, 0.2),
+                perceptual_roughness: 0.6,
+                metallic: 0.5,
+                ..default()
+            },
+        ),
     ];
     for (g, mat) in parts {
         if !g.idx.is_empty() {
@@ -454,12 +502,23 @@ mod tests {
     fn the_bridges_stand_at_their_decks() {
         let bridges = course::bridges();
         assert!(!bridges.is_empty());
-        let (stone, timber, snow) = bridge_meshes(bridges, true);
-        assert!(!stone.idx.is_empty() && !timber.idx.is_empty() && !snow.idx.is_empty());
+        let (stone, timber, snow, steel) = bridge_meshes(bridges, true);
+        assert!(!stone.idx.is_empty() && !timber.idx.is_empty() && !snow.idx.is_empty() && !steel.idx.is_empty());
         for b in bridges {
             let near = |p: &Vec3| Vec2::new(p.x, p.z).distance(b.at) < b.span / 2.0 + 1.5;
-            let top = timber.pos.iter().chain(&stone.pos).filter(|p| near(p)).map(|p| p.y).fold(f32::MIN, f32::max);
+            let all = timber.pos.iter().chain(&stone.pos).chain(&steel.pos);
+            let top = all.filter(|p| near(p)).map(|p| p.y).fold(f32::MIN, f32::max);
             assert!(top > b.deck && top < b.deck + 1.3, "the bridge at {} tops out at {top}", b.at);
         }
+        // The railway's girders hang under its deck, clear of the water.
+        let rail = bridges.iter().find(|b| b.carries == Carries::Rail).expect("the railway's bridge");
+        let low = steel.pos.iter().filter(|p| Vec2::new(p.x, p.z).distance(rail.at) < rail.span / 2.0).map(|p| p.y);
+        let low = low.fold(f32::MAX, f32::min);
+        let (_, n) = course::stream().unwrap().nearest(rail.at).unwrap();
+        assert!(
+            low < rail.deck - 1.0 && low > n.surface + 0.5,
+            "the girders' foot {low:.1} over water at {:.1}",
+            n.surface
+        );
     }
 }
