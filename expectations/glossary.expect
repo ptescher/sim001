@@ -429,8 +429,9 @@ Term: Proposal
 Term: Pilot
   In [[Towers]], a person who flies one drone by the sticks, in place of the computer. The pilot
   takes the seat of one winged drone. The drone's camera and the [[mission]] are on the pilot's
-  screen. The [[commander]] still sees the drone and can give it orders. If the sticks stop for 2
-  seconds, the drone is the computer's again.
+  screen, and the map of the team while the radio reaches the drone. The [[commander]] still sees
+  the drone and can give it orders. If the sticks stop for 2 seconds, the drone is the computer's
+  again.
 
 Term: Unit
   In [[Towers]], what flies one drone: one for each drone. It runs all the time, in contact or not,

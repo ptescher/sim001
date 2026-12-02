@@ -591,6 +591,10 @@ Vocabulary:
     Shows: at least 1: the scripted pilot says that it saw 1 or more orders
   State: the missions that changed on the pilot's screen out of contact are 0..100000
     Shows: 0: the scripted pilot says that no mission changed while its drone was out of contact
+  State: the missions with the map of Blue that the pilot saw in contact are 0..100000
+    Shows: at least 1: the scripted pilot says that it saw the map of Blue with its missions
+  State: the missions with a map that the pilot saw out of contact are 0..100000
+    Shows: 0: the scripted pilot says that no map came while its drone was out of contact
   State: the second Blue drone after the pilot let go is not in AGENT mode | in AGENT mode with a plan
     Shows: in AGENT mode with a plan: the report of the server says AGENT and a plan for B2 after the pilot let go
   Event: two computer teams play a game of Towers while a person flies the second Blue drone

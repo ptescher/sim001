@@ -3,8 +3,11 @@
 //! pilot's sticks to the server.
 //!
 //! The picture is made from what the drone's seat is told (`Mission`): the drone's own place and
-//! attitude, and the enemy drones its camera sees. No other drone is drawn, and the team's map and
-//! the truth are not read. The HUD shows the speed, the height, the battery, whether the drone
+//! attitude, and the enemy drones its camera sees. No other drone is drawn in 3D, and the truth is
+//! not read. While the drone is in contact, the mission brings the map of the team, and a panel at
+//! the bottom right draws it (north up): the towers in the colour of their holder, the team's drones
+//! (the pilot's own in white) and the enemy drones the team sees. Out of contact it is blank and
+//! reads NO LINK. The HUD shows the speed, the height, the battery, whether the drone
 //! is in contact, and the mission: the commander's order and queue, and the tower's name with its
 //! bearing and distance.
 //!
@@ -73,6 +76,12 @@ struct Readout;
 struct MissionText;
 #[derive(Component)]
 struct Notice;
+/// The title of the team map: TEAM MAP, or NO LINK when it is blank.
+#[derive(Component)]
+struct MapTitle;
+/// One of the marks on the team map, by its place in the pool.
+#[derive(Component)]
+struct MapMark(usize);
 
 pub fn plugin(app: &mut App, fly: Fly, server: &str) {
     let seat = Seat::connect(server, Join::Unit { team: fly.team, drone: fly.drone });
@@ -88,8 +97,8 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
         });
     }
     app.insert_resource(Cockpit { seat, fly, sticks, keys: Sticks::CENTRED })
-        .add_systems(Startup, (look_through_the_nose, hud))
-        .add_systems(Update, (read_sticks, publish.before(EngineSet::Draw), show));
+        .add_systems(Startup, (look_through_the_nose, hud, map_panel))
+        .add_systems(Update, (read_sticks, publish.before(EngineSet::Draw), show, show_map));
 }
 
 /// The engine's FPV camera is a nose camera, on the plane in the first slot.
@@ -361,6 +370,150 @@ fn show(
     }
 }
 
+// ---- the team map ----
+
+/// The side of the team map on the screen (px).
+const MAP_SIZE: f32 = 220.0;
+/// The field the team map shows: this many metres from the centre each way.
+const MAP_HALF: f32 = 650.0;
+/// Marks in the pool: the towers and both teams' drones fit.
+const MAP_MARKS: usize = 32;
+
+const BLUE: [f32; 3] = [0.25, 0.6, 1.0];
+const RED: [f32; 3] = [1.0, 0.3, 0.25];
+const GREY: [f32; 3] = [0.6, 0.6, 0.6];
+const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkKind {
+    Tower,
+    /// The pilot's own drone.
+    Me,
+    /// The other drones of the team.
+    Team,
+    /// An enemy drone that the team sees.
+    Enemy,
+}
+
+/// A mark on the team map: where it is (px from the map's top left), what it is, its colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub x: f32,
+    pub y: f32,
+    pub kind: MarkKind,
+    pub colour: [f32; 3],
+    pub label: String,
+}
+
+fn team_colour(t: Team) -> [f32; 3] {
+    if t == Team::Blue { BLUE } else { RED }
+}
+
+/// What the corner of the cockpit says over the team map.
+pub fn map_title(m: &Mission) -> &'static str {
+    if m.map.is_some() { "TEAM MAP" } else { "NO LINK" }
+}
+
+/// The marks of the team map on a square of `size` px, north up: the towers in the colour of the
+/// team that holds them as the team knows it, the team's drones (the pilot's own apart), and the
+/// enemy drones the team sees. None when the map did not come (out of contact).
+pub fn map_marks(m: &Mission, size: f32) -> Vec<Mark> {
+    let Some(map) = &m.map else { return vec![] };
+    let scale = size / (2.0 * MAP_HALF);
+    let place = |at: Vec2| {
+        // The field is (north, east): north is up, east is right.
+        let x = ((at.y + MAP_HALF) * scale).clamp(0.0, size);
+        let y = ((MAP_HALF - at.x) * scale).clamp(0.0, size);
+        (x, y)
+    };
+    let mut marks = vec![];
+    for t in &map.towers {
+        let (x, y) = place(t.at);
+        let colour = t.holder.map_or(GREY, team_colour);
+        marks.push(Mark { x, y, kind: MarkKind::Tower, colour, label: t.name.clone() });
+    }
+    for d in map.drones.iter().filter(|d| d.phase != recreation_towers::Phase::Down) {
+        let (x, y) = place(d.at);
+        let (kind, colour) =
+            if d.k == m.drone { (MarkKind::Me, WHITE) } else { (MarkKind::Team, team_colour(map.team)) };
+        marks.push(Mark { x, y, kind, colour, label: format!("{}", d.k + 1) });
+    }
+    for e in map.enemies.iter().filter(|e| e.seen) {
+        let (x, y) = place(e.at);
+        let colour = team_colour(map.team.other());
+        marks.push(Mark { x, y, kind: MarkKind::Enemy, colour, label: format!("{}", e.k + 1) });
+    }
+    marks
+}
+
+fn map_panel(mut commands: Commands) {
+    let font = TextFont { font_size: FontSize::Px(13.0), ..default() };
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(36.0),
+                right: px(10.0),
+                width: px(MAP_SIZE),
+                height: px(MAP_SIZE),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.03, 0.05, 0.08, 0.7)),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                MapTitle,
+                Text::new("NO LINK"),
+                font,
+                TextColor(Color::srgb(0.85, 0.95, 0.85)),
+                Node { position_type: PositionType::Absolute, top: px(4.0), left: px(6.0), ..default() },
+            ));
+            for i in 0..MAP_MARKS {
+                p.spawn((
+                    MapMark(i),
+                    Node { position_type: PositionType::Absolute, ..default() },
+                    BackgroundColor(Color::NONE),
+                    Visibility::Hidden,
+                ));
+            }
+        });
+}
+
+fn show_map(
+    cockpit: Res<Cockpit>,
+    mut title: Query<&mut Text, With<MapTitle>>,
+    mut marks: Query<(&MapMark, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+) {
+    let mission = cockpit.seat.state().mission.clone();
+    let (words, shown) = match &mission {
+        Some(m) => (map_title(m), map_marks(m, MAP_SIZE)),
+        None => ("NO LINK", vec![]),
+    };
+    if let Ok(mut t) = title.single_mut() {
+        *t = Text::new(words);
+    }
+    for (MapMark(i), mut node, mut bg, mut vis) in &mut marks {
+        let Some(mark) = shown.get(*i) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        // Towers are rings, drones dots; the pilot's own drone is the largest dot.
+        let side = match mark.kind {
+            MarkKind::Tower => 12.0,
+            MarkKind::Me => 9.0,
+            MarkKind::Team | MarkKind::Enemy => 6.0,
+        };
+        node.width = px(side);
+        node.height = px(side);
+        node.left = px(mark.x - side / 2.0);
+        node.top = px(mark.y - side / 2.0);
+        let [r, g, b] = mark.colour;
+        let alpha = if mark.kind == MarkKind::Tower { 0.45 } else { 1.0 };
+        *bg = BackgroundColor(Color::srgba(r, g, b, alpha));
+        *vis = Visibility::Inherited;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +580,7 @@ mod tests {
             time: 12.0,
             time_left: 588.0,
             outcome: None,
+            map: None,
         }
     }
 
@@ -442,5 +596,45 @@ mod tests {
         let dark = Mission { in_contact: false, obs: EdgeObs { silent: 14.0, ..m.obs.clone() }, ..m };
         assert!(readout("BLUE2", &dark).contains("OUT OF CONTACT 14 s"));
         assert!(mission_text(&dark).contains("last order that did"));
+    }
+
+    #[test]
+    fn out_of_contact_the_team_map_is_blank_and_says_no_link() {
+        let m = mission(Some(Order::Take(0)));
+        assert_eq!(map_marks(&m, 200.0), vec![]);
+        assert_eq!(map_title(&m), "NO LINK");
+    }
+
+    #[test]
+    fn in_contact_the_team_map_shows_the_towers_the_team_and_the_enemies_it_sees() {
+        let mut g = recreation_towers::Game::new(recreation_towers::Rules::default());
+        let blue_home = g.tower("Blue home");
+        g.towers[blue_home].holder = Some(Team::Blue);
+        // A Red drone that Blue sees, near the centre.
+        let red = g.drone(Team::Red, 0);
+        (g.drones[red].at, g.drones[red].alt) = (Vec2::new(40.0, 0.0), 50.0);
+        g.drones[red].phase = recreation_towers::Phase::Flying;
+        let blue = g.drone(Team::Blue, 0);
+        (g.drones[blue].at, g.drones[blue].alt) = (Vec2::new(-20.0, 0.0), 50.0);
+        g.drones[blue].phase = recreation_towers::Phase::Flying;
+        g.look();
+        let m = Mission { map: Some(g.view(Team::Blue)), ..mission(None) };
+        assert_eq!(map_title(&m), "TEAM MAP");
+        let marks = map_marks(&m, 200.0);
+        let of = |k: MarkKind| marks.iter().filter(|x| x.kind == k).count();
+        assert_eq!(of(MarkKind::Tower), 5);
+        // The pilot's own drone (the second Blue) is marked apart from the rest of the team.
+        assert_eq!(of(MarkKind::Me), 1);
+        assert_eq!(of(MarkKind::Team), g.rules.drones - 1);
+        let seen = g.view(Team::Blue).enemies.iter().filter(|e| e.seen).count();
+        assert!(seen >= 1);
+        assert_eq!(of(MarkKind::Enemy), seen);
+        // North is up: the Blue home tower is below the middle; and it is Blue's colour.
+        let home = marks.iter().find(|x| x.kind == MarkKind::Tower && x.label == "Blue home").unwrap();
+        assert!(home.y > 100.0 && (home.x - 100.0).abs() < 1.0, "{home:?}");
+        assert_eq!(home.colour, BLUE);
+        let west = marks.iter().find(|x| x.label == "west").unwrap();
+        assert!(west.x < 100.0, "the west tower is left of the middle: {west:?}");
+        assert!(marks.iter().all(|x| (0.0..=200.0).contains(&x.x) && (0.0..=200.0).contains(&x.y)));
     }
 }
