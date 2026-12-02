@@ -85,6 +85,9 @@ pub struct Clouds {
     pub history: u32,
 }
 
+/// At blue hour in winter the sky has cleared: a few clouds, the sky between them deep blue.
+pub const WINTER_COVERAGE: f32 = 0.2;
+
 impl Default for Clouds {
     fn default() -> Self {
         let haze = crate::haze::Haze::default();
@@ -95,7 +98,10 @@ impl Default for Clouds {
             // same height, tops a kilometre or so higher, a third of the sky covered.
             base: 1700.0,
             top: 3300.0,
-            coverage: std::env::var("SIM001_CLOUDS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5),
+            coverage: std::env::var("SIM001_CLOUDS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(if crate::environment::winter() { WINTER_COVERAGE } else { 0.5 }),
             sun_dir: crate::field::sun_dir(),
             sun: Vec3::new(5.6, 5.4, 5.0),
             sky_top: Vec3::new(0.34, 0.42, 0.56),

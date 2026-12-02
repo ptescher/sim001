@@ -33,7 +33,7 @@ pub fn spawn_world(
 ) {
     // Sky + sun. Raw sunlight is filtered by the atmosphere for sky colour; Solari uses the
     // directional light directly and the atmosphere's environment map for sky lighting.
-    commands.spawn(Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256))));
+    commands.spawn(Atmosphere::earth(media.add(air(crate::environment::winter()))));
     let sun = commands
         .spawn((
             DirectionalLight { illuminance: lux::RAW_SUNLIGHT, shadow_maps_enabled: !settings.raytracing, ..default() },
@@ -135,12 +135,13 @@ pub fn spawn_world(
         let atlas = images.add(crate::facade::albedo_atlas(look));
         let light = festive.then(|| images.add(crate::facade::light_atlas(look)));
         // Dimmer than full glow, so the light stays amber and does not wash to white (a lodge's big
-        // windows dimmer still), and so the rooms' brightness shows from window to window. At a
+        // windows dimmer still), and so the rooms' brightness shows from window to window; from
+        // the air they glow brighter (`farglow`). At a
         // real place the walls are a light neutral, darker for the aerial photo's exposure.
         let (tint, glow) = match look {
-            terrain::Look::Lodge => (Color::WHITE, glow * 0.12),
+            terrain::Look::Lodge => (Color::WHITE, glow * crate::facade::LODGE_GLOW),
             _ if terrain::real().is_some() => (Color::linear_rgb(0.44, 0.44, 0.43), 0.0),
-            _ => (Color::WHITE, glow * 0.35),
+            _ => (Color::WHITE, glow * crate::facade::HOUSE_GLOW),
         };
         wall_mats.insert(
             look as u8,
@@ -242,6 +243,10 @@ pub fn spawn_world(
     for (mat, mesh) in houses.into_parts() {
         crate::model::spawn_tiled(commands, meshes, mesh, &mat, Name::new("houses"));
     }
+    // From the air the lit windows glow brighter, as a town's do at blue hour (`farglow`).
+    if festive && !settings.raytracing && terrain::real().is_none() {
+        crate::farglow::swap_later(commands, wall_mats.values().cloned().collect());
+    }
 
     // ---- the village's tower and lift (its houses are buildings, above) ----
     crate::village::spawn_village(commands, meshes, materials, images);
@@ -334,6 +339,31 @@ pub fn update_windsock(scene: Res<Scene>, mut socks: Query<&mut Transform, With<
     }
 }
 
+/// The air the sky is drawn through: Earth's. At blue hour in winter it is clear, dry mountain
+/// air: less haze ([`WINTER_HAZE`] of the Mie term's), and the ozone layer's absorption of
+/// orange and green light, which turns the twilight sky deep blue, plays its full part
+/// ([`WINTER_OZONE`] times the default's).
+pub fn air(winter: bool) -> ScatteringMedium {
+    let mut m = ScatteringMedium::earth(256, 256);
+    if winter {
+        for t in m.terms.iter_mut() {
+            match t.phase {
+                bevy::light::atmosphere::PhaseFunction::Mie { .. } => {
+                    let k = WINTER_HAZE;
+                    t.absorption *= k;
+                    t.scattering *= k;
+                }
+                bevy::light::atmosphere::PhaseFunction::Isotropic => t.absorption *= WINTER_OZONE,
+                _ => {}
+            }
+        }
+    }
+    m
+}
+
+pub const WINTER_HAZE: f32 = 0.3;
+pub const WINTER_OZONE: f32 = 3.0;
+
 /// Direction *towards* the sun: a mid-afternoon sun (38 deg) in the west-south-west. The views
 /// up the valley (north) are side-lit, so trees, buildings and ridges throw their shadows across
 /// the picture, and the long shadows model the ground.
@@ -355,7 +385,7 @@ pub fn sun_at(winter: bool) -> Vec3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{sun_at, sun_dir};
+    use super::{air, sun_at, sun_dir};
     use crate::terrain;
     use bevy::prelude::*;
 
@@ -370,6 +400,21 @@ mod tests {
     /// A photo looks real when the light models the ground: a sun low enough to cast long
     /// shadows, and off to the side of the views up the valley (north), so the shadows fall
     /// across the picture and not behind what casts them.
+    /// The summer sky is drawn through Earth's air as it is; the winter's at blue hour through
+    /// clearer air, its ozone deepening the twilight blue.
+    #[test]
+    fn winter_air_is_clearer_and_bluer_and_summer_air_is_earths() {
+        let earth = bevy::light::atmosphere::ScatteringMedium::earth(256, 256);
+        let (summer, winter) = (air(false), air(true));
+        for ((e, s), w) in earth.terms.iter().zip(&summer.terms).zip(&winter.terms) {
+            assert_eq!((e.absorption, e.scattering), (s.absorption, s.scattering), "summer air changed");
+            assert!(w.absorption.max_element() >= 0.0);
+        }
+        let (mie, ozone) = (1, 2);
+        assert!(winter.terms[mie].scattering.x < earth.terms[mie].scattering.x, "no clearer");
+        assert!(winter.terms[ozone].absorption.y > 2.0 * earth.terms[ozone].absorption.y, "no more ozone");
+    }
+
     #[test]
     fn an_afternoon_sun_lights_the_valley_from_the_side() {
         let (elevation, azimuth) = sun();

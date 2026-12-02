@@ -168,11 +168,62 @@ pub fn metering_curve() -> AutoExposureCompensationCurve {
 }
 
 /// A camera's standard picture: a little more colour and midtone contrast than the sensor saw.
-fn picture_profile() -> bevy::render::view::ColorGrading {
+///
+/// In winter it is blue hour, as in an aerial photo of a ski town at dusk: the picture is held
+/// down ([`BLUE_HOUR_EXPOSURE`] stops) and more saturated, and with the sky's blue fill
+/// ([`ambient`]) the snow in the mountain's shadow goes a deep blue and the town's lights glow
+/// gold against it. (A cooler white balance would tint the lights too.)
+pub fn picture_profile(winter: bool) -> bevy::render::view::ColorGrading {
     let mut g = bevy::render::view::ColorGrading::default();
     g.global.post_saturation = 1.08;
     g.midtones.contrast = 1.03;
+    if winter {
+        g.global.exposure = BLUE_HOUR_EXPOSURE;
+        g.global.post_saturation = 1.3;
+    }
     g
+}
+
+/// Blue hour's picture: this many stops down from the metered grey. The town's lights are set
+/// up to match (`facade`, `glow`); emissive is darkened with the rest.
+pub const BLUE_HOUR_EXPOSURE: f32 = -2.4;
+
+/// The light of the sky: by day the atmosphere's (its environment map), and no more; at blue hour
+/// a deep blue fill on top, the light of the sky after the sun has left the valley.
+pub fn ambient(winter: bool) -> bevy::light::AmbientLight {
+    bevy::light::AmbientLight {
+        color: Color::srgb(0.08, 0.28, 1.0),
+        brightness: if winter { BLUE_HOUR_FILL } else { 0.0 },
+        affects_lightmapped_meshes: true,
+    }
+}
+
+/// How bright the blue hour's fill is (cd/m², before the camera's exposure).
+pub const BLUE_HOUR_FILL: f32 = 30_000.0;
+
+/// Aerial perspective: far ridges fade into a pale blue haze by day, a deeper blue at blue hour.
+pub fn fog(winter: bool) -> DistanceFog {
+    let (color, sun, extinction, inscatter) = if winter {
+        (
+            Color::srgb(0.40, 0.50, 0.70),
+            Color::srgba(1.0, 0.80, 0.70, 0.12),
+            Color::srgb(0.30, 0.38, 0.56),
+            Color::srgb(0.48, 0.58, 0.80),
+        )
+    } else {
+        (
+            Color::srgb(0.62, 0.72, 0.85),
+            Color::srgba(1.0, 0.95, 0.85, 0.3),
+            Color::srgb(0.40, 0.48, 0.60),
+            Color::srgb(0.75, 0.83, 0.95),
+        )
+    };
+    DistanceFog {
+        color,
+        directional_light_color: sun,
+        directional_light_exponent: 20.0,
+        falloff: FogFalloff::from_visibility_colors(crate::haze::VISIBILITY, extinction, inscatter),
+    }
 }
 
 /// Sky, exposure, grading and anti-aliasing shared by every camera that renders the scene
@@ -193,7 +244,7 @@ pub fn scene_look() -> impl Bundle {
         // A filmic curve, and a camera's standard picture profile on top: highlights roll off to
         // white as on a sensor, and a touch of saturation and midtone contrast, as a camera adds.
         Tonemapping::AgX,
-        picture_profile(),
+        picture_profile(crate::environment::winter()),
         // The winter sun's shadows reach kilometres: filtered with one hardware sample, every
         // pixel of the valley's floor reads them (they are a mountain's, soft enough).
         if crate::field::long_shadows() {
@@ -203,16 +254,8 @@ pub fn scene_look() -> impl Bundle {
         },
         // Aerial perspective: far ridges fade into a pale blue haze. Solari does not apply it:
         // ray-traced cameras get `haze::Haze` instead (see `add_raytracing`).
-        DistanceFog {
-            color: Color::srgb(0.62, 0.72, 0.85),
-            directional_light_color: Color::srgba(1.0, 0.95, 0.85, 0.3),
-            directional_light_exponent: 20.0,
-            falloff: FogFalloff::from_visibility_colors(
-                crate::haze::VISIBILITY,
-                Color::srgb(0.40, 0.48, 0.60),
-                Color::srgb(0.75, 0.83, 0.95),
-            ),
-        },
+        fog(crate::environment::winter()),
+        ambient(crate::environment::winter()),
         crate::clouds::Clouds::default(),
         // A clean lens: a little glow round the sun and bright clouds, not a veil over the shadows.
         Bloom { intensity: 0.06, ..Bloom::NATURAL },
@@ -710,6 +753,39 @@ mod tests {
         let e = world.spawn(scene_look()).id();
         let bloom = world.get::<Bloom>(e).expect("a glow");
         assert!(bloom.intensity > 0.0 && bloom.intensity <= 0.08, "bloom {}", bloom.intensity);
+    }
+
+    /// The summer valley keeps its daylight picture: its grading and its pale haze as they were.
+    #[test]
+    fn summer_keeps_its_daylight_picture() {
+        let g = picture_profile(false);
+        assert_eq!((g.global.exposure, g.global.temperature), (0.0, 0.0));
+        assert_eq!((g.global.post_saturation, g.midtones.contrast), (1.08, 1.03));
+        let f = fog(false);
+        assert_eq!(f.color, Color::srgb(0.62, 0.72, 0.85));
+        assert_eq!(f.directional_light_color, Color::srgba(1.0, 0.95, 0.85, 0.3));
+        let mut world = World::new();
+        let e = world.spawn(scene_look()).id();
+        assert_eq!(
+            world.get::<bevy::render::view::ColorGrading>(e).unwrap().global.exposure,
+            0.0,
+            "the tests are summer"
+        );
+    }
+
+    /// Winter is blue hour: the picture held down, a deep blue fill from the sky (none in
+    /// summer), the haze a deeper blue, with blue well over red in it.
+    #[test]
+    fn winter_is_blue_hour() {
+        let g = picture_profile(true);
+        assert!((-3.0..=-1.5).contains(&g.global.exposure), "{} stops", g.global.exposure);
+        let (day, dusk) = (ambient(false), ambient(true));
+        assert_eq!(day.brightness, 0.0, "the summer sky's light is the atmosphere's alone");
+        let fill = dusk.color.to_linear();
+        assert!(dusk.brightness > 0.0 && fill.blue > 4.0 * fill.green && fill.green > fill.red, "{fill:?}");
+        let (day, dusk) = (fog(false).color.to_linear(), fog(true).color.to_linear());
+        assert!(dusk.blue > 1.6 * dusk.red, "the haze {dusk:?} is not blue");
+        assert!(dusk.blue < day.blue && dusk.red < 0.7 * day.red, "the haze {dusk:?} is not deeper than {day:?}");
     }
 
     /// P1 zooms the line-of-sight camera: all the way down is the widest view, all the way up the
