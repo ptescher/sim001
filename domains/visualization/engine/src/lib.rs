@@ -22,6 +22,7 @@ pub mod clouds;
 pub mod impostor;
 pub mod lakeside;
 
+pub mod facade;
 pub mod festive;
 pub mod field;
 pub mod foam;

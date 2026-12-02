@@ -18,25 +18,34 @@ pub const OVERHANG: f32 = 0.5;
 pub const BAY: f32 = 3.0;
 /// A storey (m).
 pub const STOREY: f32 = 2.8;
-/// The wall texture covers this many bays and storeys.
-pub const TILE_BAYS: f32 = 2.0;
-/// How many storeys a wall texture covers before it repeats: a lodge's covers its whole height,
-/// so the stone of its ground floor stays there.
-pub fn tile_storeys(look: Look) -> f32 {
-    if look == Look::Lodge { 6.0 } else { 2.0 }
-}
-
 /// How deep a lodge's balconies are: its long walls stand this far inside its box (m).
 pub const BALCONY: f32 = 1.4;
 /// A balcony's railing, this high (m).
 const RAILING: f32 = 1.0;
+/// The handrail on top of a balcony's balustrade: this high and this deep (m).
+const HANDRAIL: (f32, f32) = (0.07, 0.11);
+/// How high a balcony's balustrade of sawn boards stands, between its slab and its handrail (m).
+pub const BALUSTRADE: f32 = RAILING - HANDRAIL.0;
+
+/// A cell of a wall: its palette, what it shows, and what room the wall left for a window there.
+#[derive(Clone, Copy, Debug)]
+pub struct Cell {
+    pub palette: usize,
+    pub kind: crate::facade::Kind,
+    pub fit: crate::facade::Fit,
+}
 
 /// The meshes of one building, centred on its box.
 pub struct House {
     pub walls: Mesh,
     pub roof: Mesh,
-    /// A lodge's balconies and railings (empty on other houses).
+    /// A lodge's balconies: their slabs and handrails (empty on other houses).
     pub trim: Mesh,
+    /// Their balustrades of sawn boards: one face each, to be drawn from both sides with
+    /// [`crate::facade::balustrade_texture`] (empty on other houses).
+    pub rail: Mesh,
+    /// The walls' cells, as `facade` lays them.
+    pub cells: Vec<Cell>,
     /// The roof's edges, under the fascia: along the eaves and up the verges to the ridge (or round
     /// a flat roof). Where a string of lights hangs.
     pub edges: Vec<(Vec3, Vec3)>,
@@ -55,6 +64,12 @@ pub fn house_with(size: Vec3, pitch: f32) -> House {
 /// A building of `look`: a lodge's long walls stand back behind its balconies. With `snow` the
 /// roof carries a thick layer of it (the roof's own material is then the snow's).
 pub fn house_look(size: Vec3, pitch: f32, look: Look, snow: bool) -> House {
+    house_dressed(size, pitch, look, snow, 0)
+}
+
+/// The same, its facade dressed by `seed` (`facade::house_seed`): its palette, and which windows
+/// have their shutters shut or their rooms lit.
+pub fn house_dressed(size: Vec3, pitch: f32, look: Look, snow: bool, seed: u32) -> House {
     let (top, foot) = (size.y / 2.0, -size.y / 2.0);
     // Work along the ridge (a) and across it (c); `at` puts a point back in the box's frame.
     let along_x = size.x >= size.z;
@@ -74,26 +89,50 @@ pub fn house_look(size: Vec3, pitch: f32, look: Look, snow: bool) -> House {
         (lc, eaves)
     };
 
-    // Walls: four sides up to the eaves, and on a gable roof, the gable ends up to the ridge. The
-    // texture is laid in metres: along the wall from its corner, and up from its foot.
+    // Walls: four sides up to the eaves, and on a gable roof, the gable ends up to the ridge. Each
+    // wall is cut into cells a bay wide and a storey high, from its corner and its foot, and each
+    // cell is laid from its cell of the look's atlas (`facade`): a window where one fits, with
+    // shutters where they do too, its room lit or dark, in the house's palette.
     let mut w = GeoBuilder::default();
-    let (tw, th) = (TILE_BAYS * BAY, tile_storeys(look) * STOREY);
-    let uv = |along: f32, y: f32| Vec2::new(along / tw, 1.0 - (y - foot) / th);
-    for (s, out_a) in [(-1.0f32, true), (1.0, true), (-1.0, false), (1.0, false)] {
+    let pal = crate::facade::palette_of(seed);
+    let mut cells = vec![];
+    for (wall, (s, out_a)) in [(-1.0f32, true), (1.0, true), (-1.0, false), (1.0, false)].into_iter().enumerate() {
         // A wall at a = ±la (out_a) runs across c, else at c = ±lc it runs along a.
         let half = if out_a { lc } else { la };
         let corner = |t: f32, y: f32| if out_a { at(s * la, y, t) } else { at(t, y, s * lc) };
         let out = if out_a { at(s, 0.0, 0.0) } else { at(0.0, 0.0, s) };
-        let p0 = w.vert(corner(-half, foot), uv(0.0, foot));
-        let p1 = w.vert(corner(half, foot), uv(2.0 * half, foot));
-        let p2 = w.vert(corner(half, eaves), uv(2.0 * half, eaves));
-        let p3 = w.vert(corner(-half, eaves), uv(0.0, eaves));
-        w.quad(p0, p1, p2, p3, out);
-        if out_a && !flat && rise > 0.0 {
-            let peak = w.vert(corner(0.0, top), uv(half, top));
-            let l = w.vert(corner(-half, eaves), uv(0.0, eaves));
-            let r = w.vert(corner(half, eaves), uv(2.0 * half, eaves));
-            w.tri(l, r, peak, out);
+        let (len, eh, peak) = (2.0 * half, eaves - foot, top - foot);
+        let gable = out_a && !flat && rise > 0.0;
+        let outline: Vec<Vec2> = if gable {
+            vec![Vec2::ZERO, Vec2::new(len, 0.0), Vec2::new(len, eh), Vec2::new(half, peak), Vec2::new(0.0, eh)]
+        } else {
+            vec![Vec2::ZERO, Vec2::new(len, 0.0), Vec2::new(len, eh), Vec2::new(0.0, eh)]
+        };
+        let wall_top = |x: f32| if gable { eh + (peak - eh) * (1.0 - (x - half).abs() / half) } else { eh };
+        let high = if gable { peak } else { eh };
+        for j in 0..(high / STOREY).ceil() as usize {
+            for k in 0..(len / BAY).ceil() as usize {
+                let (x0, y0) = (k as f32 * BAY, j as f32 * STOREY);
+                let poly = clip(&outline, x0, x0 + BAY, y0, y0 + STOREY);
+                if poly.len() < 3 {
+                    continue;
+                }
+                let fit = crate::facade::fit(look, len, &wall_top, k, j);
+                let h = crate::facade::mix(crate::facade::mix(seed, wall as u32), (j * 64 + k) as u32);
+                let kind = crate::facade::choose(look, pal, fit, h);
+                let ground = j == 0;
+                let ids: Vec<u32> = poly
+                    .iter()
+                    .map(|p| {
+                        let uv = crate::facade::cell_uv(look, pal, kind, ground, p.x - x0, p.y - y0);
+                        w.vert(corner(p.x - half, p.y + foot), uv)
+                    })
+                    .collect();
+                for i in 1..ids.len() - 1 {
+                    w.tri(ids[0], ids[i], ids[i + 1], out);
+                }
+                cells.push(Cell { palette: pal, kind, fit });
+            }
         }
     }
 
@@ -165,22 +204,47 @@ pub fn house_look(size: Vec3, pitch: f32, look: Look, snow: bool) -> House {
     }
     // The balconies: a slab and a railing along each long side, on each storey above the ground
     // floor that the walls reach.
+    // Each balcony's balustrade is a face of sawn boards (their cut-outs in its texture) under a
+    // handrail, along its front and across its ends back to the wall.
     let mut t = GeoBuilder::default();
+    let mut b = GeoBuilder::default();
     if balconies {
         let (c0, c1) = (lc, roof_lc);
         let (a0, a1) = (-la + 0.3, la - 0.3);
+        let (rh, rd) = HANDRAIL;
         let mut floor = foot + STOREY;
         while floor + RAILING + 0.5 < eaves {
+            let (y0, y1) = (floor, floor + BALUSTRADE);
             for s in [-1.0f32, 1.0] {
                 let (lo, hi) = if s > 0.0 { (c0, c1) } else { (-c1, -c0) };
                 solid(&mut t, at, [a0, floor - 0.2, lo], [a1, floor, hi]);
-                let rail = if s > 0.0 { (c1 - 0.08, c1) } else { (-c1, -c1 + 0.08) };
-                solid(&mut t, at, [a0, floor, rail.0], [a1, floor + RAILING, rail.1]);
+                // The handrails: along the front and back along each end.
+                let front = if s > 0.0 { (c1 - rd, c1) } else { (-c1, -c1 + rd) };
+                solid(&mut t, at, [a0, y1, front.0], [a1, y1 + rh, front.1]);
+                for e in [a0, a1 - rd] {
+                    solid(&mut t, at, [e, y1, lo], [e + rd, y1 + rh, hi]);
+                }
+                // The boards: in the handrail's middle, along the front and across the ends.
+                let c = s * (c1 - rd / 2.0);
+                let uv = |d: f32, y: f32| Vec2::new(d / crate::facade::BALUSTER_REPEAT, 1.0 - (y - y0) / BALUSTRADE);
+                let face = |b: &mut GeoBuilder, p: [Vec3; 2], d: [f32; 2], out: Vec3| {
+                    let i = [
+                        b.vert(p[0] + Vec3::Y * y0, uv(d[0], y0)),
+                        b.vert(p[1] + Vec3::Y * y0, uv(d[1], y0)),
+                        b.vert(p[1] + Vec3::Y * y1, uv(d[1], y1)),
+                        b.vert(p[0] + Vec3::Y * y1, uv(d[0], y1)),
+                    ];
+                    b.quad(i[0], i[1], i[2], i[3], out);
+                };
+                face(&mut b, [at(a0, 0.0, c), at(a1, 0.0, c)], [0.0, a1 - a0], at(0.0, 0.0, s));
+                for (e, dir) in [(a0 + rd / 2.0, -1.0f32), (a1 - rd / 2.0, 1.0)] {
+                    face(&mut b, [at(e, 0.0, s * c0), at(e, 0.0, c)], [0.0, c1 - c0], at(dir, 0.0, 0.0));
+                }
             }
             floor += STOREY;
         }
     }
-    House { walls: w.build(), roof: r.build(), trim: t.build(), edges }
+    House { walls: w.build(), roof: r.build(), trim: t.build(), rail: b.build(), cells, edges }
 }
 
 /// A box from `lo` to `hi` in the house's (along, up, across) frame, `at` placing it.
@@ -201,23 +265,6 @@ fn solid(g: &mut GeoBuilder, at: impl Fn(f32, f32, f32) -> Vec3, lo: [f32; 3], h
         let ids: Vec<u32> = q.iter().map(|v| g.vert(*v, Vec2::ZERO)).collect();
         g.quad(ids[0], ids[1], ids[2], ids[3], mid - centre);
     }
-}
-
-/// The wall's albedo at `along` metres along the wall and `up` metres above its foot: plaster,
-/// a darker plinth, and in every bay of every storey a window in a light frame.
-pub fn wall_albedo(along: f32, up: f32) -> [f32; 3] {
-    let plaster = 0.82 * (0.93 + 0.07 * crate::terrain::fbm(along * 1.7, up * 1.7, 3));
-    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let Window { half_w, sill, head, frame } = PLASTER_WINDOW;
-    let v = if bx.abs() < half_w && (sill..head).contains(&sy) {
-        if bx.abs() > half_w - frame || sy < sill + frame || sy > head - frame { 0.85 } else { 0.05 }
-    } else if up < 0.4 {
-        0.6 * plaster
-    } else {
-        plaster
-    };
-    // Glass is a little blue, plaster a little warm.
-    if v < 0.1 { [v * 0.9, v, v * 1.15] } else { [v, v * 0.98, v * 0.93] }
 }
 
 /// A window in every bay of every storey: half its width, its sill and head above the storey's
@@ -250,91 +297,36 @@ pub fn stone_albedo(along: f32, up: f32) -> [f32; 3] {
     [v * 1.02, v, v * 0.95]
 }
 
-/// A lodge's wall at `along` and `up` metres: a stone ground floor, dark weathered timber boards
-/// above (laid upright), and big windows with dark frames.
-pub fn lodge_albedo(along: f32, up: f32) -> [f32; 3] {
-    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let Window { half_w, sill, head, frame } = LODGE_WINDOW;
-    if bx.abs() < half_w && (sill..head).contains(&sy) {
-        let edge = bx.abs() > half_w - frame || sy < sill + frame || sy > head - frame || bx.abs() < 0.03;
-        return if edge { [0.06, 0.05, 0.045] } else { [0.035, 0.04, 0.05] };
+/// `outline` (a convex polygon) cut to the rectangle from (`x0`, `y0`) to (`x1`, `y1`).
+fn clip(outline: &[Vec2], x0: f32, x1: f32, y0: f32, y1: f32) -> Vec<Vec2> {
+    let mut poly = outline.to_vec();
+    // Keep what is on the inner side of each edge: the point's value along the edge's normal.
+    let sides: [(Vec2, f32); 4] = [(Vec2::X, x0), (-Vec2::X, -x1), (Vec2::Y, y0), (-Vec2::Y, -y1)];
+    for (n, d) in sides {
+        let inside = |p: Vec2| p.dot(n) >= d - 1e-5;
+        let mut out = vec![];
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            if inside(p) {
+                out.push(p);
+            }
+            if inside(p) != inside(q) {
+                let t = (d - p.dot(n)) / (q - p).dot(n);
+                out.push(p + (q - p) * t);
+            }
+        }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
     }
-    if up < STOREY * 0.95 {
-        return stone_albedo(along, up);
+    // Drop repeated points, and slivers.
+    poly.dedup_by(|a, b| a.distance(*b) < 1e-4);
+    if poly.len() > 1 && poly[0].distance(poly[poly.len() - 1]) < 1e-4 {
+        poly.pop();
     }
-    let board = (along / 0.2).fract();
-    let seam = if board < 0.08 { 0.6 } else { 1.0 };
-    let grain = 0.85 + 0.25 * crate::terrain::fbm(along * 9.0, up * 0.8, 3);
-    let v = seam * grain;
-    [0.055 * v, 0.038 * v, 0.027 * v]
-}
-
-/// The lodge texture: two bays by [`tile_storeys`], laid once up the walls.
-pub fn lodge_texture() -> Image {
-    let (tw, th) = (TILE_BAYS * BAY, tile_storeys(Look::Lodge) * STOREY);
-    crate::mesh_util::texture(512, |u, v| lodge_albedo(u * tw, (1.0 - v) * th))
-}
-
-/// How brightly the room behind the glass is lit, 0 to 1, at `along` and `up` on a wall with
-/// windows `w` (0 off the glass). Of the texture's four windows one is dark and the others are lit
-/// more or less: rooms with the lamps on, and one without.
-pub fn window_light(along: f32, up: f32, w: Window) -> f32 {
-    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let inner = w.half_w - w.frame;
-    if bx.abs() >= inner || sy <= w.sill + w.frame || sy >= w.head - w.frame {
-        return 0.0;
-    }
-    let (bay, storey) = ((along / BAY).floor() as i32, (up / STOREY).floor() as i32);
-    let room = [1.0, 0.55, 0.8, 0.0][(bay + 2 * storey).rem_euclid(4) as usize];
-    // A lamp hangs in the middle of the room: the glass is brighter there.
-    let falloff = 1.0 - 0.35 * (bx / inner).powi(2) - 0.25 * ((sy - w.sill) / (w.head - w.sill) - 0.6).powi(2);
-    room * falloff
-}
-
-/// The windows' light, laid like [`wall_texture`] (for a material's emissive texture, tinted by
-/// its emissive colour).
-pub fn window_light_texture(w: Window, look: Look) -> Image {
-    let (tw, th) = (TILE_BAYS * BAY, tile_storeys(look) * STOREY);
-    crate::mesh_util::texture(if look == Look::Lodge { 512 } else { 256 }, |u, v| {
-        [window_light(u * tw, (1.0 - v) * th, w); 3]
-    })
-}
-
-/// The wall texture: `TILE_BAYS` bays by two storeys, repeated along every wall.
-pub fn wall_texture() -> Image {
-    let (tw, th) = (TILE_BAYS * BAY, 2.0 * STOREY);
-    crate::mesh_util::texture(256, |u, v| wall_albedo(u * tw, (1.0 - v) * th))
-}
-
-/// A chalet's wall at `along` metres along it and `up` above its foot: a stone ground floor,
-/// larch boards above with dark seams and grain, and windows with light frames between green
-/// shutters. (A material's base colour tints it, darker or lighter wood.)
-pub fn timber_albedo(along: f32, up: f32) -> [f32; 3] {
-    let (bx, sy) = (along.rem_euclid(BAY) - BAY / 2.0, up.rem_euclid(STOREY));
-    let Window { half_w, sill, head, frame } = TIMBER_WINDOW;
-    let window = bx.abs() < half_w && (sill..head).contains(&sy);
-    let shutter = !window && bx.abs() < half_w + 0.45 && (sill..head).contains(&sy);
-    if window {
-        let edge = bx.abs() > half_w - frame || sy < sill + frame || sy > head - frame;
-        return if edge { [0.80, 0.78, 0.72] } else { [0.04, 0.045, 0.06] };
-    }
-    if shutter {
-        return [0.07, 0.17, 0.09];
-    }
-    if up < STOREY * 0.95 {
-        return stone_albedo(along, up);
-    }
-    let board = (up / 0.24).fract();
-    let seam = if board < 0.07 { 0.55 } else { 1.0 };
-    let grain = 0.86 + 0.2 * crate::terrain::fbm(along * 0.9, up * 9.0, 3);
-    let v = seam * grain;
-    [0.30 * v, 0.17 * v, 0.08 * v]
-}
-
-/// The timber wall texture, laid like [`wall_texture`].
-pub fn timber_texture() -> Image {
-    let (tw, th) = (TILE_BAYS * BAY, 2.0 * STOREY);
-    crate::mesh_util::texture(256, |u, v| timber_albedo(u * tw, (1.0 - v) * th))
+    let area: f32 = (0..poly.len()).map(|i| poly[i].perp_dot(poly[(i + 1) % poly.len()])).sum::<f32>() / 2.0;
+    if area.abs() < 1e-3 { vec![] } else { poly }
 }
 
 #[cfg(test)]
@@ -448,17 +440,72 @@ mod tests {
         assert!(points(&house(size).trim).is_empty(), "a plain house has none");
     }
 
-    /// A lodge's wall texture is laid once up its walls (the stone of its ground floor does not
-    /// come back higher up).
+    /// A lodge's ground floor is stone, its floors above dark timber: the ground floor's cells
+    /// come from the atlas's ground-floor rows, the others not.
     #[test]
     fn a_lodge_has_stone_on_its_ground_floor_only() {
-        let h = house_look(Vec3::new(24.0, 16.0, 13.0), 32.0, Look::Lodge, false);
-        let Some(VertexAttributeValues::Float32x2(uv)) = h.walls.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
-        let v_min = uv.iter().map(|t| t[1]).fold(f32::MAX, f32::min);
-        assert!(v_min >= -0.01, "the texture repeats up the wall (v down to {v_min:.2})");
+        use crate::facade::{Kind, albedo};
         let lum = |c: [f32; 3]| (c[0] + c[1] + c[2]) / 3.0;
-        // Between windows: stone on the ground floor, dark timber on the third.
-        assert!(lum(lodge_albedo(0.1, 1.5)) > 1.5 * lum(lodge_albedo(0.1, 2.0 * STOREY + 1.5)));
+        for pal in 0..crate::facade::PALETTES {
+            let ground = albedo(Look::Lodge, pal, Kind::Blank, true, 0.1, 1.5);
+            let above = albedo(Look::Lodge, pal, Kind::Blank, false, 0.1, 1.5);
+            assert!(lum(ground) > 1.5 * lum(above), "{pal}: stone {ground:?}, timber {above:?}");
+        }
+        let h = house_dressed(Vec3::new(24.0, 16.0, 13.0), 32.0, Look::Lodge, false, 7);
+        let (pos, uv) = (points(&h.walls), uvs(&h.walls));
+        let (_, height) = crate::facade::atlas_size(Look::Lodge);
+        let rows = crate::facade::kinds(Look::Lodge).len() as f32;
+        let Some(bevy::mesh::Indices::U32(idx)) = h.walls.indices() else { panic!() };
+        for t in idx.as_chunks::<3>().0 {
+            let y = t.iter().map(|&i| pos[i as usize].y + 8.0).sum::<f32>() / 3.0;
+            let v = t.iter().map(|&i| uv[i as usize][1]).sum::<f32>() / 3.0;
+            let row = (v * height as f32 / crate::facade::CELL.1 as f32).floor();
+            assert_eq!(row < rows, y < STOREY, "a triangle {y:.2} m up uses row {row}");
+        }
+    }
+
+    fn uvs(m: &Mesh) -> Vec<[f32; 2]> {
+        match m.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(t)) => t.clone(),
+            _ => vec![],
+        }
+    }
+
+    /// Every triangle of a wall is laid from one cell of the atlas (none spans two), and the walls
+    /// are covered: their area is the box's sides and gables.
+    #[test]
+    fn walls_are_laid_a_cell_at_a_time() {
+        for look in [Look::Plain, Look::Chalet, Look::Lodge] {
+            let h = house_dressed(Vec3::new(13.0, 10.0, 10.5), 42.0, look, false, 3);
+            let (pos, uv) = (points(&h.walls), uvs(&h.walls));
+            let (w, ht) = crate::facade::atlas_size(look);
+            let Some(bevy::mesh::Indices::U32(idx)) = h.walls.indices() else { panic!() };
+            let mut area = 0.0;
+            let cell = |i: u32| {
+                let c = uv[i as usize];
+                let (cw, ch) = (crate::facade::CELL.0 as f32, crate::facade::CELL.1 as f32);
+                ((c[0] * w as f32 / cw).floor(), (c[1] * ht as f32 / ch).floor())
+            };
+            for t in idx.as_chunks::<3>().0 {
+                assert!(cell(t[0]) == cell(t[1]) && cell(t[1]) == cell(t[2]), "{look:?}: a triangle spans cells");
+                let p = |i: u32| pos[i as usize];
+                area += (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() / 2.0;
+            }
+            assert!(area > 2.0 * 13.0 * 5.0 && area < 2.0 * (13.0 + 10.5) * 10.0, "{look:?}: {area:.0} m2 of wall");
+            assert!(h.cells.iter().any(|c| c.kind.window()), "{look:?} has windows");
+        }
+    }
+
+    /// A lodge's balconies have balustrades of sawn boards (their own mesh) under a handrail.
+    #[test]
+    fn a_lodge_has_balustrades() {
+        let h = house_look(Vec3::new(30.0, 16.0, 14.0), 36.0, Look::Lodge, false);
+        let rail = points(&h.rail);
+        assert!(rail.len() >= 4 * 3 * 2, "{} points of balustrade", rail.len());
+        let lo = rail.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let hi = rail.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(hi - lo > 2.0 * STOREY, "balustrades on several storeys");
+        assert!(points(&house(HOME).rail).is_empty());
     }
 
     /// Snow lies thick on a roof in winter.
@@ -476,12 +523,14 @@ mod tests {
 
     #[test]
     fn walls_have_windows_a_storey_apart() {
+        use crate::facade::{Kind, Room, albedo};
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        // The middle of a window, and the plaster between windows and between storeys.
-        let glass = lum(wall_albedo(BAY / 2.0, 1.5));
-        let pier = lum(wall_albedo(0.1, 1.5));
-        let band = lum(wall_albedo(BAY / 2.0, STOREY - 0.1));
-        let upstairs = lum(wall_albedo(BAY / 2.0, STOREY + 1.5));
+        let wall = |x: f32, y: f32| albedo(Look::Plain, 0, Kind::Window(Room::Dark), y < STOREY, x, y % STOREY);
+        // A pane of a window, and the plaster between windows and between storeys.
+        let glass = lum(wall(BAY / 2.0 + 0.3, 1.5));
+        let pier = lum(wall(0.1, 1.5));
+        let band = lum(wall(BAY / 2.0, STOREY - 0.1));
+        let upstairs = lum(wall(BAY / 2.0 + 0.3, STOREY + 1.5));
         assert!(glass < 0.35 * pier, "glass {glass:.2} is dark against the plaster {pier:.2}");
         assert!(glass < 0.35 * band, "glass {glass:.2} is dark against the band {band:.2}");
         assert!((upstairs - glass).abs() < 0.1, "the next storey has a window too");

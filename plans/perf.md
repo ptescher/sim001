@@ -383,3 +383,24 @@ view adds, at `SIM001_SCALE=0.5` (`capture`'s draw stats, camera only):
 
 The sun's cascades change by a few batches at most. Frame times stayed at the 60 Hz cap while the
 machine was quiet. Builds from other sessions made the later timing runs noisy, for both builds.
+
+## House facades (house-facades)
+
+The houses' walls are cut into cells a bay wide and a storey high (`building::house_dressed`),
+each laid from one cell of its look's atlas (`facade`): a column per palette (timber, frame and
+shutter colours, the cut of the windows) and a row per kind of cell (blank wall, a window with its
+room dark, lit, curtained or lamp-lit, shutters open or shut), for the ground floor and the floors
+above. So each look has one wall material instead of three, and the lodges' balustrades are one
+more (alpha-masked sawn boards). The atlases are 1536 texels wide (chalets 4320 high, lodges 2160),
+the light atlases half that, made on every core at start (about 0.3 s more). Houses no longer share
+meshes (each has its own cells), which costs a few thousand vertices. `capture`'s draw stats at
+`SIM001_SCALE=0.5`, camera only, before → after:
+
+| View | winter batches | winter tris | summer batches | summer tris |
+| --- | --- | --- | --- | --- |
+| street `480,6,600,640,2,690,60` | 1 815 → 1 802 | 2 190k → 2 221k | 1 643 → 1 617 | 1 766k → 1 793k |
+| aerial `470,90,560,700,0,760,50` | 1 612 → 1 598 | 1 834k → 1 862k | 1 383 → 1 357 | 1 391k → 1 418k |
+| lane `585,1.7,962,640,4,982,60` | 1 302 → 1 294 | 1 324k → 1 327k | 1 231 → 1 229 | 1 233k → 1 239k |
+| close `618,1.7,978,630,5,967,50` | 1 556 → 1 537 | 2 366k → 2 378k | 1 441 → 1 428 | 2 090k → 2 105k |
+
+Every view stayed at the 60 Hz cap.
