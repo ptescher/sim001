@@ -170,7 +170,7 @@ pub fn metering_curve() -> AutoExposureCompensationCurve {
 /// A camera's standard picture: a little more colour and midtone contrast than the sensor saw.
 ///
 /// In winter it is blue hour, as in an aerial photo of a ski town at dusk: the picture is held
-/// down ([`BLUE_HOUR_EXPOSURE`] stops) and more saturated, and with the sky's blue fill
+/// down ([`BLUE_HOUR_EXPOSURE`] stops) and a little more saturated, and with the sky's blue fill
 /// ([`ambient`]) the snow in the mountain's shadow goes a deep blue and the town's lights glow
 /// gold against it. (A cooler white balance would tint the lights too.)
 pub fn picture_profile(winter: bool) -> bevy::render::view::ColorGrading {
@@ -179,7 +179,7 @@ pub fn picture_profile(winter: bool) -> bevy::render::view::ColorGrading {
     g.midtones.contrast = 1.03;
     if winter {
         g.global.exposure = BLUE_HOUR_EXPOSURE;
-        g.global.post_saturation = 1.3;
+        g.global.post_saturation = 1.15;
     }
     g
 }
@@ -192,12 +192,15 @@ pub const BLUE_HOUR_EXPOSURE: f32 = -2.4;
 /// a deep blue fill on top, the light of the sky after the sun has left the valley.
 pub fn ambient(winter: bool) -> bevy::light::AmbientLight {
     bevy::light::AmbientLight {
-        color: Color::srgb(0.08, 0.28, 1.0),
+        color: BLUE_HOUR_FILL_COLOUR,
         brightness: if winter { BLUE_HOUR_FILL } else { 0.0 },
         affects_lightmapped_meshes: true,
     }
 }
 
+/// The blue hour's fill: a cool blue leaning a little to cyan (hue about 215°), with almost no
+/// red, so the snow comes out blue and not violet.
+pub const BLUE_HOUR_FILL_COLOUR: Color = Color::srgb(0.03, 0.45, 1.0);
 /// How bright the blue hour's fill is (cd/m², before the camera's exposure).
 pub const BLUE_HOUR_FILL: f32 = 30_000.0;
 
@@ -786,6 +789,27 @@ mod tests {
         let (day, dusk) = (fog(false).color.to_linear(), fog(true).color.to_linear());
         assert!(dusk.blue > 1.6 * dusk.red, "the haze {dusk:?} is not blue");
         assert!(dusk.blue < day.blue && dusk.red < 0.7 * day.red, "the haze {dusk:?} is not deeper than {day:?}");
+    }
+
+    /// The hue (degrees) of a linear colour, as it shows in the picture.
+    pub(crate) fn hue(linear: Vec3) -> f32 {
+        let c = Color::linear_rgb(linear.x, linear.y, linear.z);
+        bevy::color::Hsla::from(c).hue
+    }
+
+    /// Snow in the mountain's shadow at blue hour is a cool blue leaning a little to cyan (hue
+    /// about 205° to 230°), not violet: white snow under the blue fill, after the picture's
+    /// saturation, which pulls each channel away from the grey of its luminance.
+    #[test]
+    fn shaded_snow_at_blue_hour_is_blue_not_violet() {
+        let fill = BLUE_HOUR_FILL_COLOUR.to_linear();
+        let snow = Vec3::new(fill.red, fill.green, fill.blue) * 0.9;
+        let lum = snow.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let s = picture_profile(true).global.post_saturation;
+        let seen = (Vec3::splat(lum) + (snow - Vec3::splat(lum)) * s).max(Vec3::ZERO);
+        let h = hue(seen);
+        assert!((205.0..=230.0).contains(&h), "the shaded snow's hue is {h:.0} deg");
+        assert!(s <= 1.2, "saturation {s} pushes the blue toward violet");
     }
 
     /// P1 zooms the line-of-sight camera: all the way down is the widest view, all the way up the

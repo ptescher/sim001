@@ -340,9 +340,9 @@ pub fn update_windsock(scene: Res<Scene>, mut socks: Query<&mut Transform, With<
 }
 
 /// The air the sky is drawn through: Earth's. At blue hour in winter it is clear, dry mountain
-/// air: less haze ([`WINTER_HAZE`] of the Mie term's), and the ozone layer's absorption of
-/// orange and green light, which turns the twilight sky deep blue, plays its full part
-/// ([`WINTER_OZONE`] times the default's).
+/// air: less haze ([`WINTER_HAZE`] of the Mie term's), and a little more of the ozone layer's
+/// absorption of orange and green light ([`WINTER_OZONE`] times the default's), so the sky's
+/// light on the snow is bluer. (The sky itself is painted at blue hour: `clouds::Twilight`.)
 pub fn air(winter: bool) -> ScatteringMedium {
     let mut m = ScatteringMedium::earth(256, 256);
     if winter {
@@ -362,7 +362,7 @@ pub fn air(winter: bool) -> ScatteringMedium {
 }
 
 pub const WINTER_HAZE: f32 = 0.3;
-pub const WINTER_OZONE: f32 = 3.0;
+pub const WINTER_OZONE: f32 = 1.5;
 
 /// Direction *towards* the sun: a mid-afternoon sun (38 deg) in the west-south-west. The views
 /// up the valley (north) are side-lit, so trees, buildings and ridges throw their shadows across
@@ -412,7 +412,7 @@ mod tests {
         }
         let (mie, ozone) = (1, 2);
         assert!(winter.terms[mie].scattering.x < earth.terms[mie].scattering.x, "no clearer");
-        assert!(winter.terms[ozone].absorption.y > 2.0 * earth.terms[ozone].absorption.y, "no more ozone");
+        assert!(winter.terms[ozone].absorption.y > 1.2 * earth.terms[ozone].absorption.y, "no more ozone");
     }
 
     #[test]

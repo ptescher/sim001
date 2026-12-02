@@ -83,6 +83,38 @@ pub struct Clouds {
     pub clip_from_world_prev: Mat4,
     /// 1 when the frame before drew this view at this size, so its clouds can be reused.
     pub history: u32,
+    /// The blue hour's sky (`Twilight`), pre-exposed radiance: at the horizon, and how much of
+    /// the sky it replaces (0 by day).
+    pub twilight_horizon: Vec3,
+    pub twilight: f32,
+    /// At the zenith, and the sun's side of the horizon (its warm glow).
+    pub twilight_zenith: Vec3,
+    pub twilight_glow_width: f32,
+    pub twilight_glow: Vec3,
+}
+
+/// The blue hour's sky, in winter: Bevy's atmosphere, with the sun a few degrees up and the
+/// picture held down for the town's lights, comes out a dark slate grey, olive near the horizon.
+/// At blue hour the sky is a luminous deep blue, lighter toward the horizon, with a faint warm
+/// glow only on the sun's side. The clouds' composite pass paints it where no ground is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Twilight {
+    /// Linear colours, pre-exposed radiance.
+    pub horizon: Vec3,
+    pub zenith: Vec3,
+    pub glow: Vec3,
+    /// How far round from the sun's azimuth the glow reaches (the power of its cosine).
+    pub glow_width: f32,
+}
+
+/// The winter sky at blue hour (None by day: the atmosphere's sky as it is).
+pub fn twilight(winter: bool) -> Option<Twilight> {
+    winter.then_some(Twilight {
+        horizon: Vec3::new(0.30, 0.62, 1.7),
+        zenith: Vec3::new(0.05, 0.13, 0.55),
+        glow: Vec3::new(1.8, 0.84, 0.36),
+        glow_width: 5.0,
+    })
 }
 
 /// At blue hour in winter the sky has cleared: a few clouds, the sky between them deep blue.
@@ -91,6 +123,7 @@ pub const WINTER_COVERAGE: f32 = 0.2;
 impl Default for Clouds {
     fn default() -> Self {
         let haze = crate::haze::Haze::default();
+        let tw = twilight(crate::environment::winter());
         Clouds {
             world_from_clip: Mat4::IDENTITY,
             camera: Vec3::ZERO,
@@ -118,6 +151,11 @@ impl Default for Clouds {
             drift_prev: Vec2::ZERO,
             clip_from_world_prev: Mat4::IDENTITY,
             history: 0,
+            twilight_horizon: tw.map_or(Vec3::ZERO, |t| t.horizon),
+            twilight: if tw.is_some() { 1.0 } else { 0.0 },
+            twilight_zenith: tw.map_or(Vec3::ZERO, |t| t.zenith),
+            twilight_glow_width: tw.map_or(1.0, |t| t.glow_width),
+            twilight_glow: tw.map_or(Vec3::ZERO, |t| t.glow),
         }
     }
 }
@@ -678,6 +716,23 @@ fn clouds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At blue hour the sky is a luminous deep blue (no olive or violet), lighter toward the
+    /// horizon, warm only on the sun's side; by day the atmosphere's sky is left as it is.
+    #[test]
+    fn the_blue_hour_sky_is_blue_lighter_at_the_horizon_and_warm_only_toward_the_sun() {
+        assert_eq!(twilight(false), None);
+        assert_eq!(Clouds::default().twilight, 0.0, "the tests are summer: no painted sky");
+        let t = twilight(true).expect("a blue hour sky");
+        let hue = |c: Vec3| bevy::color::Hsla::from(Color::linear_rgb(c.x, c.y, c.z)).hue;
+        for (name, c) in [("horizon", t.horizon), ("zenith", t.zenith)] {
+            assert!((205.0..=230.0).contains(&hue(c)), "the {name}'s hue is {:.0}", hue(c));
+        }
+        let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        assert!(lum(t.horizon) > 2.5 * lum(t.zenith), "no lighter toward the horizon");
+        assert!(t.glow.x > t.glow.y && t.glow.y > t.glow.z, "the sun's side is not warm: {:?}", t.glow);
+        assert!(t.glow_width >= 3.0, "the glow reaches all round the sky");
+    }
 
     /// The sim's usual view (half of a 5K window) keeps its half-size clouds; a full-size one
     /// marches no more of them.
