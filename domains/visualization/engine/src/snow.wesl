@@ -16,6 +16,7 @@ struct SnowParams {
     strength: vec4<f32>,
     cord: vec4<f32>,
     glint: vec4<f32>,
+    tracks: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> snow: SnowParams;
@@ -85,7 +86,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let cord_fade = 1.0 - smoothstep(snow.fade.z, snow.fade.w, dist);
     // Groomed, street, trodden, bare.
     let mask = textureSample(mask_texture, mask_sampler, in.uv);
-    let across = textureSample(line_texture, mask_sampler, in.uv).r;
+    let lines = textureSample(line_texture, mask_sampler, in.uv);
+    let across = lines.r;
+    let from_street = lines.g;
     let dpx = dpdx(p);
     let dpy = dpdy(p);
     let dacross = vec2(dpdx(across), dpdy(across));
@@ -95,6 +98,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Sampled before any branch: the samples need their neighbours' coordinates.
     let a = layer(p, snow.layer_a);
     let b = layer(p, snow.layer_b);
+    // Tyre tracks on the streets: worn through the packed snow to the dark, wet, glossy road, soft
+    // bands as wide as a pixel at the least (so they do not shimmer far off).
+    if mask.g > 0.01 && from_street < 4.5 {
+        let wander = (noise(p / 9.0 + vec2(3.0, -5.0)) - 0.5) * 2.0 * snow.tracks.w;
+        let soft = max(footprint, 0.06);
+        let half = snow.tracks.z;
+        let d = from_street + wander;
+        let t0 = 1.0 - smoothstep(half - 0.12, half + soft, abs(d - snow.tracks.x));
+        let t1 = 1.0 - smoothstep(half - 0.12, half + soft, abs(d - snow.tracks.y));
+        // Packed snow left in streaks in them.
+        let streak = smoothstep(0.65, 0.85, noise(p * 0.25 + vec2(7.0, -2.0))) * 0.3;
+        let track = max(t0, t1) * (1.0 - streak) * mask.g * (1.0 - step(4.0, from_street));
+        let grit = 0.9 + 0.2 * noise(p * 3.0);
+        pbr_input.material.base_color = vec4(
+            mix(pbr_input.material.base_color.rgb, vec3(0.065, 0.062, 0.060) * grit, track * 0.95),
+            pbr_input.material.base_color.a,
+        );
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.3, track);
+    }
+
     if fade > 0.0 {
         let snow_ = 1.0 - mask.a;
         // A slow noise mixes the layers and makes the snow lumpier in some places than others.
@@ -114,10 +137,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             if abs(det) > 1e-10 {
                 let g = vec2(dpy.y * dacross.x - dpx.y * dacross.y, -dpy.x * dacross.x + dpx.x * dacross.y) / det;
                 let dir = g / max(length(g), 1e-4);
-                let phase = across * snow.cord.x;
-                let aa = 1.0 - smoothstep(0.25, 0.55, footprint * snow.cord.x);
-                let rib = -snow.cord.y * TAU * snow.cord.x * sin(TAU * phase);
-                s += dir * rib * aa * mask.r * cord_fade * snow_;
+                // The ribs wave gently along the line, a few centimetres either way.
+                let wave = (noise(p * 0.35) - 0.5) * 0.8 + (noise(p * 1.3 + vec2(5.0, 9.0)) - 0.5) * 0.25;
+                let phase = across * snow.cord.x + wave;
+                // Each rib a little deeper or shallower than the next.
+                let depth = snow.cord.y * (0.45 + 1.1 * unit(hash(vec2(i32(floor(phase)), 7))));
+                // Now and then a skier's track wanders across them and smooths them out.
+                let ski = (1.0 - smoothstep(0.008, 0.03, abs(noise(p * 0.16 + vec2(3.0, 1.0)) - 0.5)))
+                    * smoothstep(0.55, 0.7, noise(p * 0.05 + vec2(11.0, 2.0)));
+                // Gone, slowly, where a pixel is wider than a rib.
+                let aa = 1.0 - smoothstep(0.1, 0.7, footprint * snow.cord.x);
+                let rib = -depth * TAU * snow.cord.x * sin(TAU * phase);
+                s += dir * rib * aa * mask.r * cord_fade * snow_ * (1.0 - 0.85 * ski);
             }
         }
 
@@ -126,7 +157,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let t = vec3(s.x, 0.0, s.y);
         pbr_input.N = normalize(n - (t - n * dot(n, t)));
 
-        // Wet in the tyre tracks and the slush: dark street is glossy.
+        // Wet in the slush: dark street is glossy.
         let lum = dot(pbr_input.material.base_color.rgb, vec3(0.2126, 0.7152, 0.0722));
         let wet = mask.g * (1.0 - smoothstep(0.05, 0.22, lum)) * fade;
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.32, wet);

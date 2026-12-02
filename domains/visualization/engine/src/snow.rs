@@ -32,8 +32,9 @@ use visualization_world::village;
 /// The detail is at full strength out to this far from the camera (m) and gone by [`FADE_END`].
 pub const FADE_START: f32 = 45.0;
 pub const FADE_END: f32 = 95.0;
-/// The corduroy lasts a little further: it still shows down a run at 60 m.
-pub const CORD_FADE_START: f32 = 70.0;
+/// The corduroy fades slowly, over a long way, so that no edge shows where it ends: still more
+/// than half there down a run at 60 m.
+pub const CORD_FADE_START: f32 = 35.0;
 pub const CORD_FADE_END: f32 = 95.0;
 
 /// The detail texture's size (texels), and the size of ground (m) its heights and slopes are made
@@ -58,9 +59,12 @@ pub const LAYERS: [Layer; 2] =
 /// many metres.
 pub const MIX_SCALE: f32 = 23.0;
 
-/// The snowcat's tiller combs ribs this far apart (m), this deep (m, crest to trough / 2).
+/// The snowcat's tiller combs ribs this far apart (m), about this deep (m, crest to trough / 2):
+/// shallow, so that they show mostly in grazing light. Each rib is a little deeper or shallower than
+/// the next, they wave gently along the line, and here and there a skier's track breaks them
+/// (`snow.wesl`).
 pub const CORD: f32 = 0.1;
-pub const CORD_DEPTH: f32 = 0.0035;
+pub const CORD_DEPTH: f32 = 0.0015;
 
 /// A grain of snow (m): the size of the cells that may glint.
 pub const GRAIN: f32 = 0.025;
@@ -127,19 +131,27 @@ pub fn repeat_distance(layers: &[Layer; 2], reach: f32, tolerance: f32) -> Optio
 
 /// The wheels' tracks, out from the middle of a street (m): two lanes, two wheels in each.
 pub const TRACKS: [f32; 2] = [1.15, 2.75];
-/// A tyre track's half width (m).
+/// A tyre track's half width (m), and how far the wheels wander from their line (m, either way).
 pub const TRACK_HALF: f32 = 0.26;
+pub const WANDER: f32 = 0.06;
 /// The slush along the kerb: this far in from the street's edge (m).
 pub const SLUSH: f32 = 0.9;
 
 /// How much of (x, z) is a tyre track in a street's snow, 0 to 1: the wheels keep to two lines in
-/// each lane, give or take a hand's breadth, and wear through to the dark wet road.
+/// each lane, give or take a hand's breadth, and wear through to the dark wet road. The shader
+/// draws them (`snow.wesl`'s `tyre_track`, from the distance to the street's middle the chunk's
+/// line map holds), as continuous soft bands at any texel size.
 pub fn tyre_track(x: f32, z: f32) -> f32 {
-    let d = village::street(x, z);
+    let wander = 2.0 * WANDER * crate::terrain::gradient_noise(x / 9.0 + 3.0, z / 9.0 - 5.0);
+    track_at(village::street(x, z), wander)
+}
+
+/// How much of a point `d` metres from a street's middle is a tyre track, with the wheels `wander`
+/// metres off their lines (as the shader).
+pub fn track_at(d: f32, wander: f32) -> f32 {
     if d > village::STREET_HALF_WIDTH {
         return 0.0;
     }
-    let wander = 0.12 * crate::terrain::gradient_noise(x / 9.0 + 3.0, z / 9.0 - 5.0);
     TRACKS
         .iter()
         .map(|&t| 1.0 - smoothstep(TRACK_HALF - 0.12, TRACK_HALF + 0.06, (d + wander - t).abs()))
@@ -159,22 +171,17 @@ pub fn slush(x: f32, z: f32) -> f32 {
 }
 
 /// The street's snow at (x, z), on top of the colour `c` of the ground under it, where `paved` of
-/// it (0 to 1) is street, square or car park: packed snow, darker where the wheels have worn tracks to
-/// the wet road and along the kerbs where the slush lies; on the square and in the car park, packed
-/// and trodden. `blade` is the ground's fine noise.
+/// it (0 to 1) is street, square or car park: packed snow, darker along the kerbs where the slush
+/// lies; on the square and in the car park, packed and trodden. `blade` is the ground's fine noise.
+/// The tyre tracks are drawn over it by the shader ([`tyre_track`]).
 pub fn street_snow(c: [f32; 3], x: f32, z: f32, paved: f32, blade: f32) -> [f32; 3] {
     if paved <= 0.0 {
         return c;
     }
     let mottle = 0.88 + 0.2 * crate::terrain::fbm(x / 2.2 + 7.0, z / 2.2 - 2.0, 2) + 0.06 * blade;
     let packed = [0.33 * mottle, 0.335 * mottle, 0.35 * mottle];
-    let wet = [0.065, 0.062, 0.060].map(|v| v * (0.9 + 0.2 * blade.abs()));
     let grey = [0.17, 0.16, 0.15].map(|v| v * mottle);
-    // Packed snow left in streaks in the tracks.
-    let streak = smoothstep(0.7, 0.85, crate::terrain::fbm(x / 4.0 + 7.0, z / 4.0 - 2.0, 2)) * 0.3;
-    let track = tyre_track(x, z) * (1.0 - streak);
-    let s = mix(packed, wet, track);
-    let s = mix(s, grey, slush(x, z) * 0.85);
+    let s = mix(packed, grey, slush(x, z) * 0.85);
     mix(c, s, paved * 0.95)
 }
 
@@ -207,14 +214,15 @@ pub fn kind(x: f32, z: f32, paved: f32, walk: f32, bare: f32) -> Kind {
 pub struct Surface {
     /// Groomed, street, trodden and bare (`Kind`), 0 to 1 each.
     pub mask: Image,
-    /// Where each point is across the snowcat's line (m), where any of the chunk is groomed.
+    /// Where each point is across the snowcat's line (m), and how far it is from the middle of a
+    /// street (m, up to [`NO_STREET`]), where any of the chunk is groomed or street.
     pub line: Option<Image>,
 }
 
 /// The mask's size per ring of chunks (texels).
 pub const MASK_RES: [u32; 5] = [512, 512, 256, 128, 128];
-/// The line map's size (texels): the line is straight or gently curved, so this is plenty.
-pub const LINE_RES: u32 = 256;
+/// The distance from a street the line map holds where there is none near (m).
+pub const NO_STREET: f32 = 40.0;
 
 /// A mask image from its texels.
 pub fn mask_image(texels: &[Kind], res: u32) -> Image {
@@ -231,14 +239,15 @@ pub fn mask_image(texels: &[Kind], res: u32) -> Image {
     img
 }
 
-/// A line image from its texels (m across the line; 0 off the runs).
-pub fn line_image(texels: &[f32], res: u32) -> Image {
-    let data = texels.iter().flat_map(|&v| f16_bits(v).to_le_bytes()).collect();
+/// A line image from its texels: (m across the snowcat's line, 0 off the runs; m from the middle of
+/// a street).
+pub fn line_image(texels: &[[f32; 2]], res: u32) -> Image {
+    let data = texels.iter().flatten().flat_map(|&v| f16_bits(v).to_le_bytes()).collect();
     let mut img = Image::new(
         Extent3d { width: res, height: res, depth_or_array_layers: 1 },
         TextureDimension::D2,
         data,
-        TextureFormat::R16Float,
+        TextureFormat::Rg16Float,
         RenderAssetUsages::default(),
     );
     img.sampler = clamped();
@@ -449,6 +458,8 @@ pub struct SnowParams {
     pub cord: Vec4,
     /// Glint gains (lamp, sky), and 2 unused.
     pub glint: Vec4,
+    /// The tyre tracks: the two lines out from a street's middle, their half width, the wander.
+    pub tracks: Vec4,
 }
 
 impl Default for SnowParams {
@@ -462,6 +473,7 @@ impl Default for SnowParams {
             strength: Vec4::new(OPEN, GROOMED, PACKED, TRODDEN),
             cord: Vec4::new(1.0 / CORD, CORD_DEPTH, GRAIN, GLINT_SHARE),
             glint: Vec4::new(GLINT_LAMP, GLINT_SKY, 0.0, 0.0),
+            tracks: Vec4::new(TRACKS[0], TRACKS[1], TRACK_HALF, WANDER),
         }
     }
 }
@@ -518,7 +530,10 @@ fn dress(
     let shared = match shared {
         Some(s) => Shared { detail: s.detail.clone(), no_line: s.no_line.clone() },
         None => {
-            let s = Shared { detail: images.add(detail_texture()), no_line: images.add(line_image(&[0.0], 1)) };
+            let s = Shared {
+                detail: images.add(detail_texture()),
+                no_line: images.add(line_image(&[[0.0, NO_STREET]], 1)),
+            };
             commands.insert_resource(Shared { detail: s.detail.clone(), no_line: s.no_line.clone() });
             s
         }
@@ -579,7 +594,13 @@ mod tests {
         assert!((0.3..0.8).contains(&fade(70.0)), "{}", fade(70.0));
         assert_eq!(fade(100.0), 0.0);
         assert_eq!(fade(400.0), 0.0);
-        assert_eq!(cord_fade(60.0), 1.0);
+        assert_eq!(cord_fade(30.0), 1.0);
+        assert!(cord_fade(60.0) > 0.5, "{}", cord_fade(60.0));
+        // Slowly: no step of more than a sixth over 5 m, so no edge shows.
+        for d in 0..20 {
+            let d = d as f32 * 5.0;
+            assert!(cord_fade(d) - cord_fade(d + 5.0) < 1.0 / 6.0, "at {d} m");
+        }
         assert_eq!(cord_fade(100.0), 0.0);
         // A corduroy rib is still two pixels or more at 60 m, across a 1920-pixel 50° view.
         let pixel = 60.0 * 2.0 * (25.0f32).to_radians().tan() / 1920.0;
@@ -682,23 +703,10 @@ mod tests {
         assert!(all > 1000, "{all} samples");
         let share = on as f32 / all as f32;
         assert!((0.12..0.4).contains(&share), "tracks over {share:.2} of the streets");
-        // Darker in a track than between the tracks.
-        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let (a, b) = v.streets[0];
-        let d = (b - a).normalize();
-        let m = (a + b) * 0.5;
-        let (mut track, mut between) = (vec![], vec![]);
-        for k in 0..60 {
-            let p = m + d * (k as f32 * 0.3 - 9.0);
-            for (o, out) in [(TRACKS[0], &mut track), (0.0, &mut between)] {
-                let q = p + d.perp() * o;
-                if tyre_track(q.x, q.y) > 0.9 || o == 0.0 {
-                    out.push(lum(street_snow([0.8; 3], q.x, q.y, 1.0, 0.0)));
-                }
-            }
-        }
-        let avg = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
-        assert!(!track.is_empty() && avg(&track) < 0.6 * avg(&between), "{} vs {}", avg(&track), avg(&between));
+        // The shader's tracks are continuous bands: across one, from nothing to full and back.
+        let across: Vec<f32> = (0..=100).map(|k| track_at(TRACKS[0] - 0.5 + k as f32 * 0.01, 0.0)).collect();
+        assert!(across[50] == 1.0 && across[0] == 0.0 && across[100] == 0.0);
+        assert!(across.windows(2).all(|w| (w[1] - w[0]).abs() < 0.15), "a hard edge");
     }
 
     /// Summer keeps its plain ground; so does the ray-traced view, which Solari draws only with

@@ -505,17 +505,19 @@ fn bake_surface(x0: f32, z0: f32, size: f32, res: u32) -> crate::snow::Surface {
         let paved = visualization_world::village::paved(x, z);
         crate::snow::kind(x, z, paved, walk(x, z, paved), bare(f))
     });
-    let n = crate::snow::LINE_RES;
-    let lines: Vec<Option<f32>> = (0..n * n)
+    // The snowcat's line across the runs, and how far from the middle of a street, per texel.
+    let n = res as usize;
+    let lines: Vec<(Option<f32>, f32)> = (0..n * n)
         .map(|k| {
             let (u, v) = ((k % n) as f32 + 0.5, (k / n) as f32 + 0.5);
-            crate::piste::groomed(x0 + u * size / n as f32, z0 + v * size / n as f32).map(|g| g.1)
+            let (x, z) = (x0 + u * size / n as f32, z0 + v * size / n as f32);
+            let street = visualization_world::village::street(x, z).min(crate::snow::NO_STREET);
+            (crate::piste::groomed(x, z).map(|g| g.1), street)
         })
         .collect();
-    let line = lines
-        .iter()
-        .any(Option::is_some)
-        .then(|| crate::snow::line_image(&lines.iter().map(|l| l.unwrap_or(0.0)).collect::<Vec<_>>(), n));
+    let any = lines.iter().any(|l| l.0.is_some() || l.1 < crate::snow::NO_STREET);
+    let line =
+        any.then(|| crate::snow::line_image(&lines.iter().map(|l| [l.0.unwrap_or(0.0), l.1]).collect::<Vec<_>>(), res));
     crate::snow::Surface { mask: crate::snow::mask_image(&mask, res), line }
 }
 
