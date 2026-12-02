@@ -876,7 +876,8 @@ mod tests {
                 let d = line_dist(&c, Vec2::new(x, z));
                 let was = crate::village::benched(x, z, crate::railway::graded(x, z, natural_height(x, z)));
                 if d > 16.0 {
-                    assert_eq!(ground_height(x, z), was, "the ground changed at ({x}, {z}), {d} m off");
+                    let now = crate::terrain::ground_untouched(x, z);
+                    assert_eq!(now, was, "the ground changed at ({x}, {z}), {d} m off");
                 } else {
                     near += 1;
                 }
