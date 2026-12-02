@@ -463,7 +463,9 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
                 // None on the loop over the meadows or on the sledging hill.
                 let on_trail = visualization_world::recreation::across(x, z)
                     .is_some_and(|(d, _)| d.abs() < size + visualization_world::recreation::TRACK_HALF_WIDTH + 1.0);
-                if on_trail || visualization_world::recreation::clearing(x, z) > 0.0 {
+                // Nor on the railway, its banks and cuttings.
+                let on_line = visualization_world::railway::clearing(x, z) > 0.0;
+                if on_trail || on_line || visualization_world::recreation::clearing(x, z) > 0.0 {
                     continue;
                 }
                 place(x, z, size, 0.35, k);

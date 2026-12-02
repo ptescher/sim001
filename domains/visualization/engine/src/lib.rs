@@ -41,6 +41,7 @@ pub mod outskirts;
 pub mod people;
 pub mod piste;
 pub mod pod;
+pub mod railway;
 pub mod recreation;
 pub mod rocks;
 pub mod rooftops;
@@ -201,6 +202,7 @@ impl Plugin for EnginePlugin {
         app.add_systems(Update, piste::move_chairs.in_set(EngineSet::Draw));
         app.add_systems(Update, lakeside::move_lakeside.in_set(EngineSet::Draw));
         app.add_systems(Update, (recreation::move_rounders, recreation::move_sledders).in_set(EngineSet::Draw));
+        app.add_systems(Update, railway::move_train.in_set(EngineSet::Draw));
         camera::camera_plugin(app);
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);

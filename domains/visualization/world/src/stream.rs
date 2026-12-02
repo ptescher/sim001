@@ -9,8 +9,8 @@
 //! floor is flat, and its water's surface is made to fall all the way (it never runs uphill),
 //! in steps where the slope is steep. The channel is cut into the ground ([`carved`], which
 //! `terrain::ground_height` applies to the natural ground: the physics and everything set on the
-//! ground see it). Where a street, a farm track or a footpath crosses it, a bridge carries it
-//! over ([`bridges`]); the road and track bridges are solid ([`buildings`]). Willows and alders
+//! ground see it). Where a street, a farm track, a footpath or the railway crosses it, a bridge
+//! carries it over ([`bridges`]); the road, track and railway bridges are solid ([`buildings`]). Willows and alders
 //! grow along its banks ([`shrubs`]) and the forest keeps out of its channel ([`clearing`]).
 //!
 //! Laid out once, the same every time. The engine's `stream` module draws the water and the
@@ -515,6 +515,8 @@ pub enum Carries {
     Track,
     /// A footpath: a timber footbridge with handrails.
     Path,
+    /// The railway: steel girders on stone abutments, the ballast on its deck.
+    Rail,
 }
 
 /// A bridge over the stream.
@@ -545,7 +547,7 @@ fn segment_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Option<Vec2> {
     ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then(|| a + r * t)
 }
 
-/// The bridges: one wherever a street, a farm track or a path crosses the stream.
+/// The bridges: one wherever a street, a farm track, a path or the railway crosses the stream.
 pub fn bridges() -> &'static [Bridge] {
     let Some(s) = stream() else { return &[] };
     BRIDGES.get_or_init(|| {
@@ -567,8 +569,32 @@ pub fn bridges() -> &'static [Bridge] {
             let trail = 2.0 * crate::trails::TRAIL_HALF_WIDTH + 0.6;
             lines.extend(m.trails.iter().map(|t| (t.points.clone(), Carries::Path, trail)));
         }
-        bridges_over(s, lines)
+        let mut out = bridges_over(s, lines);
+        // The railway's bridge is laid out with the line (its deck is the line's level, and the
+        // line is graded up to it), on the same rule for its length.
+        if let Some(r) = crate::railway::railway() {
+            let b = r.bridge;
+            out.push(Bridge {
+                at: r.at(b.along),
+                along: r.dir(b.along),
+                span: b.span,
+                width: RAIL_DECK_WIDTH,
+                deck: r.level_at(b.along),
+                carries: Carries::Rail,
+            });
+        }
+        out
     })
+}
+
+/// The width of the railway bridge's deck (m): the ballast and a walkway either side.
+pub const RAIL_DECK_WIDTH: f32 = 4.6;
+
+/// How long a bridge must be to cross the stream `n` running `along` (unit, x and z): long enough
+/// that its ends stand on the banks, past the channel's cut.
+pub fn span_over(n: &Node, along: Vec2) -> f32 {
+    let sin = along.perp_dot(n.dir).abs().max(0.35);
+    (2.0 * (n.half_width + BANK + 1.0) / sin).min(24.0)
 }
 
 /// A bridge wherever one of `lines` (each a polyline, what it carries and how wide) crosses the
@@ -586,9 +612,7 @@ fn bridges_over(s: &Stream, lines: Vec<(Vec<Vec2>, Carries, f32)>) -> Vec<Bridge
                     }
                     let along = (w[1] - w[0]).normalize();
                     let (_, n) = s.nearest(at).unwrap();
-                    // Long enough that its ends stand on the banks, past the channel's cut.
-                    let sin = along.perp_dot(n.dir).abs().max(0.35);
-                    let span = (2.0 * (n.half_width + BANK + 1.0) / sin).min(24.0);
+                    let span = span_over(&n, along);
                     let deck = [at + along * span / 2.0, at - along * span / 2.0]
                         .iter()
                         .map(|e| terrain::ground_height(e.x, e.y))
@@ -841,7 +865,7 @@ mod tests {
         assert!(wet * 100 < n.len(), "{wet} of {} banks are under the water", 2 * n.len());
     }
 
-    /// Away from the stream the ground is as it was.
+    /// Away from the stream the ground is as it was (but where the railway shapes it).
     #[test]
     fn the_ground_is_unchanged_away_from_the_stream() {
         let c = course();
@@ -850,7 +874,7 @@ mod tests {
             for j in -60..=60 {
                 let (x, z) = (i as f32 * 41.3 - 300.0, j as f32 * 37.7 + 600.0);
                 let d = line_dist(&c, Vec2::new(x, z));
-                let was = crate::village::benched(x, z, natural_height(x, z));
+                let was = crate::village::benched(x, z, crate::railway::graded(x, z, natural_height(x, z)));
                 if d > 16.0 {
                     let now = crate::terrain::ground_untouched(x, z);
                     assert_eq!(now, was, "the ground changed at ({x}, {z}), {d} m off");
