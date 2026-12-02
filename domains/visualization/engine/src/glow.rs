@@ -276,6 +276,13 @@ fn gather() -> Lights {
             });
         }
     }
+    // The station's lamps along its platform and its lantern by the door.
+    if let Some(r) = visualization_world::railway::railway() {
+        for l in crate::railway::station_lamps(r) {
+            let high = l.y - crate::terrain::ground_height(l.x, l.z);
+            lamps.push(Lamp { at: l.xz(), high, power: 0.9, reach: 14.0, colour: LAMP_LIGHT });
+        }
+    }
     let tree = crate::festive::tree_foot();
     lamps.push(Lamp { at: tree.xz(), high: 7.0, power: 0.8, reach: 20.0, colour: LAMP_LIGHT });
     if let Some(o) = visualization_world::farms::outskirts() {

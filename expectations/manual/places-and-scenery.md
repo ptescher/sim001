@@ -28,6 +28,14 @@ Hiking trails leave the ends of the farm tracks and climb the slopes, zig-zaggin
 
 A stream rises in a gully high on the south-western mountains, comes down the slope in small cascades with white water, wanders across the valley floor west of the airfield (well clear of the runway and its approaches) between gravel banks lined with willows and alders, and runs into the lake at the west end of the lakeside. A timber footbridge carries the shore path over its mouth and another carries a hiking trail over it; a road or farm track that crosses it gets a stone or timber bridge, solid for the drone. In winter its banks are under snow and, from the air, it is a dark winding line of open water with shelf ice along its edges and a snow bridge across it here and there.
 
+### The railway
+
+A single-track, metre-gauge regional line runs the length of the valley floor. It comes out of a tunnel with a stone portal in the western mountains, crosses the stream on a steel girder bridge on stone abutments, passes south of the airfield, crosses the road to the field and the south farm's track at level crossings, and goes back into the eastern mountains through another portal. It never climbs more than 3 % over 50 m: it runs on low banks where the floor dips and in cuttings where it rises. The track is grey ballast with timber sleepers and two rails, under an overhead wire hung from steel masts. At each level crossing the road rises over the rails between red-and-white barriers, with a St Andrew's cross and two red lights on each side.
+
+On the north edge of the town is a small station: a platform beside the track with benches, lamps and a timber shelter, a chalet-style station building, blue name boards that read SONNENALM, and a path down to the lane between the chalets. A short red train of three cars shuttles along the line. It stands at the station for a minute, runs into one tunnel, comes back, stops again and runs into the other. The barriers come down and the lights flash as it nears a crossing.
+
+In winter the line is ploughed: snow lies between the rails up to just under their heads, the plough's banks lie either side, and the station's windows, lamps and name boards are lit at dusk. The station building, the bridge and the tunnel portals are solid for the drone. The train, the masts and the wire are not.
+
 ## Real places
 
 Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:

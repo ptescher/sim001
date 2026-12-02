@@ -285,6 +285,8 @@ pub fn bank_lines() -> Vec<Vec<Vec3>> {
                         && village::path(q.x, q.y) < 0.2
                         && visualization_world::farms::track(q.x, q.y) < 0.2
                         && !village::indoors(q.x, q.y)
+                        // Not over the railway where the road crosses it.
+                        && visualization_world::railway::across(q.x, q.y).is_none_or(|(v, _)| v.abs() > 5.0)
                 });
                 if clear {
                     line.push(Vec3::new(p.x, crate::terrain::ground_height(p.x, p.y), p.y));
@@ -585,7 +587,7 @@ mod tests {
     }
 
     /// The plough leaves a bank of snow along each edge of the streets: never on the paving (a
-    /// junction, the square, the car park), across a footpath, nor in a house.
+    /// junction, the square, the car park), across a footpath or the railway, nor in a house.
     #[test]
     fn snow_banks_line_the_streets_and_keep_off_the_paving() {
         let banks = bank_lines();
@@ -596,6 +598,8 @@ mod tests {
             assert!(!village::indoors(p.x, p.z), "a bank in a house at {p}");
             assert!(village::path(p.x, p.z) < 0.2, "a bank across a path at {p}");
             assert!(visualization_world::farms::track(p.x, p.z) < 0.2, "a bank across a farm track at {p}");
+            let on_line = visualization_world::railway::across(p.x, p.z).is_some_and(|(v, _)| v.abs() < 4.0);
+            assert!(!on_line, "a bank across the railway at {p}");
         }
     }
 }
