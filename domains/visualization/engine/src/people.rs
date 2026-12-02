@@ -415,7 +415,7 @@ pub fn pose(crowd: &Crowd, m: &Motion, t: f32, ground: impl Fn(f32, f32) -> f32)
 // ---- the meshes ----
 
 /// A low-poly ellipsoid: `radii` along its own axes, turned by `rot`, about `centre`.
-fn ellipsoid(g: &mut GeoBuilder, centre: Vec3, radii: Vec3, rot: Quat) {
+pub(crate) fn ellipsoid(g: &mut GeoBuilder, centre: Vec3, radii: Vec3, rot: Quat) {
     const RINGS: usize = 5;
     const SEGS: usize = 8;
     let mut rows: Vec<Vec<u32>> = vec![];
@@ -441,14 +441,14 @@ fn ellipsoid(g: &mut GeoBuilder, centre: Vec3, radii: Vec3, rot: Quat) {
 }
 
 /// A limb from `a` to `b`, `r` thick (across, x and z of its own frame).
-fn limb(g: &mut GeoBuilder, a: Vec3, b: Vec3, r: Vec2) {
+pub(crate) fn limb(g: &mut GeoBuilder, a: Vec3, b: Vec3, r: Vec2) {
     let along = b - a;
     let rot = Quat::from_rotation_arc(Vec3::Y, along.normalize());
     ellipsoid(g, (a + b) / 2.0, Vec3::new(r.x, along.length() / 2.0 + r.x.min(r.y) * 0.5, r.y), rot);
 }
 
 /// A box from `lo` to `hi`.
-fn block(g: &mut GeoBuilder, lo: Vec3, hi: Vec3) {
+pub(crate) fn block(g: &mut GeoBuilder, lo: Vec3, hi: Vec3) {
     let corner = |m: u32| {
         Vec3::new(
             if m & 1 != 0 { hi.x } else { lo.x },
@@ -562,7 +562,7 @@ pub struct Stride {
 }
 
 /// Jackets in ski colours, and in summer in summer ones; trousers, hats, skin (sRGB).
-const JACKETS: [[f32; 3]; 10] = [
+pub(crate) const JACKETS: [[f32; 3]; 10] = [
     [0.80, 0.08, 0.06],
     [0.05, 0.25, 0.75],
     [0.95, 0.75, 0.05],
@@ -574,7 +574,7 @@ const JACKETS: [[f32; 3]; 10] = [
     [0.08, 0.08, 0.10],
     [0.45, 0.10, 0.70],
 ];
-const SHIRTS: [[f32; 3]; 8] = [
+pub(crate) const SHIRTS: [[f32; 3]; 8] = [
     [0.85, 0.85, 0.85],
     [0.15, 0.30, 0.60],
     [0.70, 0.20, 0.15],
@@ -584,9 +584,9 @@ const SHIRTS: [[f32; 3]; 8] = [
     [0.40, 0.60, 0.75],
     [0.75, 0.45, 0.50],
 ];
-const TROUSERS: [[f32; 3]; 5] =
+pub(crate) const TROUSERS: [[f32; 3]; 5] =
     [[0.04, 0.04, 0.05], [0.06, 0.08, 0.18], [0.25, 0.25, 0.27], [0.30, 0.05, 0.05], [0.20, 0.16, 0.12]];
-const HATS: [[f32; 3]; 6] = [
+pub(crate) const HATS: [[f32; 3]; 6] = [
     [0.85, 0.05, 0.05],
     [0.92, 0.92, 0.92],
     [0.05, 0.10, 0.35],
@@ -594,7 +594,7 @@ const HATS: [[f32; 3]; 6] = [
     [0.05, 0.40, 0.20],
     [0.9, 0.3, 0.6],
 ];
-const SKIN: [[f32; 3]; 4] = [[0.87, 0.68, 0.56], [0.76, 0.56, 0.42], [0.55, 0.38, 0.26], [0.35, 0.22, 0.15]];
+pub(crate) const SKIN: [[f32; 3]; 4] = [[0.87, 0.68, 0.56], [0.76, 0.56, 0.42], [0.55, 0.38, 0.26], [0.35, 0.22, 0.15]];
 
 /// The town's people (none if the place has no town).
 pub fn spawn_people(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {

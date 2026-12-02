@@ -219,6 +219,17 @@ fn encode_normal(slope: Vec2) -> [u8; 2] {
 
 /// Per-texel detail on top of the interpolated coarse fields.
 fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
+    fine_color_at(x, z, f, 0.0)
+}
+
+/// A flower speckle's cell (m): seven to the metre.
+const FLOWER_CELL: f32 = 1.0 / 7.0;
+
+/// [`fine_color`] for a texel `texel` metres across. Where a texel is wider than a flower's cell,
+/// one sample decides the whole texel: a single flower would be smeared over it into a pale blot
+/// half a metre or more across (which reads as a disc lying on the grass close up), so there the
+/// flowers only tint the meadow by how many of them the texel holds.
+fn fine_color_at(x: f32, z: f32, f: &[f32; NF], texel: f32) -> [f32; 3] {
     // Grass: four-tone alpine meadow green (deep, lush, sunny yellow-green, dry) mixed at
     // several scales, plus per-texel blade noise.
     let deep = [0.020, 0.070, 0.009];
@@ -266,7 +277,11 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
         let cell_x = (x * 7.0).floor() as i32;
         let cell_z = (z * 7.0).floor() as i32;
         let hsh = terrain::hash_pub(cell_x, cell_z);
-        if hsh < (0.03 + 0.16 * drift) * (1.0 - smoothstep(90.0, 150.0, f[F_H])) {
+        let odds = (0.03 + 0.16 * drift) * (1.0 - smoothstep(90.0, 150.0, f[F_H]));
+        let blur = smoothstep(FLOWER_CELL * 1.2, FLOWER_CELL * 2.0, texel);
+        // Their mean colour (mostly hawkweed, then daisies, then a few violets), by their share.
+        c = mix(c, [0.55, 0.42, 0.22], 0.85 * odds * blur);
+        if blur < 1.0 && hsh < odds {
             let pick = terrain::hash_pub(cell_x + 7, cell_z - 3) + (f[F_KIND] - 0.5) * 0.4;
             let flower = if pick < 0.45 {
                 [0.70, 0.40, 0.02]
@@ -275,7 +290,7 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
             } else {
                 [0.28, 0.08, 0.34]
             };
-            c = mix(c, flower, 0.85);
+            c = mix(c, flower, 0.85 * (1.0 - blur));
         }
     }
 
@@ -327,6 +342,10 @@ fn fine_color(x: f32, z: f32, f: &[f32; NF]) -> [f32; 3] {
     c = mix([lum, lum, lum], [c[0] * 1.25, c[1], c[2] * 0.9], 0.88);
     // The ski run, mown (under the snow in winter).
     c = crate::piste::paint_summer(c, x, z);
+    // The loop over the meadows, mown, worn bare down its middle (under the snow in winter).
+    if !crate::environment::winter() {
+        c = crate::recreation::paint_summer(c, x, z);
+    }
 
     // The village's asphalt streets and paved square, with gravel at their edges.
     let paved = visualization_world::village::paved(x, z);
@@ -373,6 +392,8 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, bla
     let c = mix(c, snow, cover);
     // The ski run, groomed, and ski tracks under the lift.
     let c = crate::piste::paint_winter(c, x, z);
+    // The cross-country trail and the sledging hill.
+    let c = crate::recreation::paint_winter(c, x, z);
     // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.
     let packed = smoothstep(0.62, 0.8, fbm(x / 3.0 + 7.0, z / 3.0 - 2.0, 2)) * 0.35;
     let road = mix(scale([0.10, 0.095, 0.09], 0.9 + 0.2 * blade.abs()), [0.55, 0.56, 0.58], packed);
@@ -418,7 +439,8 @@ fn bake_chunk(x0: f32, z0: f32, size: f32, res: u32) -> Vec<[f32; 3]> {
     if let Some(site) = terrain::real() {
         return bake_real(site, x0, z0, size, res);
     }
-    bake(x0, z0, size, res, [0.0; 3], fine_color)
+    let texel = size / res as f32;
+    bake(x0, z0, size, res, [0.0; 3], move |x, z, f| fine_color_at(x, z, f, texel))
 }
 
 /// The glow texture's size: 56 cm texels, as fine as a pool of light needs.
@@ -438,7 +460,7 @@ fn bake_glow(x0: f32, z0: f32, size: f32) -> Option<Vec<[f32; 3]>> {
         if e == [0.0; 3] {
             return e;
         }
-        let a = fine_color(x, z, f);
+        let a = fine_color_at(x, z, f, size / GLOW_TEX as f32);
         [0, 1, 2].map(|i| a[i] * e[i] / GLOW_HEADROOM)
     }))
 }
@@ -931,10 +953,12 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
     let path = 1.0 - smoothstep(0.6, 1.1, seg_dist(p, pilot, Vec2::new(34.0, 36.0)) + wobble);
     let pad = 1.0 - smoothstep(2.5, 4.5, p.distance(pilot) + wobble * 2.0);
     let rock = smoothstep(0.30, 0.45, slope) + smoothstep(180.0, 240.0, h);
-    let bare = path.max(pad).max(rock).clamp(0.0, 1.0);
+    // The loop over the meadows: worn bare down its middle, mown short either side.
+    let (worn, mown) = crate::recreation::mown(x, z);
+    let bare = path.max(pad).max(rock).max(worn).clamp(0.0, 1.0);
     let dryness = smoothstep(0.35, 0.75, fbm(x / 90.0 + 7.0, z / 90.0 - 3.0, 4));
     let meadow_h = 0.22 + 0.25 * fbm(x / 9.0, z / 9.0, 2);
-    let height = meadow_h + (0.075 - meadow_h) * field;
+    let height = meadow_h + (0.075 - meadow_h) * field.max(mown);
     // Grass grows in the light: in the gaps between the crowns, hardly under them.
     let density = (1.0 - bare) * (9.0 + 9.0 * field) * (1.0 - 0.25 * forest) * (1.0 - 0.9 * terrain::canopy(x, z));
     let drift = smoothstep(0.50, 0.75, fbm(x / 18.0 + 3.0, z / 18.0 - 8.0, 3)) * (1.0 - field) * (1.0 - forest);
@@ -1011,6 +1035,38 @@ mod tests {
     fn lum(x: f32, z: f32) -> f32 {
         let c = surface_color(x, z, terrain::ground_height(x, z), terrain::ground_normal(x, z));
         0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// Where a texel is much wider than a flower, no texel is a whole flower (a pale blot on the
+    /// grass close up); where it is about a flower's size, the flowers are speckles.
+    #[test]
+    fn coarse_texels_do_not_blot_the_meadow_with_flowers() {
+        let lum_at = |x: f32, z: f32, texel: f32| {
+            let c = fine_color_at(
+                x,
+                z,
+                &coarse_fields(x, z, terrain::ground_height(x, z), terrain::ground_normal(x, z)),
+                texel,
+            );
+            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        };
+        // Texels `spacing` apart, coloured as if `texel` wide.
+        let brightest = |spacing: f32, texel: f32| {
+            let mut all = vec![];
+            for i in 0..40 {
+                for j in 0..40 {
+                    all.push(lum_at(495.0 + i as f32 * spacing, 1180.0 + j as f32 * spacing, texel));
+                }
+            }
+            all.sort_by(f32::total_cmp);
+            (all[all.len() - 1], all[all.len() / 2])
+        };
+        let (top, median) = brightest(0.56, 0.56);
+        assert!(top < median * 1.8, "a flower blot {top:.3} on a meadow of {median:.3}");
+        let (top, median) = brightest(0.56, 0.0);
+        assert!(top > median * 2.5, "sampled as if fine, coarse texels are whole flowers ({top:.3} on {median:.3})");
+        let (top, median) = brightest(FLOWER_CELL, FLOWER_CELL);
+        assert!(top > median * 2.0, "no flower speckles close up ({top:.3} on {median:.3})");
     }
 
     /// The mean luminance of a `size` m square at (x, z): what a camera sees of it from far

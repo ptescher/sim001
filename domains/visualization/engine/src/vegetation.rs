@@ -460,6 +460,12 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
                 ((slope - 0.12) * 5.0).clamp(0.0, 1.0) * 0.6 + gradient_noise(x / 200.0, z / 200.0).max(0.0) * 0.25;
             if rnd(k, 32) < rocky {
                 let size = 2.5 + 9.0 * rnd(k, 33).powi(2) * (0.5 + slope);
+                // None on the loop over the meadows or on the sledging hill.
+                let on_trail = visualization_world::recreation::across(x, z)
+                    .is_some_and(|(d, _)| d.abs() < size + visualization_world::recreation::TRACK_HALF_WIDTH + 1.0);
+                if on_trail || visualization_world::recreation::clearing(x, z) > 0.0 {
+                    continue;
+                }
                 place(x, z, size, 0.35, k);
             }
         }

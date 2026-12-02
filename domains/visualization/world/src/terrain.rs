@@ -367,6 +367,7 @@ pub fn forest_density(x: f32, z: f32) -> f32 {
         - 3.0 * crate::farms::clearing(x, z)
         - 3.0 * crate::trails::clearing(x, z)
         - 3.0 * crate::stream::clearing(x, z)
+        - 3.0 * crate::recreation::clearing(x, z)
 }
 
 /// [`forest_density`] without the farms' clearings, by which the farms are laid out.
