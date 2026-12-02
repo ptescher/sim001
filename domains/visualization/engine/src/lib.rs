@@ -53,6 +53,7 @@ pub mod scenery;
 pub mod sensor;
 pub mod shade;
 pub mod skylight;
+pub mod snow;
 pub mod stream;
 pub mod streetscape;
 pub mod terrain_render;
@@ -213,6 +214,7 @@ impl Plugin for EnginePlugin {
         cards::cards_plugin(app);
         impostor::impostor_plugin(app);
         farglow::farglow_plugin(app);
+        snow::snow_plugin(app);
         rooftops::rooftops_plugin(app);
         shade::shade_plugin(app);
     }

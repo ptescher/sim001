@@ -213,6 +213,28 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 const PASS: f32 = 5.4;
 const RIB: f32 = 1.8;
 
+/// The groomed snow of the piste at (x, z), if (x, z) is near it: how much of it is groomed (0 to
+/// 1), and where it is across the snowcat's line (m, to the right looking down). The driver keeps to a line down
+/// the fall line, give or take, so the tiller's ribs run along it ([`crate::snow`] combs them in).
+pub fn groom(x: f32, z: f32) -> Option<(f32, f32)> {
+    let f = frame()?;
+    let p = Vec2::new(x, z);
+    if !f.near(p) {
+        return None;
+    }
+    let (u, v) = f.local(p);
+    Some((f.cover(u, v).max(0.0), u + 0.5 * gradient_noise(v / 110.0, 3.0)))
+}
+
+/// The groomed snow at (x, z) on the piste or any of the runs: the most groomed of them, as
+/// [`groom`].
+pub fn groomed(x: f32, z: f32) -> Option<(f32, f32)> {
+    match (groom(x, z), runs::groom(x, z)) {
+        (Some(a), Some(b)) => Some(if a.0 >= b.0 { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
 /// The snow on the piste and under the lift, given the snow `c` the ground has at (x, z): the run
 /// groomed in passes down the fall line, each pass ribbed and a little different from the next, a
 /// shaded seam where two passes meet, and brighter than the loose snow beside it; and a few ski
@@ -223,12 +245,10 @@ pub fn paint_winter(c: [f32; 3], x: f32, z: f32) -> [f32; 3] {
     if !f.near(p) {
         return c;
     }
-    let (u, v) = f.local(p);
     let mut c = c;
-    let cover = f.cover(u, v);
-    if cover > 0.0 {
-        // The driver keeps to a line, give or take.
-        let uu = u + 0.5 * gradient_noise(v / 110.0, 3.0) + PASS * 0.5;
+    if let Some((cover, line)) = groom(x, z).filter(|g| g.0 > 0.0) {
+        let (u, v) = f.local(p);
+        let uu = line + PASS * 0.5;
         let pass = (uu / PASS).floor();
         let at = uu / PASS - pass;
         let tone = 0.96 + 0.07 * terrain::hash_pub(pass as i32, 11);

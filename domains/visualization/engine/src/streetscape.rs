@@ -316,22 +316,61 @@ fn polylines(segments: &[(Vec2, Vec2)]) -> Vec<Vec<Vec2>> {
     out
 }
 
-/// The banks as one mesh: a low rounded ridge along each line.
+/// The banks are built of rings this far apart along their lines (m): close enough for the
+/// plough's chunks to show.
+const BANK_RING: f32 = 0.35;
+
+/// The chunks of snow the plough throws up, at (x, z) on a bank: how far (m) the bank's surface
+/// stands out from its smooth ridge there. Clods of a hand's breadth to half a metre, sharp-edged
+/// where they broke, on lumps of a metre or so.
+pub fn bank_lumps(x: f32, z: f32) -> f32 {
+    use crate::terrain::gradient_noise;
+    let clods = 0.2 * (0.35 - gradient_noise(x / 0.4 + 2.3, z / 0.4 - 7.1).abs() * 2.0);
+    let chips = 0.06 * (0.35 - gradient_noise(x / 0.15 - 4.4, z / 0.15 + 1.9).abs() * 2.0);
+    let swell = 0.07 * gradient_noise(x / 1.3 + 9.0, z / 1.3 + 4.0);
+    clods + chips + swell
+}
+
+/// The points along a line every [`BANK_RING`] metres or so.
+fn resample(line: &[Vec3]) -> Vec<Vec3> {
+    let mut out = vec![line[0]];
+    for w in line.windows(2) {
+        let n = (w[0].distance(w[1]) / BANK_RING).ceil().max(1.0) as usize;
+        out.extend((1..=n).map(|k| w[0].lerp(w[1], k as f32 / n as f32)));
+    }
+    out
+}
+
+/// The banks as one mesh: a low ridge along each line, its top rough with the plough's chunks.
 fn bank_mesh(lines: &[Vec<Vec3>]) -> Mesh {
     let mut g = GeoBuilder::default();
     // The ridge's section, out from its crest: (across, up).
-    let section = [(-1.0, 0.0), (-0.55, 0.75), (0.0, 1.0), (0.55, 0.75), (1.0, 0.0)];
+    let section = [
+        (-1.0, 0.0),
+        (-0.8, 0.4),
+        (-0.55, 0.75),
+        (-0.28, 0.94),
+        (0.0, 1.0),
+        (0.28, 0.94),
+        (0.55, 0.75),
+        (0.8, 0.4),
+        (1.0, 0.0),
+    ];
     for line in lines {
+        let line = resample(line);
         let mut prev: Option<Vec<u32>> = None;
         for (i, &p) in line.iter().enumerate() {
             let along = (line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)]).normalize_or_zero();
             let across = Vec3::new(-along.z, 0.0, along.x).normalize_or_zero();
             let ring: Vec<u32> = section
                 .iter()
-                .map(|&(x, y)| {
+                .map(|&(x, y): &(f32, f32)| {
                     let q = p + across * x * BANK_HALF_WIDTH;
+                    // Chunky on top, the feet sitting on the ground.
+                    let lump = bank_lumps(q.x, q.z) * y.powf(0.7);
+                    let q = q + across * x.signum() * lump * 0.4;
                     let ground = crate::terrain::ground_height(q.x, q.z) - 0.05;
-                    g.vert(Vec3::new(q.x, ground + y * BANK_HIGH, q.z), Vec2::ZERO)
+                    g.vert(Vec3::new(q.x, ground + y * BANK_HIGH + lump, q.z), Vec2::ZERO)
                 })
                 .collect();
             if let Some(r) = &prev {
@@ -601,5 +640,36 @@ mod tests {
             let on_line = visualization_world::railway::across(p.x, p.z).is_some_and(|(v, _)| v.abs() < 4.0);
             assert!(!on_line, "a bank across the railway at {p}");
         }
+    }
+
+    /// A plough's bank is not a smooth ridge: its top is rough with chunks of snow a hand's breadth
+    /// to half a metre across, standing out several centimetres, so that its faces turn this way and
+    /// that from one ring of the mesh to the next.
+    #[test]
+    fn snow_banks_have_rough_chunky_tops() {
+        let banks = bank_lines();
+        let line = banks.iter().max_by_key(|l| l.len()).unwrap();
+        let mesh = bank_mesh(std::slice::from_ref(line));
+        let pos = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let nrm = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap() {
+            bevy::mesh::VertexAttributeValues::Float32x3(n) => n.clone(),
+            _ => unreachable!(),
+        };
+        // The crest: the middle of each ring of nine.
+        let crest: Vec<(Vec3, Vec3)> =
+            (4..pos.len()).step_by(9).map(|k| (Vec3::from(pos[k]), Vec3::from(nrm[k]))).collect();
+        assert!(crest.len() > 40, "{} rings", crest.len());
+        let above: Vec<f32> =
+            crest.iter().map(|(p, _)| p.y + 0.05 - crate::terrain::ground_height(p.x, p.z) - BANK_HIGH).collect();
+        let mean = above.iter().sum::<f32>() / above.len() as f32;
+        let spread = (above.iter().map(|a| (a - mean).powi(2)).sum::<f32>() / above.len() as f32).sqrt();
+        assert!(spread > 0.035, "the crest stands {spread:.3} m in and out of a smooth ridge");
+        assert!(above.iter().all(|a| a.abs() < 0.35), "a chunk sticks out over 35 cm");
+        // Its faces turn: the crest's normal leans over 10° from the vertical at many rings.
+        let leaning = crest.iter().filter(|(_, n)| n.angle_between(Vec3::Y) > 10f32.to_radians()).count();
+        assert!(leaning * 3 > crest.len(), "only {leaning} of {} rings lean", crest.len());
+        // From one ring to the next it changes: chunks, not a long swell.
+        let step: f32 = above.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / (above.len() - 1) as f32;
+        assert!(step > 0.02, "the crest changes only {step:.3} m from ring to ring");
     }
 }
