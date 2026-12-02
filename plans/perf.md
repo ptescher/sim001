@@ -303,3 +303,83 @@ the pictures are the same, the smoke included (its quads keep the normals they h
 
 Next: the camera's own draws in the high view (the houses, a mesh a size, and the bulbs, 330 k
 triangles of spheres), and the summer valley's street in the woods.
+
+## The houses and the bulbs (2026-12-01, branch town-perf-2)
+
+The views (`--at`, as in the winter-town section): `aerial=470,90,560,700,0,760,50`
+`high=300,300,400,700,0,800,55` `low=590,35,640,640,0,720,55` `street=480,6,600,640,2,690,60`.
+
+First, what each part could save at most, at `SIM001_SCALE=2` with them left out (winter, alternating
+runs): without the houses the high view drew 400 fewer batches, without any bulbs 330 k fewer
+triangles, and each was worth well under a millisecond (about 0.5 ms for the bulbs; the runs swung
+by 4 ms with another session's load, so no closer than that). The houses have almost no
+triangles (a dozen thousand for the whole town), so a distance LOD of their detail has nothing to
+take: their windows and frames are in the textures, and only the lodges' balconies are geometry.
+What they cost is draws: one entity a wall, a roof and a balcony, each of its own size, about 450.
+
+What changed:
+
+- **Houses merged by material into the town's tiles** (`mesh_util::ByMaterial`, `field`): every
+  house is placed into one world-frame mesh a material (walls of each look and tint, the roofs, the
+  balconies), cut into the 128 m tiles of #204. About 450 entities → about 100 (93 at the aerial
+  view, 117 at the high), the same triangles. The shade takes whole tiles out of the shadow maps
+  as before.
+- **Far bulbs as tetrahedra** (`festive::far_bulb_mesh`): the bulbs are tiled by the bulb, each
+  tile drawn twice with an abrupt `VisibilityRange` on its box's middle: octahedra (8 triangles)
+  nearer than 320 m, tetrahedra (4) beyond. Past 320 m from a tile's middle every bulb of it is
+  under a pixel at full scale (a test checks it, gold bulbs included), so only how much of the
+  screen a bulb covers shows: the tetrahedra reach `sqrt(3/2)` further, which makes their surface
+  (four times their mean shadow) the octahedra's. The far ones are not ray traced. Holiday-light
+  triangles at the high view: 328 k → 164 k.
+
+Rejected: fewer bulbs far off (a string's gaps show at 1 px), points (Metal draws them one pixel
+whatever the scale), and impostor billboards (a shader for half of 0.5 ms).
+
+Mean ms a frame at `SIM001_SCALE=2`, winter, four alternating pairs (before → after; another
+session's simulator shared the GPU, and its runs swing the means by 3-5 ms, so only the quiet runs
+are worth comparing):
+
+| View | mean of 4 | pair by pair |
+| --- | --- | --- |
+| aerial | 17.2 → 17.1 | 18.0/17.8, 17.4/17.2, 16.6/16.7, 16.7/16.7 (at the 60 Hz cap in quiet runs) |
+| high | 19.4 → 19.3 | 20.4/20.1, 19.2/19.2, 19.0/18.9, 19.1/18.8 |
+| low | 17.5 → 17.4 | 18.2/18.1, 17.7/17.1, 17.1/17.1, 17.1/17.1 |
+| street | 18.4 → 18.1 | 19.2/19.1, 18.8/17.8, 17.8/17.7, 17.9/17.7 |
+
+The gain is small, about 0.1-0.3 ms, at the edge of the noise. The valley's three pairs moved with
+the load (its street 17.9 → 21.7 over the runs, before and after alike); its high and aerial views
+stay at the 60 Hz cap. What the views draw, before → after:
+
+| | aerial | high | low | street |
+| --- | --- | --- | --- | --- |
+| winter camera entities | 3 760 → 3 544 | 5 103 → 4 802 | 2 743 → 2 592 | 4 076 → 3 871 |
+| winter batches | 1 720 → 1 505 | 2 231 → 1 939 | 1 443 → 1 294 | 1 866 → 1 669 |
+| winter triangles | 1.81 → 1.78 M | 2.36 → 2.20 M | 1.48 → 1.48 M | 2.14 → 2.12 M |
+| valley batches | 1 479 → 1 283 | 1 938 → 1 672 | 1 228 → 1 095 | 1 690 → 1 512 |
+
+The pictures at `SIM001_SCALE=0.5` are the same, the lights at dusk included: the differences are
+the moving cars, walkers and smoke, as between two runs of the same build (0.01-0.1 % of pixels
+off by more than 48 levels, either way), and the count of bright pixels in the high and aerial
+views is the same within a run's noise.
+
+So the houses and the bulbs were not where the high view's time goes. What is left there is the
+unnamed 1.4 M triangles (terrain, trees, impostors) and the town furniture (190 tiles, 0.36 M).
+
+## Shops on the main street (town-shops)
+
+The ground floors round the square and along the main street became shops (`village::Shopfront`,
+`furniture/shops.rs`): fronts, names, awnings, hanging signs, café tables, racks and tubs. They are
+built with the rest of the furniture, one mesh a material cut into the 128 m tiles. Every small
+part goes into a second mesh of its material that casts no shadow (`Parts::quiet`). Only the
+awnings, the name boards and the parasols cast shadows. These are the batches and triangles each
+view adds, at `SIM001_SCALE=0.5` (`capture`'s draw stats, camera only):
+
+| View | winter batches | winter tris | summer batches | summer tris |
+| --- | --- | --- | --- | --- |
+| street `480,6,600,640,2,690,60` | 1 664 → 1 729 | 2 116k → 2 127k | 1 508 → 1 565 | 1 685k → 1 701k |
+| east_row `698,1.7,754,735,1.6,744,60` | 1 681 → 1 721 | 1 438k → 1 445k | 1 676 → 1 700 | 1 360k → 1 369k |
+| konditorei `675,1.7,742,691,1.4,733,55` | 1 603 → 1 624 | 1 611k → 1 620k | 1 574 → 1 590 | 1 460k → 1 468k |
+| west `576,1.7,703,545,1.6,692,60` | 2 235 → 2 270 | 3 594k → 3 599k | 2 176 → 2 201 | 3 485k → 3 486k |
+
+The sun's cascades change by a few batches at most. Frame times stayed at the 60 Hz cap while the
+machine was quiet. Builds from other sessions made the later timing runs noisy, for both builds.

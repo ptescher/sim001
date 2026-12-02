@@ -311,7 +311,7 @@ pub fn spawn_stations(
         emissive: if festive { LinearRgba::rgb(300.0, 260.0, 200.0) } else { LinearRgba::rgb(0.5, 0.45, 0.4) },
         ..default()
     });
-    let letters = images.add(crate::furniture::lettering(&WORDS, 7.0, [0.95, 0.95, 0.92], [0.02, 0.07, 0.28]));
+    let letters = images.add(crate::furniture::lettering(&WORDS, 1, 7.0, 1024, [0.95, 0.95, 0.92], [0.02, 0.07, 0.28]));
     let sign = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(letters.clone()),
