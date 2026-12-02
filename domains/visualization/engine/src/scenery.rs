@@ -84,27 +84,24 @@ pub fn spawn_scenery(
             rt(meshes.add(sea.build()), water_mat, Transform::from_xyz(0.0, terrain::water_level(), 0.0)),
         ));
     } else {
-        // Frozen, the snow's wind ripples and grain on their own UVs (metres / 12).
-        let snow_normals = frozen.then(|| images.add(snow_ripples()));
         for (centre, radius) in terrain::lakes() {
             let water = meshes.add(lake_mesh(centre, radius, frozen));
-            let mat = match &snow_normals {
-                Some(normals) => {
-                    // Frozen and snowed on: the snow, the cleared ice, the cracks and the lakeside's
-                    // tracks painted over the whole lake (see `frozen`).
-                    let (colour, rough) = crate::frozen::textures(centre, radius, crate::frozen::TEXELS);
-                    materials.add(StandardMaterial {
-                        base_color_texture: Some(images.add(colour)),
-                        metallic_roughness_texture: Some(images.add(rough)),
-                        perceptual_roughness: 1.0,
-                        metallic: 0.0,
-                        reflectance: 0.35,
-                        normal_map_texture: Some(normals.clone()),
-                        normal_map_channel: bevy::mesh::UvChannel::Uv1,
-                        ..default()
-                    })
-                }
-                None => water_mat.clone(),
+            let mat = if frozen {
+                // Frozen and snowed on: the snow and its drifts, the swept ice, the cracks and the
+                // lakeside's tracks painted over the whole lake, untiled (see `frozen`).
+                let (colour, rough, normals) = crate::frozen::textures(centre, radius, crate::frozen::TEXELS);
+                materials.add(StandardMaterial {
+                    base_color_texture: Some(images.add(colour)),
+                    metallic_roughness_texture: Some(images.add(rough)),
+                    perceptual_roughness: 1.0,
+                    metallic: 0.0,
+                    // Snow and dusted ice: a dull sheen, no glare off the low sun.
+                    reflectance: 0.25,
+                    normal_map_texture: Some(images.add(normals)),
+                    ..default()
+                })
+            } else {
+                water_mat.clone()
             };
             commands.spawn((Water(mat.clone()), rt(water, mat, Transform::from_xyz(0.0, terrain::WATER_LEVEL, 0.0))));
         }
@@ -177,8 +174,8 @@ fn pebble_texture() -> Image {
 /// A lake (the Alpine Valley's, or one of the Towers valley's two): a flat grid at the water level
 /// (the shore hides its edges), with the colour under the surface in its vertices.
 ///
-/// Frozen, its colour is all in the frozen lake's texture instead: UV 0 lays that over
-/// [`crate::frozen::extent`], UV 1 tiles the snow's ripples.
+/// Frozen, its colour is all in the frozen lake's textures instead: UV 0 lays them over
+/// [`crate::frozen::extent`].
 fn lake_mesh(c: Vec2, radius: f32, frozen: bool) -> Mesh {
     if frozen {
         return frozen_lake_mesh(c, radius);
@@ -218,13 +215,11 @@ fn frozen_lake_mesh(c: Vec2, radius: f32) -> Mesh {
     let (lo, side) = crate::frozen::extent(c, radius);
     let n = 160u32;
     let mut b = crate::mesh_util::GeoBuilder::default();
-    let mut grain_uv = Vec::new();
     for j in 0..=n {
         for i in 0..=n {
             let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
             let (x, z) = (c.x - half + 2.0 * half * u, c.y - half + 2.0 * half * v);
             b.vert(Vec3::new(x, 0.0, z), (Vec2::new(x, z) - lo) / side);
-            grain_uv.push([x / 12.0, z / 12.0]);
         }
     }
     let row = n + 1;
@@ -234,26 +229,7 @@ fn frozen_lake_mesh(c: Vec2, radius: f32) -> Mesh {
             b.quad(k, k + row, k + row + 1, k + 1, Vec3::Y);
         }
     }
-    let mut mesh = b.build();
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, grain_uv);
-    mesh
-}
-
-/// Snow on the ice: low ripples blown across the wind, and a fine grain. Tiles every 12 m.
-fn snow_ripples() -> Image {
-    let waves: Vec<(f32, f32, f32, f32)> = (0..10)
-        .map(|k| {
-            // Mostly along one way (the wind's), a little spread.
-            let a = 0.35 + (hash(k, 7) - 0.5) * 0.5;
-            let f = 4.0 + (hash(k, 8) * 8.0).floor();
-            ((a.cos() * f).round(), (a.sin() * f).round(), hash(k, 9) * TAU, 1.0 / f)
-        })
-        .collect();
-    normal_map(1024, 9.0, move |u, v| {
-        let ripple = waves.iter().map(|&(kx, ky, ph, amp)| amp * (TAU * (kx * u + ky * v) + ph).sin()).sum::<f32>();
-        let grain = hash((u * 512.0) as u32, (v * 512.0) as u32 + 1000);
-        ripple * 0.008 + grain * 0.0008
-    })
+    b.build()
 }
 
 /// Ripples drift across the sea.
