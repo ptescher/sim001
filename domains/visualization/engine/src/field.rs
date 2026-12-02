@@ -203,8 +203,10 @@ pub fn spawn_world(
         perceptual_roughness: 0.7,
         ..default()
     });
-    type HouseMeshes = (Handle<Mesh>, Handle<Mesh>, Option<Handle<Mesh>>, Vec<(Vec3, Vec3)>);
-    let mut houses: std::collections::HashMap<[i32; 5], HouseMeshes> = Default::default();
+    // Houses of the same size share their meshes; placed, the houses of a material are merged and
+    // cut into the town's tiles (`model::spawn_tiled`): a few dozen draws for the whole town.
+    let mut shapes: std::collections::HashMap<[i32; 5], crate::building::House> = Default::default();
+    let mut houses = crate::mesh_util::ByMaterial::default();
     let winter = crate::environment::winter();
     let mut bulbs = crate::festive::Bulbs::default();
     for b in terrain::buildings() {
@@ -245,21 +247,21 @@ pub fn spawn_world(
         };
         let size = (b.size * 10.0).round().as_ivec3();
         let key = [size.x, size.y, size.z, pitch.round() as i32, b.look as i32];
-        let (walls, top, trim, edges) = houses.entry(key).or_insert_with(|| {
-            let h = crate::building::house_look(size.as_vec3() / 10.0, pitch, b.look, winter);
-            let trim = (b.look == terrain::Look::Lodge).then(|| meshes.add(h.trim));
-            (meshes.add(h.walls), meshes.add(h.roof), trim, h.edges)
-        });
-        let (walls, top, trim) = (walls.clone(), top.clone(), trim.clone());
+        let h = shapes
+            .entry(key)
+            .or_insert_with(|| crate::building::house_look(size.as_vec3() / 10.0, pitch, b.look, winter));
         let at = Transform::from_translation(b.center).with_rotation(rot);
         if festive {
-            bulbs.house(edges, &at, pick);
+            bulbs.house(&h.edges, &at, pick);
         }
-        commands.spawn(rt(walls, wall, at));
-        commands.spawn(rt(top, roof, at));
-        if let Some(trim) = trim {
-            commands.spawn(rt(trim, balcony.clone(), at));
+        houses.add(&wall, &h.walls, at);
+        houses.add(&roof, &h.roof, at);
+        if b.look == terrain::Look::Lodge {
+            houses.add(&balcony, &h.trim, at);
         }
+    }
+    for (mat, mesh) in houses.into_parts() {
+        crate::model::spawn_tiled(commands, meshes, mesh, &mat, Name::new("houses"));
     }
 
     // ---- the village's tower and lift (its houses are buildings, above) ----

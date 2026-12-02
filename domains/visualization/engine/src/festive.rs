@@ -3,12 +3,15 @@
 //! star in the square, and lamp posts along the streets and round the square with garlands of
 //! lights strung between them.
 //!
-//! A bulb is a small glowing octahedron. All the bulbs of a colour are one mesh, in the world's
-//! frame (thousands of them, too small to be worth culling one house at a time), and none casts a
-//! shadow.
+//! A bulb is a small glowing octahedron. The bulbs of a colour are one mesh a town tile, in the
+//! world's frame (thousands of them, too small to be worth culling one house at a time), and none
+//! casts a shadow. A tile far enough off that its bulbs are under a pixel draws them as
+//! tetrahedra covering as much of the screen: half the triangles, the same picture.
 
+use crate::mesh_util::TOWN_TILE;
 use crate::mesh_util::{GeoBuilder, finish};
 use crate::model::rt;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use visualization_world::village::{self, CENTRE, SQUARE_RADIUS, STREET_HALF_WIDTH};
@@ -130,6 +133,39 @@ fn bulb_mesh(points: &[Vec3], r: f32) -> Mesh {
     g.build()
 }
 
+/// How much further a far bulb's corners reach than a near one's: a tetrahedron's surface is then
+/// the octahedron's, so on average it covers as much of the screen (`sqrt(3/2)`).
+const FAR_REACH: f32 = 1.224_744_9;
+
+/// One mesh of tetrahedra, one round each point: the bulbs far off, where each is under a pixel
+/// and only how much of the screen it covers shows (half the triangles of [`bulb_mesh`]).
+fn far_bulb_mesh(points: &[Vec3], r: f32) -> Mesh {
+    let corners =
+        [Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0)]
+            .map(|c| c / 3f32.sqrt() * r * FAR_REACH);
+    let mut g = GeoBuilder::default();
+    for &p in points {
+        let v = corners.map(|c| g.vert(p + c, Vec2::ZERO));
+        for (a, b, c, away) in [(0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 3, 1), (1, 2, 3, 0)] {
+            g.tri(v[a], v[b], v[c], -corners[away]);
+        }
+    }
+    g.build()
+}
+
+/// The bulbs a camera this far from their tile's middle draws as tetrahedra (m): past it every
+/// bulb of the tile is under a pixel at full scale (`far_bulbs_take_over_where_a_bulb_is_under_a_pixel`).
+const FAR_BULBS: f32 = 320.0;
+
+/// Points by the town tile they are in (`mesh_util::tiles`' squares).
+fn by_tile(points: &[Vec3]) -> std::collections::BTreeMap<(i32, i32), Vec<Vec3>> {
+    let mut out: std::collections::BTreeMap<(i32, i32), Vec<Vec3>> = Default::default();
+    for p in points {
+        out.entry(((p.x / TOWN_TILE).floor() as i32, (p.z / TOWN_TILE).floor() as i32)).or_default().push(*p);
+    }
+    out
+}
+
 fn glow(materials: &mut Assets<StandardMaterial>, c: [f32; 3], glow: f32) -> Handle<StandardMaterial> {
     materials.add(StandardMaterial {
         base_color: Color::srgb(0.05, 0.05, 0.05),
@@ -146,19 +182,31 @@ pub fn spawn_bulbs(
     materials: &mut Assets<StandardMaterial>,
     bulbs: &Bulbs,
 ) {
+    // A tile is drawn near or far by how far its middle is from the camera.
+    let near = VisibilityRange { use_aabb: true, ..VisibilityRange::abrupt(0.0, FAR_BULBS) };
+    let far = VisibilityRange { use_aabb: true, ..VisibilityRange::abrupt(FAR_BULBS, f32::INFINITY) };
     for (i, (points, c)) in bulbs.at.iter().zip(COLOURS).enumerate() {
         if points.is_empty() {
             continue;
         }
         let (radius, bright) = if i == GOLD { (GOLD_BULB, GOLD_GLOW) } else { (BULB, BULB_GLOW) };
         let glow = glow(materials, c, bright);
-        crate::model::spawn_tiled(
-            commands,
-            meshes,
-            bulb_mesh(points, radius),
-            &glow,
-            (Name::new("holiday lights"), NotShadowCaster),
-        );
+        for tile in by_tile(points).values() {
+            commands.spawn((
+                rt(meshes.add(bulb_mesh(tile, radius)), glow.clone(), Transform::IDENTITY),
+                Name::new("holiday lights"),
+                NotShadowCaster,
+                near.clone(),
+            ));
+            // Not ray traced: the near bulbs give the light there.
+            commands.spawn((
+                Mesh3d(meshes.add(far_bulb_mesh(tile, radius))),
+                MeshMaterial3d(glow.clone()),
+                Name::new("holiday lights far"),
+                NotShadowCaster,
+                far.clone(),
+            ));
+        }
     }
 }
 
@@ -384,6 +432,71 @@ mod tests {
             let up = p.y - tree.pos.y;
             assert!((0.25 * tree.height..=tree.height + 0.3).contains(&up), "a bulb {up:.1} m up");
             assert!(p.xz().distance(tree.pos.xz()) < 0.3 * tree.height, "a bulb out of the crown");
+        }
+    }
+
+    /// A shape's surface area: a convex one's shadow, averaged over every direction, is a quarter of
+    /// it (Cauchy).
+    fn area(m: &Mesh) -> f32 {
+        let p = m.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap();
+        let i: Vec<usize> = m.indices().unwrap().iter().collect();
+        i.chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(p[t[k]]));
+                (b - a).cross(c - a).length() / 2.0
+            })
+            .sum()
+    }
+
+    /// Far off, where a bulb is under a pixel, it is a tetrahedron: half the triangles of the
+    /// octahedron, and as big on the screen on average (it lights as many pixels).
+    #[test]
+    fn a_far_bulb_has_half_the_triangles_and_covers_as_much() {
+        let points = [Vec3::ZERO, Vec3::new(5.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 7.0)];
+        let near = bulb_mesh(&points, BULB);
+        let far = far_bulb_mesh(&points, BULB);
+        let tris = |m: &Mesh| m.indices().unwrap().len() / 3;
+        assert_eq!(tris(&near), 8 * points.len());
+        assert_eq!(tris(&far), 4 * points.len(), "a far bulb is four triangles");
+        let (a, b) = (area(&near), area(&far));
+        assert!((b / a - 1.0).abs() < 0.01, "the far bulbs' area {b:.4} against the near ones' {a:.4}");
+        // Each far bulb stays where its bulb hangs.
+        let p = far.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap();
+        for (k, c) in points.iter().enumerate() {
+            let centre = p[4 * k..4 * k + 4].iter().map(|v| Vec3::from(*v)).sum::<Vec3>() / 4.0;
+            assert!(centre.distance(*c) < 1e-4, "bulb {k} centred at {centre}");
+            assert!(p[4 * k..4 * k + 4].iter().all(|v| Vec3::from(*v).distance(*c) < 2.0 * BULB));
+        }
+    }
+
+    /// The bulbs are drawn a town tile at a time, each tile near and far, every bulb in one tile.
+    #[test]
+    fn every_bulb_falls_in_one_tile() {
+        let mut b = Bulbs::default();
+        b.string(Vec3::new(-300.0, 5.0, 10.0), Vec3::new(300.0, 5.0, 200.0), 0.3, Palette::Many);
+        let tiles = by_tile(&b.at[0]);
+        assert!(tiles.len() >= 5, "{} tiles", tiles.len());
+        assert_eq!(tiles.values().map(Vec::len).sum::<usize>(), b.at[0].len());
+        for ((x, z), pts) in &tiles {
+            for p in pts {
+                assert_eq!(((p.x / TOWN_TILE).floor() as i32, (p.z / TOWN_TILE).floor() as i32), (*x, *z));
+            }
+        }
+    }
+
+    /// A far tile's nearest bulb is under a pixel at full scale, where the far bulbs take over.
+    #[test]
+    fn far_bulbs_take_over_where_a_bulb_is_under_a_pixel() {
+        // The farthest a bulb of a tile can be from its tile's middle, and a pixel's size at full
+        // scale (900 pixels over the view's 55 degrees; `SIM001_SCALE=2` doubles them).
+        let reach = TOWN_TILE / 2.0 * std::f32::consts::SQRT_2;
+        let pixel = |d: f32| d * 2.0 * (55f32.to_radians() / 2.0).tan() / 900.0;
+        for r in [BULB, GOLD_BULB] {
+            assert!(
+                2.0 * r < pixel(FAR_BULBS - reach),
+                "a bulb of {r} m is {:.2} px",
+                2.0 * r / pixel(FAR_BULBS - reach)
+            );
         }
     }
 
