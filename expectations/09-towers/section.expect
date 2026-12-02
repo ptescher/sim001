@@ -530,6 +530,29 @@ Vocabulary:
   Event: the computer commander of Blue plays for 15 seconds
     Say: wait 15 seconds while the computer commander gives its orders, once each second
 
+  # A person who flies a drone of a team that the computer commands (28-pilots.expect). The
+  # pilot's drone flies at 20 m/s from a point 200 m in front of the Blue base, at 50 m.
+  State: the flyer of the second Blue drone is the computer | a person
+    Set: a person: start `towers_app --fly blue:2`. The cockpit takes the seat of the second Blue drone
+  Event: the computer commander of Blue decides for the first time
+    Say: wait for the first decision of the computer commander, when the game starts
+  State: the mission of the second Blue drone is empty | a tower to take
+    Shows: a tower to take: the cockpit of the second Blue drone shows the order to take a tower, with the bearing and the distance of the tower
+  Event: the pilot of the second Blue drone flies toward the east tower for 6 seconds
+    Say: fly toward the east tower for 6 seconds
+  Event: the pilot of the second Blue drone turns toward the east tower for 3 seconds
+    Say: turn toward the east tower, and fly that way for 3 seconds
+  Event: the pilot of the second Blue drone flies toward the west tower for 6 seconds
+    Say: fly toward the west tower for 6 seconds
+  Event: the pilot of the second Blue drone flies toward the east tower, and the Red scout comes near the Blue home tower
+    Say: fly toward the east tower for 6 seconds. Then an enemy drone comes near your home tower
+  State: the Blue drones sent to the east tower are 0..5
+    Shows: 1: one Blue drone has the order to take the east tower
+  State: the Blue drones sent to the west tower are 0..5
+    Shows: 1: one Blue drone has the order to take the west tower
+  State: the Blue drones sent to the Blue home tower are 0..5
+    Shows: 1: one Blue drone has the order to take the Blue home tower
+
   # A whole game on the game server, with an ArduPlane SITL for each drone (the server's report).
   State: the drones in AGENT mode are 0..10
     Shows: 10: the report of the server says `RESULT in_agent=10`. All ten drones flew the game in AGENT mode

@@ -124,6 +124,14 @@ pub struct Commander {
     heed_taskings: bool,
     /// It brings home a drone that reports a fault it cannot work with (events).
     heed_faults: bool,
+    /// The drones a person flies.
+    piloted: Vec<bool>,
+    /// For each piloted drone, where its pilot flies that is not its objective, and since when
+    /// (game time, s).
+    straying: Vec<Option<(Order, f32)>>,
+    /// For each piloted drone, the decision of its pilot that the commander took as its objective,
+    /// while the pilot keeps to it.
+    decided: Vec<Option<Order>>,
 }
 
 impl Commander {
@@ -151,6 +159,9 @@ impl Commander {
             hand: None,
             heed_taskings: true,
             heed_faults: true,
+            piloted: vec![false; n],
+            straying: vec![None; n],
+            decided: vec![None; n],
         }
         .with_lookahead(std::env::var("SIM001_LOOKAHEAD").as_deref() != Ok("0"))
     }
@@ -253,6 +264,47 @@ impl Commander {
         self.orders[k] = order;
     }
 
+    /// The drones a person flies, by their numbers in the team.
+    pub fn set_piloted(&mut self, drones: Vec<usize>) {
+        for (k, p) in self.piloted.iter_mut().enumerate() {
+            *p = drones.contains(&k);
+        }
+    }
+
+    /// Looks where each piloted drone flies (see [`pilot_intent`]). A pilot who flies to a place
+    /// other than the objective for [`PILOT_GRACE`] has decided: that place is the drone's order,
+    /// and the drones of the team that were sent to the same tower are free again. The decision
+    /// holds while the pilot keeps to it.
+    fn watch_pilots(&mut self, view: &TeamView) {
+        for k in 0..self.orders.len() {
+            let intent =
+                if self.piloted[k] && view.drones[k].linked { pilot_intent(&self.rules, view, k) } else { None };
+            if self.decided[k].is_some() && self.decided[k] != intent {
+                self.decided[k] = None;
+            }
+            self.straying[k] = match (intent, self.straying[k]) {
+                (Some(i), _) if Some(i) == self.orders[k] => None,
+                (Some(i), Some((s, since))) if s == i => Some((s, since)),
+                (Some(i), _) => Some((i, view.time)),
+                (None, _) => None,
+            };
+            if let Some((i, since)) = self.straying[k]
+                && view.time - since >= PILOT_GRACE
+            {
+                self.orders[k] = Some(i);
+                self.decided[k] = Some(i);
+                self.straying[k] = None;
+                if let Order::Take(_) = i {
+                    for (j, o) in self.orders.iter_mut().enumerate() {
+                        if j != k && !self.piloted[j] && *o == Some(i) {
+                            *o = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The order drone `k` has.
     pub fn order(&self, k: usize) -> Option<Order> {
         self.orders.get(k).copied().flatten()
@@ -280,6 +332,9 @@ impl Commander {
         };
         let dt = self.last.map_or(0.0, |t| (view.time - t).max(0.0));
         self.last = Some(view.time);
+        self.watch_pilots(view);
+        // A pilot's decision is kept: the commander does not call the drone away from it.
+        let pinned: Vec<bool> = (0..self.orders.len()).map(|k| self.decided[k].is_some()).collect();
         for k in 0..self.orders.len() {
             if let Some(Order::Take(t)) = self.orders[k] {
                 let tower = &view.towers[t];
@@ -353,7 +408,7 @@ impl Commander {
         // Keep the orders that still make sense.
         for (k, o) in self.orders.iter_mut().enumerate() {
             let keep = match *o {
-                _ if !linked[k] => true,
+                _ if !linked[k] || pinned[k] => true,
                 Some(Order::Take(t)) => up[k] && (!ours(t) || threatened(t)),
                 _ => false,
             };
@@ -392,7 +447,9 @@ impl Commander {
         let nearest = |orders: &[Option<Order>], t: usize, any: bool| {
             view.drones
                 .iter()
-                .filter(|d| up[d.k] && !away[d.k][t] && (orders[d.k].is_none() || (any && !advised[d.k])))
+                .filter(|d| {
+                    up[d.k] && !away[d.k][t] && !pinned[d.k] && (orders[d.k].is_none() || (any && !advised[d.k]))
+                })
                 .min_by(|a, b| a.at.distance(view.towers[t].at).total_cmp(&b.at.distance(view.towers[t].at)))
                 .map(|d| d.k)
         };
@@ -420,6 +477,7 @@ impl Commander {
                     let candidates = view.drones.iter().filter(|d| {
                         up[d.k]
                             && !away[d.k][t]
+                            && !pinned[d.k]
                             && self.orders[d.k] != Some(Order::Take(t))
                             && view.time + d.at.distance(view.towers[t].at) / CRUISE < task.until - 30.0
                     });
@@ -490,7 +548,9 @@ impl Commander {
                 .min_by(|&&a, &&b| view.towers[a].at.distance(at).total_cmp(&view.towers[b].at.distance(at)));
             *order = spare.map(|&t| Order::Take(t));
         }
-        let free: Vec<bool> = (0..self.orders.len()).map(|k| up[k] && charge[k].is_none()).collect();
+        // A drone that a person flies takes no advice: the advisors' model would fly it as ordered.
+        let free: Vec<bool> =
+            (0..self.orders.len()).map(|k| up[k] && charge[k].is_none() && !self.piloted[k]).collect();
         self.hand = Some(Hand { orders: self.orders.clone(), free: free.clone(), away: away.clone() });
         if !self.advisors.is_empty() || !self.late.is_empty() || !self.proposals.is_empty() {
             self.take_advice(view, free, away);
@@ -574,6 +634,45 @@ impl Commander {
     }
 }
 
+/// A tower within this angle of a pilot's course (degrees) is the one the pilot flies to.
+pub const PILOT_CONE: f32 = 30.0;
+/// A pilot slower than this (m/s) shows nothing by the course.
+pub const PILOT_SLOW: f32 = 5.0;
+/// A pilot who flies to a place other than the objective for this long (s) has decided: the
+/// commander takes it as the objective.
+pub const PILOT_GRACE: f32 = 5.0;
+
+/// What the commander thinks the person who flies drone `k` does, from the map: the tower whose
+/// circle the drone is in; else, if it flies at least [`PILOT_SLOW`], the tower (or the base) within
+/// [`PILOT_CONE`] of its course that the course passes nearest. None for a drone on the ground, a slow one, or one that flies
+/// toward nothing.
+pub fn pilot_intent(rules: &Rules, view: &TeamView, k: usize) -> Option<Order> {
+    let d = view.drones.get(k)?;
+    if d.phase != Phase::Flying {
+        return None;
+    }
+    if let Some(t) = view.towers.iter().position(|t| d.at.distance(t.at) <= rules.circle_radius) {
+        return Some(Order::Take(t));
+    }
+    if d.vel.length() < PILOT_SLOW {
+        return None;
+    }
+    let course = d.vel.normalize();
+    let places = view.towers.iter().enumerate().map(|(t, tw)| (Order::Take(t), tw.at));
+    let places = places.chain(std::iter::once((Order::Home, rules.base(view.team))));
+    // How near the course passes each place in the cone; of two it passes as near (within half a
+    // circle), the nearer place: the drone gets there first.
+    let tie = rules.circle_radius / 2.0;
+    places
+        .filter_map(|(o, at)| {
+            let to = at - d.at;
+            let off = course.angle_to(to.normalize_or_zero()).abs();
+            (to.length() > 1.0 && off.to_degrees() <= PILOT_CONE).then_some((o, to.length() * off.sin(), to.length()))
+        })
+        .min_by(|a, b| if (a.1 - b.1).abs() < tie { a.2.total_cmp(&b.2) } else { a.1.total_cmp(&b.1) })
+        .map(|(o, _, _)| o)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,6 +682,107 @@ mod tests {
     fn decide(c: &mut Commander, g: &Game) -> Vec<Option<Order>> {
         c.decide(&g.view(Team::Blue));
         (0..3).map(|k| c.order(k)).collect()
+    }
+
+    /// Blue's second drone flying at 50 m from `at` with velocity `vel`.
+    fn flying(at: Vec2, vel: Vec2) -> Game {
+        let mut g = Game::new(Rules::default());
+        let i = g.drone(Team::Blue, 1);
+        (g.drones[i].at, g.drones[i].alt, g.drones[i].vel, g.drones[i].phase) = (at, 50.0, vel, Phase::Flying);
+        g
+    }
+
+    #[test]
+    fn a_pilot_who_flies_toward_a_tower_goes_to_it() {
+        let g = Game::new(Rules::default());
+        let (east, from) = (g.tower("east"), Vec2::new(-300.0, 0.0));
+        let toward = (g.towers[east].at - from).normalize() * 20.0;
+        let g = flying(from, toward);
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), Some(Order::Take(east)));
+        // 25 degrees off the course is still toward it; 40 is not.
+        let off = |deg: f32| Vec2::from_angle(deg.to_radians()).rotate(toward);
+        let g = flying(from, off(25.0));
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), Some(Order::Take(east)));
+        let g = flying(from, Vec2::new(0.0, 20.0));
+        assert_ne!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), Some(Order::Take(east)));
+    }
+
+    #[test]
+    fn a_pilot_in_the_circle_of_a_tower_takes_it() {
+        let g = Game::new(Rules::default());
+        let west = g.tower("west");
+        let g = flying(g.towers[west].at + Vec2::new(30.0, 0.0), Vec2::new(0.0, 15.0));
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), Some(Order::Take(west)));
+    }
+
+    #[test]
+    fn a_slow_drone_or_one_on_the_ground_shows_nothing() {
+        let g = flying(Vec2::new(-300.0, 0.0), Vec2::new(3.0, 0.0));
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), None);
+        let g = Game::new(Rules::default());
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), None);
+    }
+
+    #[test]
+    fn a_pilot_who_flies_home_goes_home() {
+        let g = Game::new(Rules::default());
+        let base = g.rules.base(Team::Blue);
+        let from = base + Vec2::new(250.0, 250.0);
+        let g = flying(from, (base - from).normalize() * 20.0);
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), Some(Order::Home));
+    }
+
+    #[test]
+    fn of_two_towers_in_front_the_pilot_goes_to_the_one_nearer_the_course() {
+        let g = Game::new(Rules::default());
+        let (west, centre) = (g.tower("west"), g.tower("centre"));
+        let from = Vec2::new(-400.0, -60.0);
+        let to_west = (g.towers[west].at - from).normalize();
+        let to_centre = (g.towers[centre].at - from).normalize();
+        // A course a little nearer the centre than the west tower.
+        let vel = (to_west + 2.0 * to_centre).normalize() * 20.0;
+        let g = flying(from, vel);
+        assert_eq!(pilot_intent(&g.rules, &g.view(Team::Blue), 1), Some(Order::Take(centre)));
+    }
+
+    #[test]
+    fn a_pilot_who_keeps_to_a_decision_is_not_called_away_to_defend() {
+        let mut g = Game::new(Rules::default());
+        let (home, east) = (g.tower("Blue home"), g.tower("east"));
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        c.set_piloted(vec![1]);
+        c.assign(1, Some(Order::Take(g.tower("west"))));
+        // The pilot flies past the Blue home tower, 70 m from it, toward the east tower.
+        let i = g.drone(Team::Blue, 1);
+        let from = g.towers[home].at + Vec2::new(0.0, 70.0);
+        let course = (g.towers[east].at - from).normalize();
+        for s in 0..=6 {
+            (g.drones[i].at, g.drones[i].alt) = (from + course * 2.0 * s as f32, 50.0);
+            (g.drones[i].vel, g.drones[i].phase) = (course * 20.0, Phase::Flying);
+            if s == 6 {
+                // A Red drone near the Blue home tower: the pilot is the Blue drone nearest to it.
+                let red = g.drone(Team::Red, 0);
+                (g.drones[red].at, g.drones[red].alt) = (g.towers[home].at + Vec2::new(60.0, 0.0), 50.0);
+                g.drones[red].phase = Phase::Flying;
+                g.look();
+            }
+            c.decide(&g.view(Team::Blue));
+            g.time += 1.0;
+        }
+        assert_eq!(c.order(1), Some(Order::Take(east)));
+        let defenders = (0..g.rules.drones).filter(|&k| c.order(k) == Some(Order::Take(home))).count();
+        assert_eq!(defenders, 1, "a different drone defends the Blue home tower");
+    }
+
+    #[test]
+    fn a_drone_that_a_person_flies_is_not_free_for_advice() {
+        let g = Game::new(Rules::default());
+        let mut c = Commander::new(g.rules).with_lookahead(false);
+        c.set_piloted(vec![1]);
+        c.decide(&g.view(Team::Blue));
+        let hand = c.hand().expect("a hand");
+        assert!(!hand.free[1], "{:?}", hand.free);
+        assert!(hand.free[0]);
     }
 
     #[test]

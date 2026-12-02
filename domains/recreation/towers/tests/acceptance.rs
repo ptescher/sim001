@@ -46,6 +46,8 @@ struct World {
     proposed: String,
     /// The loadout that Blue chose, in the spec's words.
     loadout: (String, Loadout),
+    /// A person flies the second Blue drone.
+    piloted: bool,
 }
 
 impl World {
@@ -64,6 +66,7 @@ impl World {
             belief_at: 0.0,
             proposed: "none".into(),
             loadout: ("today's squad".into(), Loadout::squad(&rules)),
+            piloted: false,
         }
     }
 
@@ -266,6 +269,36 @@ impl World {
             t.holder = holder;
             t.control = holder.map_or(0.0, Team::sign);
         }
+    }
+
+    /// The pilot of the second Blue drone flies toward `tower` at 20 m/s for `secs`, from a point
+    /// 200 m in front of the Blue base at 50 m (outside the circle of the Blue home tower), and the commander decides once each second. With
+    /// `scout`, the Red scout comes near the Blue home tower at the end.
+    fn fly_toward(&mut self, tower: &str, secs: usize, scout: bool) {
+        const SPEED: f32 = 20.0;
+        let i = self.game.drone(Team::Blue, 1);
+        let base = self.game.rules.base(Team::Blue);
+        let target = self.tower(tower).at;
+        let start = base + (Vec2::ZERO - base).normalize() * 200.0;
+        let course = (target - start).normalize();
+        for s in 0..=secs {
+            if scout && s == secs {
+                self.place_scout(&Value::from("near the Blue home tower"));
+            }
+            self.put(i, start + course * SPEED * s as f32, Some(ALT));
+            self.game.drones[i].vel = course * SPEED;
+            let view = self.game.view(Team::Blue);
+            self.blue.decide(&view);
+            if s < secs {
+                self.game.step(1.0);
+            }
+        }
+    }
+
+    /// Blue drones with the order to take `tower`.
+    fn sent_to(&self, tower: &str) -> f64 {
+        let t = self.game.tower(tower);
+        (0..self.game.rules.drones).filter(|&k| self.blue.order(k) == Some(Order::Take(t))).count() as f64
     }
 
     fn scout(&self) -> usize {
@@ -649,6 +682,44 @@ fn bindings() -> Bindings<World> {
             w.blue.assign(0, order);
         })
         .observe("the order of the second Blue drone", |w| w.order_of(1))
+        .arrange("the order of the second Blue drone", |w, v| {
+            let tower = v.as_str().and_then(|v| v.strip_prefix("take the ")).and_then(|v| v.strip_suffix(" tower"));
+            let order = tower.map(|t| Order::Take(w.game.tower(t)));
+            w.blue.assign(1, order);
+        })
+        // A person who flies the second Blue drone (28-pilots.expect).
+        .observe("the flyer of the second Blue drone", |w| if w.piloted { "a person" } else { "the computer" })
+        .arrange("the flyer of the second Blue drone", |w, v| {
+            w.piloted = v.as_str() == Some("a person");
+            w.blue.set_piloted(if w.piloted { vec![1] } else { vec![] });
+        })
+        .on("the computer commander of Blue decides for the first time", |w| {
+            let on = w.blue.advisors() > 0;
+            w.blue = Commander::new(w.game.rules).with_lookahead(on);
+            w.blue.set_piloted(if w.piloted { vec![1] } else { vec![] });
+            let view = w.game.view(Team::Blue);
+            w.blue.decide(&view);
+        })
+        .observe("the mission of the second Blue drone", |w| match w.blue.order(1) {
+            Some(Order::Take(_)) => "a tower to take",
+            _ => "empty",
+        })
+        .on("the pilot of the second Blue drone flies toward the east tower for 6 seconds", |w| {
+            w.fly_toward("east", 6, false)
+        })
+        .on("the pilot of the second Blue drone turns toward the east tower for 3 seconds", |w| {
+            w.fly_toward("east", 3, false)
+        })
+        .on("the pilot of the second Blue drone flies toward the west tower for 6 seconds", |w| {
+            w.fly_toward("west", 6, false)
+        })
+        .on(
+            "the pilot of the second Blue drone flies toward the east tower, and the Red scout comes near the Blue home tower",
+            |w| w.fly_toward("east", 6, true),
+        )
+        .observe("the Blue drones sent to the east tower", |w| w.sent_to("east"))
+        .observe("the Blue drones sent to the west tower", |w| w.sent_to("west"))
+        .observe("the Blue drones sent to the Blue home tower", |w| w.sent_to("Blue home"))
         .observe("the order of the third Blue drone", |w| w.order_of(2))
         .observe("the order of the fourth Blue drone", |w| w.order_of(3))
         .observe("the towers with a Blue drone on the way", |w| {
@@ -1315,6 +1386,8 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "25-taskings.expect",
         "26-fronts.expect",
         "27-faults.expect",
+        // Not a v4 rule: the commander and a person who flies one of its drones.
+        "28-pilots.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

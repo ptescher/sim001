@@ -8,6 +8,10 @@
 //! default) run beside it on threads of their own (`advisors`). Before each decision it puts the
 //! proposals that have arrived in hand (`Commander::advise`); after it, it shows the advisors the
 //! map and what it has in hand. The built-in lookahead of `Commander` is off.
+//!
+//! It tells the `Commander` which drones a person flies (`ToSeat::Piloted`). The commander still
+//! gives them orders, which their pilots see as their missions, and watches where they go: a
+//! pilot who keeps to a different place for 5 s gets it as the order.
 
 use crate::advisors::{AdvisorChoice, Advisors};
 use crate::seat::{Seat, Status};
@@ -53,9 +57,9 @@ pub fn run_with(
     let mut pending: Vec<Proposal> = vec![];
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(50));
-        let (status, rules, view) = {
+        let (status, rules, view, piloted) = {
             let s = seat.state();
-            (s.status.clone(), s.rules, s.view.clone())
+            (s.status.clone(), s.rules, s.view.clone(), s.piloted.clone())
         };
         match status {
             // Relieved by a person, or refused for good.
@@ -102,6 +106,8 @@ pub fn run_with(
         }
         pending.extend(arrived.iter().cloned());
         c.advise(arrived);
+        // The drones that a person flies: the commander watches where they go (`pilot_intent`).
+        c.set_piloted(piloted);
         let Ok(directives) = Command::decide(c, &view) else { continue };
         // A proposal is taken when the drone's order is the proposal's now.
         pending.retain(|p| {
