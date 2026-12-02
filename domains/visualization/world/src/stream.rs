@@ -152,7 +152,7 @@ static STREAM: OnceLock<Stream> = OnceLock::new();
 
 /// The stream, if the place has it: the Alpine Valley does, in every season.
 pub fn stream() -> Option<&'static Stream> {
-    terrain::alpine().then(|| STREAM.get_or_init(|| Stream::new(lay_out())))
+    terrain::alpine().then(|| STREAM.get_or_init(|| terrain::laying_out(|| Stream::new(lay_out()))))
 }
 
 /// The channel's cross-section at `d` metres from the middle of the stream `n`: the height the
@@ -551,39 +551,41 @@ fn segment_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Option<Vec2> {
 pub fn bridges() -> &'static [Bridge] {
     let Some(s) = stream() else { return &[] };
     BRIDGES.get_or_init(|| {
-        let mut lines: Vec<(Vec<Vec2>, Carries, f32)> = vec![];
-        if let Some(v) = crate::village::village() {
-            let road = 2.0 * crate::village::STREET_HALF_WIDTH + 1.0;
-            lines.extend(v.streets.iter().map(|&(a, b)| (vec![a, b], Carries::Road, road)));
-            let path = 2.0 * crate::village::PATH_HALF_WIDTH + 0.4;
-            lines.extend(v.paths.iter().map(|p| (p.points.clone(), Carries::Path, path)));
-        }
-        if let Some(o) = crate::farms::outskirts() {
-            let track = 2.0 * crate::farms::TRACK_HALF_WIDTH + 0.6;
-            lines.extend(o.tracks.iter().map(|t| (t.clone(), Carries::Track, track)));
-        }
-        if let Some(l) = crate::lakeside::lakeside() {
-            lines.push((l.path.clone(), Carries::Path, 2.2));
-        }
-        if let Some(m) = crate::trails::mountainside() {
-            let trail = 2.0 * crate::trails::TRAIL_HALF_WIDTH + 0.6;
-            lines.extend(m.trails.iter().map(|t| (t.points.clone(), Carries::Path, trail)));
-        }
-        let mut out = bridges_over(s, lines);
-        // The railway's bridge is laid out with the line (its deck is the line's level, and the
-        // line is graded up to it), on the same rule for its length.
-        if let Some(r) = crate::railway::railway() {
-            let b = r.bridge;
-            out.push(Bridge {
-                at: r.at(b.along),
-                along: r.dir(b.along),
-                span: b.span,
-                width: RAIL_DECK_WIDTH,
-                deck: r.level_at(b.along),
-                carries: Carries::Rail,
-            });
-        }
-        out
+        terrain::laying_out(|| {
+            let mut lines: Vec<(Vec<Vec2>, Carries, f32)> = vec![];
+            if let Some(v) = crate::village::village() {
+                let road = 2.0 * crate::village::STREET_HALF_WIDTH + 1.0;
+                lines.extend(v.streets.iter().map(|&(a, b)| (vec![a, b], Carries::Road, road)));
+                let path = 2.0 * crate::village::PATH_HALF_WIDTH + 0.4;
+                lines.extend(v.paths.iter().map(|p| (p.points.clone(), Carries::Path, path)));
+            }
+            if let Some(o) = crate::farms::outskirts() {
+                let track = 2.0 * crate::farms::TRACK_HALF_WIDTH + 0.6;
+                lines.extend(o.tracks.iter().map(|t| (t.clone(), Carries::Track, track)));
+            }
+            if let Some(l) = crate::lakeside::lakeside() {
+                lines.push((l.path.clone(), Carries::Path, 2.2));
+            }
+            if let Some(m) = crate::trails::mountainside() {
+                let trail = 2.0 * crate::trails::TRAIL_HALF_WIDTH + 0.6;
+                lines.extend(m.trails.iter().map(|t| (t.points.clone(), Carries::Path, trail)));
+            }
+            let mut out = bridges_over(s, lines);
+            // The railway's bridge is laid out with the line (its deck is the line's level, and the
+            // line is graded up to it), on the same rule for its length.
+            if let Some(r) = crate::railway::railway() {
+                let b = r.bridge;
+                out.push(Bridge {
+                    at: r.at(b.along),
+                    along: r.dir(b.along),
+                    span: b.span,
+                    width: RAIL_DECK_WIDTH,
+                    deck: r.level_at(b.along),
+                    carries: Carries::Rail,
+                });
+            }
+            out
+        })
     })
 }
 
@@ -865,7 +867,8 @@ mod tests {
         assert!(wet * 100 < n.len(), "{wet} of {} banks are under the water", 2 * n.len());
     }
 
-    /// Away from the stream the ground is as it was (but where the railway shapes it).
+    /// Away from the stream the ground is as it was (but where the railway and the ski runs shape
+    /// it).
     #[test]
     fn the_ground_is_unchanged_away_from_the_stream() {
         let c = course();
@@ -874,7 +877,11 @@ mod tests {
             for j in -60..=60 {
                 let (x, z) = (i as f32 * 41.3 - 300.0, j as f32 * 37.7 + 600.0);
                 let d = line_dist(&c, Vec2::new(x, z));
-                let was = crate::village::benched(x, z, crate::railway::graded(x, z, natural_height(x, z)));
+                let was = crate::runs::graded(
+                    x,
+                    z,
+                    crate::village::benched(x, z, crate::railway::graded(x, z, natural_height(x, z))),
+                );
                 if d > 16.0 {
                     let now = crate::terrain::ground_untouched(x, z);
                     assert_eq!(now, was, "the ground changed at ({x}, {z}), {d} m off");

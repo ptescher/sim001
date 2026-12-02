@@ -24,6 +24,7 @@ use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 use visualization_world::village::{self, DECK_OUT, Lift, PISTE_HALF_WIDTH};
 
+pub mod runs;
 pub mod stations;
 
 /// The chairs' speed along the rope (m/s): a fixed-grip chairlift's.
@@ -317,6 +318,28 @@ pub fn snowcat() -> (Vec3, f32) {
     (f.world(-14.0, f.len - 45.0), up.x.atan2(up.y))
 }
 
+/// A snowcat in its own frame (+z forward, its tracks' soles on y = 0): the red body and cab, the
+/// black tracks and glass, the steel blade in front and the tiller behind, the orange beacon.
+fn snowcat_parts() -> [Parts; 4] {
+    let (mut body, mut black, mut steelwork, mut beacon) =
+        (Parts::default(), Parts::default(), Parts::default(), Parts::default());
+    for x in [-1.75, 1.75] {
+        black.cube(Vec3::new(x, 0.5, 0.0), Vec3::new(1.0, 1.0, 5.2), Quat::IDENTITY);
+    }
+    body.cube(Vec3::new(0.0, 1.45, -0.4), Vec3::new(2.6, 0.9, 4.2), Quat::IDENTITY);
+    black.cube(Vec3::new(0.0, 2.55, 0.6), Vec3::new(2.3, 1.3, 1.9), Quat::IDENTITY);
+    body.cube(Vec3::new(0.0, 3.25, 0.6), Vec3::new(2.45, 0.14, 2.05), Quat::IDENTITY);
+    for x in [-1.12, 1.12] {
+        body.cube(Vec3::new(x, 2.55, 0.6), Vec3::new(0.08, 1.3, 0.25), Quat::IDENTITY);
+    }
+    steelwork.cube(Vec3::new(0.0, 0.75, 3.3), Vec3::new(4.6, 1.2, 0.22), Quat::from_rotation_x(-0.15));
+    steelwork.bar(Vec3::new(-0.8, 0.9, 2.6), Vec3::new(-0.8, 0.8, 3.25), 0.15);
+    steelwork.bar(Vec3::new(0.8, 0.9, 2.6), Vec3::new(0.8, 0.8, 3.25), 0.15);
+    steelwork.cube(Vec3::new(0.0, 0.45, -3.35), Vec3::new(4.3, 0.55, 1.1), Quat::IDENTITY);
+    beacon.cube(Vec3::new(0.0, 3.4, 0.6), Vec3::new(1.2, 0.14, 0.2), Quat::IDENTITY);
+    [body, black, steelwork, beacon]
+}
+
 /// Builds boxes and bars into one mesh.
 #[derive(Default)]
 struct Parts(GeoBuilder);
@@ -519,24 +542,9 @@ fn spawn_winter(
     world(guns, &yellow, commands, meshes);
     world(rims, &dark, commands, meshes);
 
-    // The snowcat: red body and cab, black tracks and glass, a wide blade in front, the tiller behind.
+    // The snowcat, parked.
     let (foot, cat_yaw) = snowcat();
-    let (mut body, mut black, mut steelwork, mut beacon) =
-        (Parts::default(), Parts::default(), Parts::default(), Parts::default());
-    for x in [-1.75, 1.75] {
-        black.cube(Vec3::new(x, 0.5, 0.0), Vec3::new(1.0, 1.0, 5.2), Quat::IDENTITY);
-    }
-    body.cube(Vec3::new(0.0, 1.45, -0.4), Vec3::new(2.6, 0.9, 4.2), Quat::IDENTITY);
-    black.cube(Vec3::new(0.0, 2.55, 0.6), Vec3::new(2.3, 1.3, 1.9), Quat::IDENTITY);
-    body.cube(Vec3::new(0.0, 3.25, 0.6), Vec3::new(2.45, 0.14, 2.05), Quat::IDENTITY);
-    for x in [-1.12, 1.12] {
-        body.cube(Vec3::new(x, 2.55, 0.6), Vec3::new(0.08, 1.3, 0.25), Quat::IDENTITY);
-    }
-    steelwork.cube(Vec3::new(0.0, 0.75, 3.3), Vec3::new(4.6, 1.2, 0.22), Quat::from_rotation_x(-0.15));
-    steelwork.bar(Vec3::new(-0.8, 0.9, 2.6), Vec3::new(-0.8, 0.8, 3.25), 0.15);
-    steelwork.bar(Vec3::new(0.8, 0.9, 2.6), Vec3::new(0.8, 0.8, 3.25), 0.15);
-    steelwork.cube(Vec3::new(0.0, 0.45, -3.35), Vec3::new(4.3, 0.55, 1.1), Quat::IDENTITY);
-    beacon.cube(Vec3::new(0.0, 3.4, 0.6), Vec3::new(1.2, 0.14, 0.2), Quat::IDENTITY);
+    let [body, black, steelwork, beacon] = snowcat_parts();
     let at = Transform::from_translation(foot).with_rotation(Quat::from_rotation_y(cat_yaw));
     commands.spawn(rt(body.mesh(meshes), red.clone(), at));
     commands.spawn(rt(black.mesh(meshes), dark.clone(), at));

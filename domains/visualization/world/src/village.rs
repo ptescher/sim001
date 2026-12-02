@@ -528,7 +528,7 @@ static VILLAGE: OnceLock<Village> = OnceLock::new();
 
 /// The town, if this scene has it.
 pub fn village() -> Option<&'static Village> {
-    crate::environment::has_village().then(|| VILLAGE.get_or_init(lay_out))
+    crate::environment::has_village().then(|| VILLAGE.get_or_init(|| terrain::laying_out(lay_out)))
 }
 
 /// How far a house's floor stands above the ground at its street door: a step (m).
@@ -2003,7 +2003,7 @@ impl Index {
 static INDEX: OnceLock<Index> = OnceLock::new();
 
 fn index() -> Option<&'static Index> {
-    village().map(|v| INDEX.get_or_init(|| Index::new(v)))
+    village().map(|v| INDEX.get_or_init(|| terrain::laying_out(|| Index::new(v))))
 }
 
 fn street_of(v: &Village, p: Vec2) -> f32 {
@@ -2140,23 +2140,25 @@ static FORECOURTS: OnceLock<(Vec2, Vec2, Vec<Forecourt>)> = OnceLock::new();
 fn forecourt(p: Vec2) -> f32 {
     let Some(v) = village() else { return 0.0 };
     let (lo, hi, courts) = FORECOURTS.get_or_init(|| {
-        let courts: Vec<Forecourt> = v
-            .shops
-            .iter()
-            .map(|s| {
-                let mut reach = 0.0;
-                while reach < SHOP_FROM_PUBLIC + 6.0 && public_of(s.point(0.0, reach)) > 0.0 {
-                    reach += 0.25;
-                }
-                (s.at, s.out, s.half + 0.15, reach + 1.0)
-            })
-            .collect();
-        let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
-        for &(at, _, half, reach) in &courts {
-            let r = Vec2::splat(half.hypot(reach) + 3.0);
-            (lo, hi) = (lo.min(at - r), hi.max(at + r));
-        }
-        (lo, hi, courts)
+        terrain::laying_out(|| {
+            let courts: Vec<Forecourt> = v
+                .shops
+                .iter()
+                .map(|s| {
+                    let mut reach = 0.0;
+                    while reach < SHOP_FROM_PUBLIC + 6.0 && public_of(s.point(0.0, reach)) > 0.0 {
+                        reach += 0.25;
+                    }
+                    (s.at, s.out, s.half + 0.15, reach + 1.0)
+                })
+                .collect();
+            let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+            for &(at, _, half, reach) in &courts {
+                let r = Vec2::splat(half.hypot(reach) + 3.0);
+                (lo, hi) = (lo.min(at - r), hi.max(at + r));
+            }
+            (lo, hi, courts)
+        })
     });
     if p.cmplt(*lo).any() || p.cmpgt(*hi).any() {
         return 0.0;

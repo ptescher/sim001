@@ -248,7 +248,7 @@ static RAILWAY: OnceLock<Railway> = OnceLock::new();
 
 /// The railway, if this scene has the town.
 pub fn railway() -> Option<&'static Railway> {
-    crate::environment::has_village().then(|| RAILWAY.get_or_init(lay_out))
+    crate::environment::has_village().then(|| RAILWAY.get_or_init(|| terrain::laying_out(lay_out)))
 }
 
 /// An open centripetal Catmull-Rom curve through `points`, resampled every `step` metres.
@@ -623,30 +623,35 @@ static CROSSINGS: OnceLock<Vec<LevelCrossing>> = OnceLock::new();
 pub fn crossings() -> &'static [LevelCrossing] {
     let Some(r) = railway() else { return &[] };
     CROSSINGS.get_or_init(|| {
-        let mut roads: Vec<(Vec<Vec2>, Carries, f32)> = vec![];
-        if let Some(v) = crate::village::village() {
-            roads.extend(
-                v.streets.iter().map(|&(a, b)| (vec![a, b], Carries::Road, 2.0 * crate::village::STREET_HALF_WIDTH)),
-            );
-        }
-        if let Some(o) = crate::farms::outskirts() {
-            roads.extend(o.tracks.iter().map(|t| (t.clone(), Carries::Track, 2.0 * crate::farms::TRACK_HALF_WIDTH)));
-        }
-        let mut out: Vec<LevelCrossing> = vec![];
-        for (road, carries, width) in roads {
-            for w in road.windows(2) {
-                for i in 0..r.line.len() - 1 {
-                    let Some((t, at)) = segment_cross(r.line[i], r.line[i + 1], w[0], w[1]) else { continue };
-                    if out.iter().any(|c| c.at.distance(at) < 6.0) {
-                        continue;
+        terrain::laying_out(|| {
+            let mut roads: Vec<(Vec<Vec2>, Carries, f32)> = vec![];
+            if let Some(v) = crate::village::village() {
+                roads.extend(
+                    v.streets
+                        .iter()
+                        .map(|&(a, b)| (vec![a, b], Carries::Road, 2.0 * crate::village::STREET_HALF_WIDTH)),
+                );
+            }
+            if let Some(o) = crate::farms::outskirts() {
+                roads
+                    .extend(o.tracks.iter().map(|t| (t.clone(), Carries::Track, 2.0 * crate::farms::TRACK_HALF_WIDTH)));
+            }
+            let mut out: Vec<LevelCrossing> = vec![];
+            for (road, carries, width) in roads {
+                for w in road.windows(2) {
+                    for i in 0..r.line.len() - 1 {
+                        let Some((t, at)) = segment_cross(r.line[i], r.line[i + 1], w[0], w[1]) else { continue };
+                        if out.iter().any(|c| c.at.distance(at) < 6.0) {
+                            continue;
+                        }
+                        let along = (i as f32 + t) * STEP;
+                        out.push(LevelCrossing { at, along, road: (w[1] - w[0]).normalize(), width, carries });
                     }
-                    let along = (i as f32 + t) * STEP;
-                    out.push(LevelCrossing { at, along, road: (w[1] - w[0]).normalize(), width, carries });
                 }
             }
-        }
-        out.sort_by(|a, b| a.along.total_cmp(&b.along));
-        out
+            out.sort_by(|a, b| a.along.total_cmp(&b.along));
+            out
+        })
     })
 }
 

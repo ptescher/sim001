@@ -285,6 +285,26 @@ fn gather() -> Lights {
             lamps.push(Lamp { at: l.xz(), high, power: 0.9, reach: 14.0, colour: LAMP_LIGHT });
         }
     }
+    // The ski area's floodlights: warm-white pools down the lit runs, and down the lower half of
+    // the town's piste, in front of its masts.
+    lamps.extend(crate::piste::runs::glow_lamps());
+    if let Some(v) = visualization_world::village::village() {
+        let (top, foot) = v.piste;
+        let right = (foot - top).normalize().perp();
+        let down = (foot - top).normalize();
+        for mast in crate::piste::floodlights() {
+            // Each mast's two lamps light the run up and down from it.
+            for along in [-19.0, 19.0] {
+                lamps.push(Lamp {
+                    at: mast.xz() + right * 14.0 + down * along,
+                    high: 14.0,
+                    power: 0.38,
+                    reach: 36.0,
+                    colour: crate::piste::runs::FLOOD_LIGHT,
+                });
+            }
+        }
+    }
     let tree = crate::festive::tree_foot();
     lamps.push(Lamp { at: tree.xz(), high: 7.0, power: 0.8, reach: 20.0, colour: LAMP_LIGHT });
     if let Some(o) = visualization_world::farms::outskirts() {

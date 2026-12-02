@@ -340,8 +340,11 @@ fn fine_color_at(x: f32, z: f32, f: &[f32; NF], texel: f32) -> [f32; 3] {
     // the greens a little and pull them a little towards their grey.
     let lum = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     c = mix([lum, lum, lum], [c[0] * 1.25, c[1], c[2] * 0.9], 0.88);
-    // The ski run, mown (under the snow in winter).
+    // The ski run, mown (under the snow in winter), and the runs through the forest, rough meadow.
     c = crate::piste::paint_summer(c, x, z);
+    if !crate::environment::winter() {
+        c = crate::piste::runs::paint_summer(c, x, z);
+    }
     // The loop over the meadows, mown, worn bare down its middle (under the snow in winter).
     if !crate::environment::winter() {
         c = crate::recreation::paint_summer(c, x, z);
@@ -395,10 +398,15 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, bla
     let snow = scale([0.80, 0.82, 0.86], drift);
     let under = f[F_CANOPY];
     let snow = mix(snow, [0.50, 0.50, 0.50], under * 0.35);
+    // In the thick woods of the ski mountain the snow lies deep in the spruce's shade, among their
+    // trunks and the needles they drop: from the town the mountain is dark, its runs pale ribbons.
+    let woods = (visualization_world::runs::woods(x, z) / 0.9).clamp(0.0, 1.0) * f[F_FOREST];
+    let snow = mix(snow, [0.26, 0.28, 0.32], woods * 0.6);
     let cover = (1.0 - cliff) * (1.0 - 0.35 * under);
     let c = mix(c, snow, cover);
-    // The ski run, groomed, and ski tracks under the lift.
+    // The ski runs, groomed, and ski tracks under the lift.
     let c = crate::piste::paint_winter(c, x, z);
+    let c = crate::piste::runs::paint_winter(c, x, z);
     // The cross-country trail and the sledging hill.
     let c = crate::recreation::paint_winter(c, x, z);
     // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.

@@ -19,8 +19,9 @@ pub fn spawn_village(
 
     spawn_stonework(commands, meshes, materials, images, v);
 
-    // The lift, and in winter the piste's furniture.
+    // The lift, and in winter the piste's furniture; the ski area's runs, floodlit and groomed.
     crate::piste::spawn_ski_area(commands, meshes, materials, images);
+    crate::piste::runs::spawn_runs(commands, meshes, materials);
 }
 
 /// How far a plinth stands proud of the walls of its house (m).

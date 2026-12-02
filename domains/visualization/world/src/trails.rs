@@ -724,7 +724,7 @@ static MOUNTAINSIDE: OnceLock<Mountainside> = OnceLock::new();
 
 /// The mountainside, if the place has it: the Alpine Valley does, in every season.
 pub fn mountainside() -> Option<&'static Mountainside> {
-    terrain::alpine().then(|| MOUNTAINSIDE.get_or_init(lay_out))
+    terrain::alpine().then(|| MOUNTAINSIDE.get_or_init(|| terrain::laying_out(lay_out)))
 }
 
 // ---- finding the way ----

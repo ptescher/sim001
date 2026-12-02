@@ -202,7 +202,7 @@ impl Plugin for EnginePlugin {
                     .chain()
                     .in_set(EngineSet::Draw),
             );
-        app.add_systems(Update, piste::move_chairs.in_set(EngineSet::Draw));
+        app.add_systems(Update, (piste::move_chairs, piste::runs::move_snowcat).in_set(EngineSet::Draw));
         app.add_systems(Update, lakeside::move_lakeside.in_set(EngineSet::Draw));
         app.add_systems(Update, (recreation::move_rounders, recreation::move_sledders).in_set(EngineSet::Draw));
         app.add_systems(Update, railway::move_train.in_set(EngineSet::Draw));

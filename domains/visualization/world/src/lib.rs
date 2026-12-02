@@ -10,6 +10,7 @@ pub mod lakeside;
 pub mod railway;
 pub mod realsite;
 pub mod recreation;
+pub mod runs;
 pub mod stream;
 pub mod terrain;
 pub mod trails;
