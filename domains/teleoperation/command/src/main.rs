@@ -6,6 +6,7 @@
 //!   cargo run --release -- --team red --watch        watch Red's map, with no orders
 //!   cargo run --release -- --serve --no-cameras      the same, with no 3D view and no pictures from the drones
 //!   cargo run --release -- --serve --spectate        watch two computer commanders play, with no fog
+//!   cargo run --release -- --fly blue:2              fly the second Blue drone in a game of two computer commanders
 
 mod bench;
 mod cameras;
@@ -37,6 +38,8 @@ towers_app [options]
   --team blue|red    the team you command or watch (default blue)
   --watch            watch the team's map, with no orders
   --spectate         watch the whole game, with no fog (with --serve, both teams are computer commanders)
+  --fly TEAM:N       fly drone N of TEAM (blue:2 is the second Blue drone, a winged one) from its cockpit, in a
+                     game of its own where a computer commands each team; the game stops when the cockpit closes
   --red X, --blue X  with --serve: who commands the other team: computer (default) or nobody
   --speedup N        with --serve: how fast the drones' time runs (default 1)
   --no-cameras       no 3D battlefield and no pictures from the drones' cameras (with --serve, no 3D view)
@@ -52,6 +55,35 @@ towers_app [options]
   --only TEXT        with --expect: run only the tests whose title contains TEXT
   --docs DIR         with --expect: write the results and screenshots of the window to DIR (merged with the others')";
 
+/// `--fly`: starts a game of two computer commanders on a free port, flies drone `fly` from the
+/// cockpit, and stops the game when the cockpit closes. Returns the exit code.
+fn fly_game(fly: &str, speedup: &str) -> i32 {
+    if let Err(e) = server::build(true) {
+        eprintln!("{e}");
+        return 2;
+    }
+    let port = server::free_port(PORT).to_string();
+    let args = server::fly_server_args(Some(&port), speedup);
+    // No hidden 3D view: nobody watches the drones' cameras, and the cockpit draws its own valley.
+    let server = match server::Server::start(&args, false) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    println!("game server started ({}); its log is logs/towers/server.log", args.join(" "));
+    let code = match server::fly(fly, Some(&port)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    };
+    drop(server);
+    code
+}
+
 fn main() {
     suite_budget::begin();
     let args = cli::args(HELP);
@@ -66,6 +98,10 @@ fn main() {
         Join::Command(team)
     };
     let expect = flag("--expect");
+    // A pilot's game: a computer commands each team, and the cockpit is the only window.
+    if let Some(fly) = arg("--fly") {
+        std::process::exit(fly_game(&fly, arg("--speedup").as_deref().unwrap_or("1")));
+    }
     if expect && arg("--platform").is_some_and(|p| p == "field") {
         let suite = args
             .iter()
