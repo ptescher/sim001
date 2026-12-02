@@ -340,18 +340,35 @@ fn scale(c: [f32; 3], k: f32) -> [f32; 3] {
     c.map(|v| v * k)
 }
 
-/// Dressed stone in courses, its joints repeating every bay.
-fn stone(x: f32, y: f32) -> [f32; 3] {
+/// Rubble granite laid in rough courses, its joints repeating every bay: warm grey stones, each
+/// its own shade and a little warmer or cooler, flecked, darker toward their edges, in pale lime
+/// mortar a finger wide.
+pub fn stone(x: f32, y: f32) -> [f32; 3] {
     let course = STOREY / 7.0;
     let row = (y / course).floor();
     let n = (BAY / (0.5 + 0.35 * fbm(row * 3.1, 0.0, 1))).round().max(2.0);
     let block = BAY / n;
     let shift = if row as i32 % 2 == 0 { 0.0 } else { block * 0.5 };
-    let joint = (y / course).fract() < 0.08 || ((x + shift) / block).fract() < 0.05;
-    let stone_id = ((x + shift) / block).floor().rem_euclid(n);
-    let tone = 0.32 + 0.14 * fbm(stone_id * 1.7, row * 2.3, 2) + 0.05 * noise(x, y, (6.0, 6.0), 2);
-    let v = if joint { tone * 0.45 } else { tone };
-    [v * 1.02, v, v * 0.95]
+    let (u, v) = (((x + shift) / block).fract(), (y / course).fract());
+    // The joints: about 1.5 cm of mortar, wavering a little, so the stones are not cut blocks.
+    let waver = 0.012 * (noise(x, y, (3.0, 3.0), 2) - 0.5);
+    let jx = u.min(1.0 - u) * block + waver;
+    let jy = v.min(1.0 - v) * course - waver;
+    if jx < 0.0075 || jy < 0.0095 {
+        let m = 0.34 + 0.05 * noise(x, y, (9.0, 9.0), 2);
+        return [m * 1.03, m, m * 0.94];
+    }
+    let id = ((x + shift) / block).floor().rem_euclid(n);
+    let h = |k: f32| fbm(id * 1.7 + k * 5.3, row * 2.3 - k * 3.1, 1);
+    // Each stone its own shade of granite, from dark grey to a warm mid grey.
+    let tone = 0.11 + 0.13 * h(0.0);
+    let warm = h(1.0) - 0.5;
+    let fleck = 0.82 + 0.32 * noise(x, y, (45.0, 45.0), 2);
+    // Rounded: darker toward its edges, and under the joint above it, in its shadow.
+    let edge = (jx.min(jy) / 0.05).clamp(0.0, 1.0);
+    let under = if v > 0.85 { 0.85 } else { 1.0 };
+    let t = tone * fleck * (0.72 + 0.28 * edge) * under;
+    [t * (1.04 + 0.12 * warm), t, t * (0.94 - 0.10 * warm)]
 }
 
 /// The wall of a cell (no window) at `x`, `y`.
@@ -540,11 +557,22 @@ pub fn albedo(look: Look, pal: usize, kind: Kind, ground: bool, x: f32, y: f32) 
     }
 }
 
+/// How bright a house's lit windows glow, of [`crate::festive::WINDOW_GLOW`], seen close (a lodge's
+/// big glazed doors dimmer): so a room stays amber and does not wash to cream, and the rooms'
+/// brightness shows from window to window. From the air they glow brighter (`farglow`).
+pub const HOUSE_GLOW: f32 = 0.5;
+pub const LODGE_GLOW: f32 = 0.17;
+
+/// The lit rooms' colours: deep amber mostly, some redder, some more golden (none pale: the
+/// picture's highlights roll off toward white, so a pale amber comes out cream).
+pub const ROOM_TONES: [[f32; 3]; 5] =
+    [[1.0, 0.30, 0.05], [1.0, 0.21, 0.025], [1.0, 0.36, 0.08], [1.0, 0.42, 0.12], [1.0, 0.26, 0.04]];
+
 /// How the room of cell (`pal`, `kind`) is lit: its colour and brightness, by its palette and kind
 /// (amber mostly, some deeper and some whiter, some dimmer).
 pub fn room_light(look: Look, pal: usize, kind: Kind) -> [f32; 3] {
     let h = mix(mix(look as u32, pal as u32), row(look, kind, false));
-    let tones = [[1.0, 0.30, 0.05], [1.0, 0.20, 0.025], [1.0, 0.40, 0.12], [1.0, 0.52, 0.25], [1.0, 0.26, 0.04]];
+    let tones = ROOM_TONES;
     let tone = tones[(h % tones.len() as u32) as usize];
     let bright = 0.3 + 0.7 * unit(mix(h, 7));
     scale(tone, bright)
@@ -777,6 +805,54 @@ mod tests {
         let shade = lum(light(Look::Chalet, 0, lamp, BAY / 2.0 + 0.45 * gw, w.sill + f + 0.42));
         let beside = lum(light(Look::Chalet, 0, lamp, BAY / 2.0 - 0.45 * gw, w.sill + f + 0.42));
         assert!(shade < 0.2 * beside, "the lamp's shade {shade:.3} against the room {beside:.3}");
+    }
+
+    /// A lit room is deep amber, red over green over blue by a margin, and stays so in the blue
+    /// hour's picture: the brightest window seen close keeps its green and blue under the point
+    /// where the picture rolls off toward white (emissive comes out in the picture as it is, but
+    /// for the blue hour's exposure), so it reads amber, not cream.
+    #[test]
+    fn a_lit_room_stays_amber_in_the_blue_hours_picture() {
+        let picture = crate::festive::WINDOW_GLOW * 2f32.powf(crate::camera::BLUE_HOUR_EXPOSURE);
+        for tone in ROOM_TONES {
+            assert!(tone[0] > 2.2 * tone[1] && tone[1] > 2.5 * tone[2], "{tone:?} is not amber");
+            for glow in [HOUSE_GLOW, LODGE_GLOW] {
+                let c = tone.map(|v| v * glow * picture);
+                assert!(c[1] < 0.9 && c[2] < 0.3, "{tone:?} at {glow}: {c:.2?} washes toward cream");
+                assert!(c[0] > 0.6 || glow == LODGE_GLOW, "{tone:?}: {c:.2?} too dim to read as lit");
+            }
+        }
+        // From the air, boosted, the windows are bright enough to bloom.
+        let far = ROOM_TONES[0][0] * HOUSE_GLOW * picture * crate::farglow::BOOST;
+        assert!(far > 3.0, "far windows at {far:.2}");
+    }
+
+    /// A chalet's bare ground floor is granite, not light grey blocks: warm grey stones, each its
+    /// own shade, darker than the snow's shadow, in paler mortar.
+    #[test]
+    fn the_ground_floors_stone_is_dark_varied_granite_in_mortar() {
+        let (mut stones, mut mortar) = (vec![], vec![]);
+        for i in 0..240 {
+            for j in 0..240 {
+                let (x, y) = (i as f32 / 240.0 * BAY, j as f32 / 240.0 * STOREY);
+                let c = stone(x, y);
+                // Mortar is near neutral and paler; a stone is anything darker.
+                if lum(c) > 0.3 { mortar.push(c) } else { stones.push(c) }
+            }
+        }
+        let n = (stones.len() + mortar.len()) as f32;
+        let share = mortar.len() as f32 / n;
+        assert!((0.04..0.25).contains(&share), "{:.0} % mortar", share * 100.0);
+        let ls: Vec<f32> = stones.iter().map(|c| lum(*c)).collect();
+        let mean = ls.iter().sum::<f32>() / ls.len() as f32;
+        let sd = (ls.iter().map(|l| (l - mean).powi(2)).sum::<f32>() / ls.len() as f32).sqrt();
+        assert!((0.08..0.22).contains(&mean), "the stones' mean {mean:.3}: not dark granite");
+        assert!(sd > 0.15 * mean, "the stones vary by {sd:.3} round {mean:.3}: too even");
+        let warm = stones.iter().filter(|c| c[0] > c[2] * 1.05).count() as f32 / stones.len() as f32;
+        assert!(warm > 0.6, "{:.0} % of the stone is warm grey", warm * 100.0);
+        // The chalets that show it: some palettes bare, the rest whitewashed.
+        let bare = (0..PALETTES).filter(|&p| !palette(Look::Chalet, p).rendered).count();
+        assert!((1..PALETTES).contains(&bare), "{bare} bare chalet palettes");
     }
 
     /// The balustrade is sawn boards with cut-outs through them: some light through, mostly wood.

@@ -9,7 +9,8 @@
 //! it does in the open. A lamp's light falls off as a point light's does on the ground below it
 //! (cosine over distance squared), to nothing at its reach, and the houses stop it: a lamp lights
 //! the street, not the garden behind the house across it. A lit wall lights a strip of the ground
-//! in front of it, brightest a metre or two out where the light through the windows lands.
+//! in front of it, brightest a metre or two out where the light through the windows lands, as
+//! brightly as the house has rooms lit (`facade`).
 //!
 //! The ray tracer sees the emissive lamps as lights and lights the snow with them, so it gets
 //! no baked glow.
@@ -233,10 +234,11 @@ impl Lights {
     }
 }
 
-/// How bright the glow is in the picture, for white ground right under a lamp post (emissive is
-/// not scaled by the camera's exposure: the snow in the mountain's shadow comes out at about 0.7,
-/// a lit window at 8).
-pub const GLOW: f32 = 1.8;
+/// How bright the glow is, for white ground right under a lamp post (emissive is not scaled by the
+/// camera's exposure, only by the blue hour's grading, `camera::BLUE_HOUR_EXPOSURE`, which takes
+/// it down by about five: in the picture the pool under a lamp comes out at about 2, the snow in
+/// the mountain's shadow at about 0.5).
+pub const GLOW: f32 = 10.0;
 
 /// The village's lights, when it is dressed for the holidays (none in summer, or in the ray
 /// tracer: see the module's notes, and `terrain_render`).
@@ -302,10 +304,27 @@ fn gather() -> Lights {
         if matches!(b.roof, crate::terrain::Roof::Other) {
             continue;
         }
-        let power = if b.look == crate::terrain::Look::Lodge { 0.3 } else { 0.2 };
-        walls.extend(walls_of(&block, power));
+        let power = if b.look == crate::terrain::Look::Lodge { 0.45 } else { 0.32 };
+        walls.extend(walls_of(&block, power * lit_share(&b) / TYPICAL_LIT));
     }
     Lights::new(lamps, walls, blocks)
+}
+
+/// The share of a house's windows lit at dusk, about this on the average house.
+const TYPICAL_LIT: f32 = 0.55;
+
+/// The share of house `b`'s windows whose rooms are lit at dusk, as its facade is dressed
+/// (`facade`): a house with most rooms dark throws less light on the snow round it.
+pub fn lit_share(b: &crate::terrain::Building) -> f32 {
+    let pitch = match b.roof {
+        crate::terrain::Roof::Gable(p) => p,
+        _ => crate::building::PITCH,
+    };
+    let seed = crate::facade::house_seed(b.center);
+    let h = crate::building::house_dressed(b.size, pitch, b.look, false, seed);
+    let windows = h.cells.iter().filter(|c| c.kind.window()).count();
+    let lit = h.cells.iter().filter(|c| c.kind.lit()).count();
+    if windows == 0 { 0.0 } else { lit as f32 / windows as f32 }
 }
 
 /// A house's four lit walls, each shining out.
@@ -384,6 +403,22 @@ mod tests {
             assert!((mid + w.out * 2.0).distance(b.center) > mid.distance(b.center), "{w:?} shines in");
             assert!(w.out.dot(w.b - w.a).abs() < 1e-4);
         }
+    }
+
+    /// The light on the snow round a house follows its windows: about the typical share of them
+    /// lit on the average house, more round a house with most rooms lit, none round a dark one.
+    #[test]
+    fn a_houses_light_on_the_snow_follows_its_lit_windows() {
+        let shares: Vec<f32> = crate::terrain::buildings()
+            .iter()
+            .filter(|b| b.look != crate::terrain::Look::Plain && !matches!(b.roof, crate::terrain::Roof::Other))
+            .map(lit_share)
+            .collect();
+        assert!(shares.len() > 50, "{} houses", shares.len());
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        assert!((mean - TYPICAL_LIT).abs() < 0.1, "on average {mean:.2} of the windows are lit");
+        let (lo, hi) = shares.iter().fold((1.0f32, 0.0f32), |(a, b), s| (a.min(*s), b.max(*s)));
+        assert!(hi - lo > 0.3, "every house about as lit: {lo:.2} to {hi:.2}");
     }
 
     #[test]

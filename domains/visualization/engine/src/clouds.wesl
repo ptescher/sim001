@@ -24,6 +24,11 @@ struct Clouds {
     drift_prev: vec2<f32>,
     clip_from_world_prev: mat4x4<f32>,
     history: u32,
+    twilight_horizon: vec3<f32>,
+    twilight: f32,
+    twilight_zenith: vec3<f32>,
+    twilight_glow_width: f32,
+    twilight_glow: vec3<f32>,
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -357,16 +362,34 @@ fn resolve(in: FullscreenVertexOutput) -> MarchOut {
     return MarchOut(clamp(then, lo, hi), select(est_t, then_t, then_t > 0.0));
 }
 
-// Lays the half-size cloud over the picture, and darkens the ground under it.
+// The blue hour's sky (`clouds.rs`'s `Twilight`) in direction `dir`: deep blue overhead, lighter
+// toward the horizon, warm low on the sun's side.
+fn twilight_sky(dir: vec3<f32>) -> vec3<f32> {
+    let up = clamp(dir.y, 0.0, 1.0);
+    var sky = mix(clouds.twilight_horizon, clouds.twilight_zenith, pow(up, 0.45));
+    let flat_dir = normalize(vec2(dir.x, dir.z) + vec2(1e-5, 0.0));
+    let flat_sun = normalize(vec2(clouds.sun_dir.x, clouds.sun_dir.z) + vec2(1e-5, 0.0));
+    let toward = max(dot(flat_dir, flat_sun), 0.0);
+    sky += clouds.twilight_glow * pow(toward, clouds.twilight_glow_width) * exp(-up * 6.0);
+    return sky;
+}
+
+// Lays the half-size cloud over the picture, and darkens the ground under it. At blue hour it
+// paints the sky first, where no ground is.
 @fragment
 fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Pixels, not uvs: the picture may fill only a corner of the textures.
     let px = vec2<i32>(in.position.xy);
-    let colour = textureLoad(screen, px, 0);
+    var colour = textureLoad(screen, px, 0);
+    let d = textureLoad(depth, px, 0).x;
+    if d <= 0.0 && clouds.twilight > 0.0 {
+        let near = clouds.world_from_clip * vec4<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, 1.0, 1.0);
+        let dir = normalize(near.xyz / near.w - clouds.camera);
+        colour = vec4(mix(colour.rgb, twilight_sky(dir), clouds.twilight), colour.a);
+    }
     if clouds.coverage <= 0.0 {
         return colour;
     }
-    let d = textureLoad(depth, px, 0).x;
     var scene = colour.rgb;
     var dist = MAX_DISTANCE;
     if d > 0.0 {

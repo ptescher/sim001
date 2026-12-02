@@ -29,9 +29,10 @@ const GOLD_GLOW: f32 = 120.0;
 /// A bulb's radius, and how far apart they hang along a string (m).
 const BULB: f32 = 0.08;
 const SPACING: f32 = 0.4;
-/// How bright a bulb, a lantern and a lit room's window are, in the picture (Bevy's emissive is not
-/// scaled by the camera's exposure): the snow in the mountain's shadow comes out at about 0.7, and
-/// past 1 the picture rolls off to white, so a bulb is a white core with its colour round it.
+/// How bright a bulb, a lantern and a lit room's window are (Bevy's emissive is not scaled by the
+/// camera's exposure, only by the blue hour's grading, about a fifth: `camera::BLUE_HOUR_EXPOSURE`):
+/// the snow in the mountain's shadow comes out at about 0.5, and past 1 the picture rolls off to
+/// white, so a bulb is a white core with its colour round it.
 const BULB_GLOW: f32 = 2000.0;
 const LANTERN_GLOW: f32 = 800.0;
 pub const WINDOW_GLOW: f32 = 8.0;

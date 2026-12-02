@@ -23,6 +23,7 @@ pub mod impostor;
 pub mod lakeside;
 
 pub mod facade;
+pub mod farglow;
 pub mod festive;
 pub mod field;
 pub mod foam;
@@ -211,6 +212,7 @@ impl Plugin for EnginePlugin {
         scatter::scatter_plugin(app);
         cards::cards_plugin(app);
         impostor::impostor_plugin(app);
+        farglow::farglow_plugin(app);
         rooftops::rooftops_plugin(app);
         shade::shade_plugin(app);
     }
