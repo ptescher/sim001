@@ -22,13 +22,18 @@ use visualization_world::runs::{self, Run};
 pub const POLE_EVERY: f32 = 32.0;
 pub const POLE_HEIGHT: f32 = 14.0;
 /// The floodlights' light: a warm white, whiter than the town's orange street lamps.
-pub const FLOOD_LIGHT: [f32; 3] = [1.0, 0.80, 0.56];
-/// How far a floodlight's light reaches on the snow (m), how bright it is under it (a street
-/// lamp's is 1), and how high it seems to shine from: higher than the pole, for the floodlights'
-/// wide beams spread their light along the run further than a lamp post's falls off.
-const FLOOD_REACH: f32 = 40.0;
-const FLOOD_POWER: f32 = 0.5;
-const FLOOD_SPREAD: f32 = 22.0;
+pub const FLOOD_LIGHT: [f32; 3] = [1.0, 0.72, 0.45];
+/// How far a floodlight's light reaches on the snow (m), and how bright it is under it (a street
+/// lamp's is 1): dim enough that the brightest of its pool, on groomed snow, stays well short of
+/// white at blue hour's exposure ([`FLOOD_PEAK`]).
+const FLOOD_REACH: f32 = 36.0;
+const FLOOD_POWER: f32 = 0.38;
+/// A pool's middle lies this share of the way from its pole across to the run's middle: the light
+/// is brightest on the pole's side and falls off toward the far edge.
+const FLOOD_AIM: f32 = 0.3;
+/// The brightest a floodlit run may come out in the picture (1 is white).
+pub const FLOOD_PEAK: f32 = 0.85;
+
 /// The snowcat grooms the run at this speed (m/s), this far right of its middle.
 pub const SNOWCAT_SPEED: f32 = 2.8;
 const SNOWCAT_LANE: f32 = 7.0;
@@ -131,15 +136,15 @@ fn outside(run: &Run, s: f32) -> f32 {
     if a.perp_dot(b) > 0.0 { -1.0 } else { 1.0 }
 }
 
-/// The floodlights' light on the snow, for the ground's glow (`glow`): a warm-white pool on the
-/// run in front of each pole (and where two runs meet and a pole stands by the other, there too).
+/// The floodlights' light on the snow, for the ground's glow (`glow`): a warm-white pool in front
+/// of each pole, brightest on its side of the run and between the poles darker, so that a lit run
+/// is a chain of overlapping pools rather than an even band.
 pub fn glow_lamps() -> Vec<Lamp> {
-    let Some(r) = runs::runs() else { return vec![] };
-    slots()
-        .into_iter()
-        .map(|(k, s)| Lamp {
-            at: r.runs[k].at(s).0,
-            high: FLOOD_SPREAD,
+    floodlights()
+        .iter()
+        .map(|f| Lamp {
+            at: f.foot.xz().lerp(f.aim, FLOOD_AIM),
+            high: POLE_HEIGHT,
             power: FLOOD_POWER,
             reach: FLOOD_REACH,
             colour: FLOOD_LIGHT,
@@ -370,18 +375,38 @@ mod tests {
             assert!(tree > 1.5, "a tree {tree:.1} m from the pole at {}", f.foot);
             assert!(f.toward.dot(f.aim - f.foot.xz()) > 0.0, "the lamps face the run");
         }
-        // Their light on the snow: bright in the middle of a lit run all the way down.
+    }
+
+    /// A floodlit run is a chain of pools: brightest in front of each pole, darker between poles
+    /// and toward the far edge, never white at blue hour's exposure, and a little warm.
+    #[test]
+    fn the_floodlights_throw_pools_that_never_clip() {
         let glow = crate::glow::Lights::new(glow_lamps(), vec![], vec![]);
-        for run in lit {
-            let mut s = 30.0;
-            while s < run.length() - 30.0 {
-                let (p, _, _) = run.at(s);
-                let e = glow.at(p);
-                assert!(e[0] > 0.2, "{} dark {s:.0} m down ({e:?})", run.name);
-                assert!(e[2] < e[0] && e[2] > 0.4 * e[0], "warm white, not orange: {e:?}");
-                s += 7.0;
+        // In the picture: groomed snow's albedo times the light, scaled as the glow is.
+        let picture = |e: [f32; 3]| 0.9 * e[0] * crate::glow::GLOW * 2f32.powf(crate::camera::BLUE_HOUR_EXPOSURE);
+        let lights = floodlights();
+        let mut pools = 0;
+        for w in lights.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if a.foot.xz().distance(b.foot.xz()) > 2.0 * POLE_EVERY {
+                continue;
             }
+            // Along the line the poles light, 8 m in from them.
+            let at = |t: f32| a.foot.xz().lerp(b.foot.xz(), t) + a.toward.lerp(b.toward, t).normalize() * 8.0;
+            let along: Vec<f32> = (0..=40).map(|i| picture(glow.at(at(i as f32 / 40.0)))).collect();
+            let (lo, hi) = along.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+            assert!(hi < FLOOD_PEAK, "a pool comes out at {hi:.2}");
+            assert!(hi > 0.25, "a pool too dim to see: {hi:.2}");
+            assert!(hi > 1.6 * lo, "even, not pools: {lo:.2} to {hi:.2}");
+            // Across the run: the far edge darker than the pole's side.
+            let near = picture(glow.at(a.foot.xz() + a.toward * 4.0));
+            let far = picture(glow.at(a.aim + (a.aim - a.foot.xz())));
+            assert!(near > 1.5 * far, "as bright across: {near:.2} by the pole, {far:.2} at the far edge");
+            let e = glow.at(a.foot.xz().lerp(a.aim, FLOOD_AIM));
+            assert!(e[2] < 0.6 * e[0] && e[1] < 0.85 * e[0] && e[2] > 0.3 * e[0], "warm white: {e:?}");
+            pools += 1;
         }
+        assert!(pools > 20, "{pools} pools");
     }
 
     /// The snowcat drives up its run and back down on the snow, at its speed, facing the way it

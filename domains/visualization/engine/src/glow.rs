@@ -297,8 +297,8 @@ fn gather() -> Lights {
             for along in [-19.0, 19.0] {
                 lamps.push(Lamp {
                     at: mast.xz() + right * 14.0 + down * along,
-                    high: 20.0,
-                    power: 0.5,
+                    high: 14.0,
+                    power: 0.38,
                     reach: 36.0,
                     colour: crate::piste::runs::FLOOD_LIGHT,
                 });
