@@ -280,6 +280,85 @@ pub fn texture(size: u32, f: impl Fn(f32, f32) -> [f32; 3]) -> Image {
     image
 }
 
+/// An sRGB texture `width` by `height` texels (any size, not only square or a power of two) with
+/// a full mip chain: `f` gives each texel's linear colour and its alpha, by its column and row. The
+/// texels are worked out on every core. With `repeat` the sampler wraps, else it clamps (an
+/// atlas).
+pub fn texture_rgba(width: u32, height: u32, repeat: bool, f: impl Fn(u32, u32) -> [f32; 4] + Sync) -> Image {
+    let (w, h) = (width as usize, height as usize);
+    let mut level = vec![[0f32; 4]; w * h];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).max(1);
+    let rows = h.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (chunk, out) in level.chunks_mut(rows * w).enumerate() {
+            let f = &f;
+            scope.spawn(move || {
+                for (i, c) in out.iter_mut().enumerate() {
+                    *c = f((i % w) as u32, (chunk * rows + i / w) as u32);
+                }
+            });
+        }
+    });
+    let to_srgb = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0 + 0.5) as u8
+    };
+    let mut data = Vec::new();
+    let (mut sw, mut sh, mut mips) = (w, h, 0);
+    loop {
+        for c in &level {
+            data.extend_from_slice(&[
+                to_srgb(c[0]),
+                to_srgb(c[1]),
+                to_srgb(c[2]),
+                (c[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            ]);
+        }
+        mips += 1;
+        if sw == 1 && sh == 1 {
+            break;
+        }
+        let (nw, nh) = ((sw / 2).max(1), (sh / 2).max(1));
+        let mut next = Vec::with_capacity(nw * nh);
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut acc = [0.0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let p = level[(y * 2 + dy).min(sh - 1) * sw + (x * 2 + dx).min(sw - 1)];
+                    for i in 0..4 {
+                        acc[i] += p[i] * 0.25;
+                    }
+                }
+                next.push(acc);
+            }
+        }
+        level = next;
+        (sw, sh) = (nw, nh);
+    }
+    let mip0_len = w * h * 4;
+    let mut image = Image::new(
+        Extent3d { width, height, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data[..mip0_len].to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    let mode = if repeat { ImageAddressMode::Repeat } else { ImageAddressMode::ClampToEdge };
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: mode,
+        address_mode_v: mode,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
 /// Tangent-space normal map (linear RGBA8) from a tileable height function on [0,1)^2,
 /// with a mip chain and a repeating sampler.
 pub fn normal_map(size: u32, strength: f32, height: impl Fn(f32, f32) -> f32 + Sync) -> Image {
