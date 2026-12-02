@@ -543,6 +543,18 @@ pub const TERRACE_BANK: f32 = 3.0;
 pub const RETAINING_THICK: f32 = 0.6;
 /// A cut at least this deep (m) is held by a retaining wall.
 const RETAINING_FROM: f32 = 0.35;
+/// One retaining wall holds up at most this much ground (m): a deeper cut steps down in two walls
+/// with a planted shelf `TERRACE_SHELF` wide between them, and the terrace's cut reaches at most
+/// `TERRACE_REACH` out from the walls.
+pub const RETAINING_STEP: f32 = 1.4;
+pub const TERRACE_SHELF: f32 = 2.2;
+pub const TERRACE_REACH: f32 = TERRACE_APRON + 2.0 * RETAINING_THICK + TERRACE_SHELF;
+
+/// How far out from a house's walls its terrace's cut may reach (m): its shelf's second wall, or
+/// the bank of a shallow cut.
+fn terrace_reach() -> f32 {
+    TERRACE_REACH.max(TERRACE_APRON + TERRACE_BANK)
+}
 
 /// A house's box set into the slope: its front, the face it turns to the nearest street, at the
 /// level of that street. Its floor is a step above the ground at the middle of its front, and the
@@ -646,7 +658,7 @@ pub struct Terrace {
 impl Terrace {
     fn of(s: &Structure, streets: &[(Vec2, Vec2)]) -> Terrace {
         let (center, half) = (s.center.xz(), Vec2::new(s.size.x, s.size.z) / 2.0);
-        let reach = half.length() + TERRACE_APRON + TERRACE_BANK + STREET_HALF_WIDTH + 2.0;
+        let reach = half.length() + terrace_reach() + STREET_HALF_WIDTH + 2.0;
         let near = streets.iter().copied().filter(|&(a, b)| seg_dist(center, a, b) < reach).collect();
         Terrace { center, yaw: s.yaw, half, level: s.floor() - DOOR_STEP, streets: near }
     }
@@ -670,10 +682,17 @@ impl Terrace {
         let width = TERRACE_BANK
             - (TERRACE_BANK - RETAINING_THICK) * terrain::smoothstep(RETAINING_FROM - 0.1, RETAINING_FROM + 0.3, depth);
         let w = 1.0 - terrain::smoothstep(TERRACE_APRON, TERRACE_APRON + width, off);
-        if w <= 0.0 {
+        // Where it is deeper than one wall holds, a shelf behind the first wall, cut half as deep,
+        // and a second wall behind that: the shelf follows the slope at half its fall, a planted
+        // bank between two low walls.
+        let shelf = TERRACE_APRON + RETAINING_THICK + TERRACE_SHELF;
+        let on_shelf = 1.0 - terrain::smoothstep(shelf, shelf + RETAINING_THICK, off);
+        let half_cut = depth / 2.0 * terrain::smoothstep(0.8 * RETAINING_STEP, 1.2 * RETAINING_STEP, depth);
+        let cut = (w * depth).max(on_shelf * half_cut);
+        if cut <= 0.0 {
             return 0.0;
         }
-        w * kept(p, &self.streets) * depth
+        cut * kept(p, &self.streets)
     }
 }
 
@@ -693,7 +712,7 @@ impl Terraces {
         if list.is_empty() {
             return Terraces::default();
         }
-        let reach = |t: &Terrace| Vec2::splat(t.half.length() + TERRACE_APRON + TERRACE_BANK);
+        let reach = |t: &Terrace| Vec2::splat(t.half.length() + terrace_reach());
         let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
         for t in &list {
             (lo, hi) = (lo.min(t.center - reach(t)), hi.max(t.center + reach(t)));
@@ -804,11 +823,14 @@ fn plinths_and_walls(v: &mut Village) {
             continue;
         }
         let half = Vec2::new(s.size.x, s.size.z) / 2.0;
-        for (axis, sign) in [(0, 1.0f32), (0, -1.0), (1, 1.0), (1, -1.0)] {
+        // The wall at the terrace's edge, and where the cut is deep the one behind its shelf.
+        let rings = [TERRACE_APRON, TERRACE_APRON + RETAINING_THICK + TERRACE_SHELF];
+        for (ring, axis, sign) in rings.iter().flat_map(|&r| [(r, 0, 1.0f32), (r, 0, -1.0), (r, 1, 1.0), (r, 1, -1.0)])
+        {
             // Out along `axis` (0: x, 1: z) of the house's frame, on the `sign` side.
             let (n, a) = if axis == 0 { (Vec2::X, Vec2::Y) } else { (Vec2::Y, Vec2::X) };
-            let out_at = half[axis] + TERRACE_APRON;
-            let reach = half[1 - axis] + TERRACE_APRON + RETAINING_THICK;
+            let out_at = half[axis] + ring;
+            let reach = half[1 - axis] + ring + RETAINING_THICK;
             let count = (2.0 * reach / PIECE).ceil() as usize;
             let len = 2.0 * reach / count as f32;
             for k in 0..count {
@@ -2736,6 +2758,32 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} houses buried:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// A deep cut into the slope steps down in low walls with a planted shelf between them, as
+    /// alpine terraces do: no retaining wall holds up more than [`RETAINING_STEP`] of ground, so a
+    /// terrace never reads as a walled pit (the church's, cut into the rise west of it, was 2.8 m).
+    #[test]
+    fn deep_cuts_step_down_in_low_walls() {
+        let v = village().unwrap();
+        let mut worst = (0.0f32, Vec2::ZERO);
+        for w in &v.retaining_walls {
+            let (s, c) = w.yaw.sin_cos();
+            let across = Vec2::new(s, c);
+            let (a, b) = (w.center + across * (w.thick / 2.0 + 0.3), w.center - across * (w.thick / 2.0 + 0.3));
+            let face = (terrain::ground_height(a.x, a.y) - terrain::ground_height(b.x, b.y)).abs();
+            if face > worst.0 {
+                worst = (face, w.center);
+            }
+        }
+        assert!(worst.0 < RETAINING_STEP + 0.25, "a wall {:.2} m high at {}", worst.0, worst.1);
+        // The church's terrace is stepped: walls at two levels behind it.
+        let (i, church) = v.structures.iter().enumerate().find(|(_, s)| s.kind == Kind::Church).unwrap();
+        let outer = v.retaining_walls.iter().filter(|w| {
+            let off = Terrace::of(church, &[]).off(w.center);
+            off > TERRACE_APRON + RETAINING_THICK + 0.5 && off < TERRACE_REACH
+        });
+        assert!(outer.count() >= 3, "the church's terrace {i} is not stepped");
     }
 
     /// Where the ground falls away under a house, a stone plinth (its basement storey) carries it

@@ -9,7 +9,9 @@
 //! fixed rate from time 0, so where everyone is is a function of the time: each keeps to its lane
 //! at its own pace under the speed limit, slows for the square and the turns, keeps its distance
 //! from whatever is ahead of it, and waits at a junction until its way is clear. The bus stops at
-//! the shelter on the main street for [`BUS_STOP`] seconds. At dusk in winter the headlights and
+//! the shelter on the main street for [`BUS_STOP`] seconds. At a level crossing they stop short of
+//! the barriers while the road over the line is shut (`railway::road_shut`, the barriers' own
+//! timing) and go on when the booms are up again, never stopping on the rails. At dusk in winter the headlights and
 //! tail lights glow (in the picture only: no real lights), and the plough's beacon flashes.
 //!
 //! They are only drawn: the drone flies through them.
@@ -20,6 +22,7 @@ use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
+use visualization_world::railway::{self as line, Carries};
 use visualization_world::village::{self, CENTRE, SQUARE_RADIUS, Village};
 
 /// How far either side of a street's middle its lanes run (m): they drive on the right.
@@ -138,6 +141,9 @@ pub struct Lane {
     pub clear: Vec<(usize, f32, f32)>,
     /// Driven backwards (backing out of a bay).
     pub reverse: bool,
+    /// Where it goes over the railway at a level crossing: from and to (m along it, between the
+    /// barriers) and which crossing (of `railway::crossings`).
+    pub over_line: Vec<(f32, f32, usize)>,
 }
 
 impl Lane {
@@ -161,6 +167,7 @@ impl Lane {
             conflicts: vec![],
             clear: vec![],
             reverse: matches!(role, Role::BayOut(_)),
+            over_line: vec![],
         }
     }
 
@@ -548,7 +555,37 @@ impl Network {
                 .min_by(|a, b| a.2.total_cmp(&b.2))
                 .map(|(l, s, _)| (l, s));
         }
+        net.find_level_crossings();
         net
+    }
+
+    /// Where each lane goes over the railway at a street's level crossing: the stretch of it
+    /// between the barriers.
+    fn find_level_crossings(&mut self) {
+        for (ci, c) in line::crossings().iter().enumerate() {
+            if c.carries != Carries::Road {
+                continue;
+            }
+            for lane in &mut self.lanes {
+                let (len, mut s) = (lane.length(), 0.0);
+                let mut over: Option<(f32, f32)> = None;
+                while s <= len {
+                    // Its middle, or either side of the widest vehicle on it.
+                    let (p, d) = lane.at(s);
+                    let between =
+                        |q: Vec2| line::across(q.x, q.y).is_some_and(|(v, _)| v.abs() < crate::railway::BARRIER_OUT);
+                    if p.distance(c.at) < c.width + 10.0
+                        && [-1.4f32, 0.0, 1.4].iter().any(|&o| between(p + d.perp() * o))
+                    {
+                        over = Some(over.map_or((s, s), |(a, _)| (a, s)));
+                    }
+                    s += 0.25;
+                }
+                if let Some((a, b)) = over {
+                    lane.over_line.push((a, b, ci));
+                }
+            }
+        }
     }
 
     fn closest(&self, a: usize, b: usize) -> f32 {
@@ -984,7 +1021,8 @@ impl Traffic {
             }
         }
         let poses: Vec<(Vec2, Vec2)> = (0..self.vehicles.len()).map(|k| self.pose(k)).collect();
-        let speeds: Vec<f32> = (0..self.vehicles.len()).map(|k| self.speed(k, &spans, &poses)).collect();
+        let shut = shut_crossings(self.t);
+        let speeds: Vec<f32> = (0..self.vehicles.len()).map(|k| self.speed(k, &spans, &poses, &shut)).collect();
         for (k, &v) in speeds.iter().enumerate() {
             self.vehicles[k].v = v;
             self.advance(k);
@@ -993,7 +1031,7 @@ impl Traffic {
     }
 
     /// How fast vehicle `k` goes over the next step.
-    fn speed(&mut self, k: usize, spans: &Spans, poses: &[(Vec2, Vec2)]) -> f32 {
+    fn speed(&mut self, k: usize, spans: &Spans, poses: &[(Vec2, Vec2)], shut: &[bool]) -> f32 {
         let t = self.t;
         let veh = self.vehicles[k].clone();
         if t < veh.wait_until {
@@ -1062,6 +1100,31 @@ impl Traffic {
         {
             let back = if matches!(here.role, Role::BayIn(_)) { 0.0 } else { len / 2.0 + 0.3 };
             room = room.min(to_end - back);
+        }
+        // At a level crossing: stopped short of the barriers while the road over the line is shut,
+        // or while there is no room for it on the far side (never stopping on the rails); once
+        // past the line where it could still stop, on over it.
+        for &(pl, off) in &path {
+            for &(a, b, ci) in &lanes[pl].over_line {
+                // How far its nose is from the stop line, a metre short of the barriers' line (a
+                // little past it if it slid over braking: it stops there all the same).
+                let to_line = off + a - len / 2.0 - 1.0;
+                if !(-0.8..=60.0).contains(&to_line) {
+                    continue;
+                }
+                let can_stop = to_line + 0.8 >= veh.v * veh.v / (2.0 * HARD);
+                let beyond = off + b + len + GAP + 1.0;
+                let blocked = spans.iter().enumerate().any(|(j, sp)| {
+                    j != k
+                        && self.vehicles[j].v < 3.0
+                        && sp.iter().any(|&(l, lo, hi)| {
+                            path.iter().any(|&(ql, qoff)| ql == l && qoff + hi > off + a && qoff + lo < beyond)
+                        })
+                });
+                if can_stop && (shut.get(ci).copied().unwrap_or(false) || blocked) {
+                    room = room.min(to_line);
+                }
+            }
         }
         // Giving way to whoever is coming on (onto the roundabout, out of a bay) in front of it,
         // unless it is coming on itself.
@@ -1278,6 +1341,16 @@ impl Traffic {
         let (a, b) = (f * size.x, f.perp() * size.y);
         [c + a + b, c + a - b, c - a - b, c - a + b]
     }
+}
+
+/// Which level crossings' roads are shut at time `t` (by index of `railway::crossings`) to a
+/// vehicle coming to them, by the barriers' own timing.
+fn shut_crossings(t: f32) -> Vec<bool> {
+    let Some(r) = line::railway() else { return vec![] };
+    line::crossings()
+        .iter()
+        .map(|c| c.carries == Carries::Road && crate::railway::road_shut(r, c.along, t, crate::railway::CLEAR_CROSSING))
+        .collect()
 }
 
 /// The point `d` metres along a way (lanes with how far along the way each starts).
@@ -1882,6 +1955,59 @@ mod tests {
         assert!(!stops.is_empty(), "the bus never stopped at the shelter");
         assert!(stops.iter().all(|&s| (BUS_STOP - 0.5..BUS_STOP + 3.0).contains(&s)), "stops of {stops:?} s");
         assert!(!parked.is_empty() && !unparked.is_empty(), "parked {parked:?}, backed out {unparked:?}");
+    }
+
+    /// At the level crossings road vehicles wait for the train: none is ever between a crossing's
+    /// barriers while they are coming down, down or going up, and some do wait at them and then
+    /// go on over the line.
+    #[test]
+    fn the_traffic_waits_at_the_level_crossings() {
+        use crate::railway::{self as rail, BARRIER_OUT};
+        use visualization_world::railway as line;
+        let r = line::railway().expect("the railway");
+        let xings: Vec<_> = line::crossings().iter().filter(|c| c.carries == line::Carries::Road).collect();
+        assert!(!xings.is_empty(), "no street crosses the line");
+        let (mut waited, mut crossed_after) = (0, 0);
+        let mut was_waiting = [false; 20];
+        run(1500.0, false, |tr| {
+            for (k, w) in tr.vehicles.iter().enumerate() {
+                let (c, f) = tr.pose(k);
+                let size = w.kind.size() / 2.0;
+                for x in &xings {
+                    if c.distance(x.at) > 30.0 {
+                        continue;
+                    }
+                    let down = rail::boom_down(r, x.along, tr.t);
+                    let mut inside = false;
+                    for a in [-1.0f32, 0.0, 1.0] {
+                        for b in [-1.0f32, 1.0] {
+                            let p = c + f * size.x * a + f.perp() * size.y * b;
+                            if let Some((v, _)) = line::across(p.x, p.y) {
+                                inside |= v.abs() < BARRIER_OUT && p.distance(x.at) < x.width + 8.0;
+                            }
+                        }
+                    }
+                    assert!(
+                        !(inside && down > 0.0),
+                        "{:?} {k} between the barriers at {} with them {down:.2} down at {:.1} s",
+                        w.kind,
+                        x.at,
+                        tr.t
+                    );
+                    let waiting = down > 0.0 && w.v == 0.0 && !inside;
+                    if waiting && !was_waiting[k] {
+                        waited += 1;
+                    }
+                    if inside && was_waiting[k] && down == 0.0 {
+                        crossed_after += 1;
+                        was_waiting[k] = false;
+                    }
+                    was_waiting[k] |= waiting;
+                }
+            }
+        });
+        assert!(waited > 0, "no one ever waited at a crossing");
+        assert!(crossed_after > 0, "no one went on over the line after waiting");
     }
 
     /// The same every time: where everyone is is a function of the time.

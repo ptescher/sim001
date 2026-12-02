@@ -24,10 +24,11 @@ pub const LIFE: f32 = 11.0;
 const PUFFS: usize = 10;
 /// The breeze that carries the smoke (m/s): gentle, down the valley.
 const WIND: Vec3 = Vec3::new(0.45, 0.0, 0.22);
-/// The smoke's colour (sRGB: wood smoke, a blue-grey, so it shows against the snow under it as well
-/// as the sky behind it) and how opaque its thickest puff is; how many steps of alpha it fades in.
-const SMOKE: [f32; 3] = [0.50, 0.51, 0.56];
-const SMOKE_ALPHA: f32 = 1.0;
+/// The smoke's colour (sRGB: wood smoke, a pale blue-grey, so it shows against the snow under it as
+/// well as the sky behind it without darkening the town) and how opaque its thickest puff is; how
+/// many steps of alpha it fades in.
+const SMOKE: [f32; 3] = [0.62, 0.64, 0.69];
+const SMOKE_ALPHA: f32 = 0.85;
 const SMOKE_LEVELS: usize = 12;
 /// A little light of its own, on the picture's scale (lit from below by the town).
 const SMOKE_GLOW: [f32; 3] = [0.03, 0.03, 0.035];
@@ -217,19 +218,21 @@ pub fn puff(f: f32, seed: f32, wind: Vec3) -> Puff {
     let drift = wind * (LIFE * f) * (0.5 + 0.9 * f);
     let w = seed * std::f32::consts::TAU;
     let wobble = Vec3::new((f * 5.0 + w).sin(), 0.0, (f * 4.0 + 2.0 * w).cos()) * 0.35 * f;
-    // It billows out into a broad cloud, thick until late in its life.
-    let size = 1.1 + 8.5 * f.powf(0.85) * (0.85 + 0.3 * seed);
+    // It billows out into a broad cloud, thick by the chimney and thinning as it spreads, until it
+    // is all but clear high over the roofs.
+    let size = 1.0 + 8.0 * f.powf(0.85) * (0.85 + 0.3 * seed);
     let x = (f / 0.08).min(1.0);
-    let alpha = (1.7 * x * x * (3.0 - 2.0 * x) * (1.0 - f).powf(0.9)).min(1.0);
+    let alpha = (1.4 * x * x * (3.0 - 2.0 * x) * (1.0 - f).powf(1.6)).min(1.0);
     Puff { offset: Vec3::Y * rise + drift + wobble, size, alpha }
 }
 
-/// How much smoke chimney `i` puts out, 0 for none: most fires are lit on a winter evening, a
-/// rare stove on a summer day.
+/// How much smoke chimney `i` puts out, 0 for none: most fires are lit on a winter evening, most
+/// of them burning gently and a few freshly stoked, smoking thickly; a rare stove on a summer day.
 pub fn smoke_strength(i: usize, winter: bool) -> f32 {
     let h = rnd(i, 31);
     match (winter, h) {
-        (true, h) if h < 0.78 => 0.75 + 0.25 * rnd(i, 32),
+        (true, h) if h < 0.1 => 0.8 + 0.2 * rnd(i, 32),
+        (true, h) if h < 0.78 => 0.4 + 0.2 * rnd(i, 32),
         (false, h) if h < 0.1 => 0.3,
         _ => 0.0,
     }
@@ -706,25 +709,37 @@ mod tests {
         }
     }
 
-    /// A plume reads from the air: it climbs well clear of the roof, spreads into a broad cloud
-    /// that is still thick halfway through its life, and is greyer than the snow under it.
+    /// A plume reads from the air as gentle wood smoke: thick at the chimney, it climbs well clear
+    /// of the roof and spreads, thinning as it goes, until it is nearly clear high up; only a few
+    /// chimneys smoke thickly, and it is a pale blue-grey, lighter than the roofs but greyer than
+    /// the snow.
     #[test]
     fn a_plume_is_big_and_thick_enough_to_see_from_the_air() {
         for seed in [0.0, 0.5, 0.99] {
+            let early = puff(0.15, seed, WIND);
+            assert!(early.alpha > 0.55, "by the chimney, a puff is {:.2} opaque", early.alpha);
             let mid = puff(0.5, seed, WIND);
-            assert!(mid.size > 4.5, "halfway, a puff is {:.1} m across", mid.size);
-            assert!(mid.alpha > 0.8, "halfway, a puff is {:.2} opaque", mid.alpha);
+            assert!(mid.size > 4.0, "halfway, a puff is {:.1} m across", mid.size);
+            assert!((0.2..0.5).contains(&mid.alpha), "halfway, a puff is {:.2} opaque", mid.alpha);
             let late = puff(0.85, seed, WIND);
-            assert!(late.size > 7.0, "late on, a puff is {:.1} m across", late.size);
+            assert!(late.size > 6.0, "late on, a puff is {:.1} m across", late.size);
+            assert!(late.alpha < 0.12, "high up, a puff is {:.2} opaque", late.alpha);
             assert!(late.offset.y > 9.0, "it climbs {:.1} m", late.offset.y);
             assert!(late.offset.xz().length() > 3.0, "and drifts {:.1} m downwind", late.offset.xz().length());
         }
-        // Most smoking chimneys smoke thickly.
+        // Most fires smoke gently; a few thickly.
         let strong = (0..100).filter(|i| smoke_strength(*i, true) >= 0.75).count();
         let lit = (0..100).filter(|i| smoke_strength(*i, true) > 0.0).count();
-        assert!(strong * 4 >= lit * 3, "{strong} of {lit} smoke thickly");
+        assert!(strong >= 3 && strong * 5 <= lit, "{strong} of {lit} smoke thickly");
+        assert!(
+            (0..100).all(|i| {
+                let s = smoke_strength(i, true);
+                s == 0.0 || s >= 0.35
+            }),
+            "too faint to see"
+        );
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        assert!(lum(SMOKE) < 0.55, "the smoke is as pale as the snow");
+        assert!((0.58..0.72).contains(&lum(SMOKE)), "the smoke's lightness {:.2}", lum(SMOKE));
     }
 
     /// The town's smoke is a dozen meshes rewritten each frame: each puff a quad square to the
