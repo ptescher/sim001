@@ -368,7 +368,114 @@ pub struct Village {
     pub lift: Lift,
     /// The piste: a strip down the slope (x, z), `PISTE_HALF_WIDTH` either side.
     pub piste: (Vec2, Vec2),
+    /// The shops, cafés and hotel doors on the ground floors of the houses that front the square
+    /// and the main street ([`Shopfront`]).
+    pub shops: Vec<Shopfront>,
 }
+
+/// What a ground floor on the square or the main street is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Trade {
+    Bakery,
+    Konditorei,
+    Cafe,
+    /// Ski hire and sports gear.
+    Sport,
+    Pharmacy,
+    /// A hotel's front door and lobby.
+    Hotel,
+    Butcher,
+    Books,
+    /// Dirndls and loden.
+    Costume,
+    Cheese,
+    Souvenirs,
+    Florist,
+}
+
+impl Trade {
+    /// Whether it puts tables out in front.
+    pub fn terrace(self) -> bool {
+        matches!(self, Trade::Cafe | Trade::Konditorei | Trade::Hotel)
+    }
+
+    /// Whether skiers leave their skis (in summer, cyclists their bikes) in a rack outside.
+    pub fn rack(self) -> bool {
+        matches!(self, Trade::Sport | Trade::Hotel)
+    }
+}
+
+/// The names over the shops' doors, by trade: made-up alpine names, a row of the engine's
+/// lettering each.
+pub const SHOP_NAMES: [(Trade, &str); 36] = [
+    (Trade::Bakery, "BÄCKEREI HUBER"),
+    (Trade::Bakery, "BÄCKEREI MOSER"),
+    (Trade::Bakery, "BROT & ZEIT"),
+    (Trade::Bakery, "DORFBÄCKEREI"),
+    (Trade::Konditorei, "KONDITOREI"),
+    (Trade::Konditorei, "KONDITOREI STEINER"),
+    (Trade::Cafe, "CAFÉ EDELWEISS"),
+    (Trade::Cafe, "CAFÉ ZENTRAL"),
+    (Trade::Cafe, "CAFÉ ALPENBLICK"),
+    (Trade::Cafe, "WEINSTUBE"),
+    (Trade::Cafe, "CAFÉ AM PLATZ"),
+    (Trade::Sport, "SKIVERLEIH"),
+    (Trade::Sport, "SPORT ALPIN"),
+    (Trade::Sport, "BERGSPORT"),
+    (Trade::Sport, "SKISCHULE"),
+    (Trade::Sport, "SPORT HAUSER"),
+    (Trade::Sport, "SKI & BIKE"),
+    (Trade::Pharmacy, "APOTHEKE"),
+    (Trade::Hotel, "HOTEL ALPENROSE"),
+    (Trade::Hotel, "HOTEL KRONE"),
+    (Trade::Hotel, "HOTEL ALPINA"),
+    (Trade::Hotel, "HOTEL POST"),
+    (Trade::Hotel, "GASTHOF LAMM"),
+    (Trade::Hotel, "HOTEL BERGHOF"),
+    (Trade::Butcher, "METZGEREI GRUBER"),
+    (Trade::Butcher, "METZGEREI"),
+    (Trade::Books, "BUCHHANDLUNG"),
+    (Trade::Books, "BÜCHER & PAPIER"),
+    (Trade::Costume, "TRACHTEN MODE"),
+    (Trade::Costume, "LODEN & TRACHT"),
+    (Trade::Cheese, "KÄSEREI"),
+    (Trade::Cheese, "KÄSE & WEIN"),
+    (Trade::Souvenirs, "SOUVENIRS"),
+    (Trade::Souvenirs, "GESCHENKE"),
+    (Trade::Florist, "BLUMEN"),
+    (Trade::Florist, "BLUMENHAUS"),
+];
+
+/// A shop's front on the ground floor of a house facing the square or the main street: the
+/// middle of its front `at` on the face of the house's box (x, z), `out` the way that face looks,
+/// `half` its width either way along the face, and its door `door` metres along from `at` (to the
+/// left looking at it, `out.perp()`, is positive). Its name is row `name` of [`SHOP_NAMES`].
+#[derive(Clone, Copy, Debug)]
+pub struct Shopfront {
+    pub house: usize,
+    pub trade: Trade,
+    pub name: usize,
+    pub at: Vec2,
+    pub out: Vec2,
+    pub half: f32,
+    pub door: f32,
+}
+
+impl Shopfront {
+    /// Along the front, to the left looking at it from the street.
+    pub fn along(&self) -> Vec2 {
+        -self.out.perp()
+    }
+
+    /// The point `x` along the front and `z` out from it.
+    pub fn point(&self, x: f32, z: f32) -> Vec2 {
+        self.at + self.along() * x + self.out * z
+    }
+}
+
+/// How far out from a shop's front its frontage reaches (m): its terrace, its racks and the way
+/// to its door. No path crosses it and no other house stands in it.
+pub const FRONTAGE: f32 = 3.0;
 
 static VILLAGE: OnceLock<Village> = OnceLock::new();
 
@@ -784,6 +891,7 @@ fn lay_out() -> Village {
         structures,
         lift,
         piste,
+        shops: vec![],
     };
     let walks = v.paths.len();
     v.paths.extend(door_paths(&v));
@@ -801,7 +909,190 @@ fn lay_out() -> Village {
         v.paths.extend(door_paths(&v));
     }
     v.fences = fences_of(&v);
+    v.shops = shopfronts_of(&v);
     v
+}
+
+/// How near the main street or the square a house's face must be for a shop (m, from the kerb or
+/// the square's edge), and how far along the main street from the square shops go.
+const SHOP_FROM_PUBLIC: f32 = 22.0;
+const SHOPS_REACH: f32 = 180.0;
+/// Within this far of the square every house on the street has shops (m); beyond, some.
+const SHOPS_ALL_WITHIN: f32 = 110.0;
+/// A shop is about this wide (m), at least `SHOP_NARROWEST`; a long front holds a few.
+const SHOP_WIDTH: f32 = 7.0;
+const SHOP_NARROWEST: f32 = 4.0;
+/// A shop's floor is at most this far (m) under the pavement in front of it.
+pub const SHOP_STEP: f32 = 0.7;
+
+/// How far (m) the face of house `i` at `at`, looking `out` and `half` either way, is from the main street or the
+/// square, if it looks onto them: straight out from it, within [`SHOP_FROM_PUBLIC`], with no other
+/// house in between.
+fn looks_onto(v: &Village, i: usize, at: Vec2, out: Vec2, half: f32) -> Option<f32> {
+    let main = v.avenues[0];
+    // From the part of the face nearest the square.
+    let along = out.perp();
+    let at = at + along * (CENTRE - at).dot(along).clamp(-(half - 1.0).max(0.0), (half - 1.0).max(0.0));
+    let to_main = {
+        let d = (main.1 - main.0).normalize();
+        // Across the street, if the face is turned to it.
+        let off = (at - main.0).perp_dot(d);
+        let facing = -off.signum() * out.perp_dot(d);
+        (facing > 0.9).then(|| off.abs() / facing - STREET_HALF_WIDTH)
+    };
+    let to_square = {
+        let t = (CENTRE - at).dot(out);
+        let miss = (CENTRE - at).perp_dot(out).abs();
+        (t > 0.0 && miss < SQUARE_RADIUS * 0.8).then(|| t - (SQUARE_RADIUS * SQUARE_RADIUS - miss * miss).sqrt())
+    };
+    let d = match (to_main, to_square) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b)?,
+    };
+    let clear = (1..(d.max(0.0) / 1.5) as usize).all(|k| {
+        let p = at + out * (k as f32 * 1.5);
+        v.structures.iter().enumerate().all(|(j, o)| j == i || !inside(o, p, 0.5))
+    });
+    (d < SHOP_FROM_PUBLIC && clear).then_some(d)
+}
+
+/// The shopfronts: on every house (a lodge, a shop or a chalet) near the square or the main
+/// street, on its face toward them, its front cut into shops of about [`SHOP_WIDTH`], each where
+/// nothing (a path, another house) is in front of it. The two hotels on the square and some of the
+/// lodges have their front door among them; the rest are given trades from a village's mix, the
+/// shop nearest the lift a ski hire.
+fn shopfronts_of(v: &Village) -> Vec<Shopfront> {
+    // (house, face's middle, out, half its length, whether the house has a hotel)
+    let mut fronts: Vec<(usize, Vec2, Vec2, f32, bool)> = vec![];
+    for (i, s) in v.structures.iter().enumerate() {
+        if !matches!(s.kind, Kind::Shop | Kind::Hotel | Kind::Chalet) || s.center.xz().distance(CENTRE) > SHOPS_REACH {
+            continue;
+        }
+        let (sin, cos) = s.yaw.sin_cos();
+        let world = |l: Vec2| Vec2::new(l.x * cos + l.y * sin, -l.x * sin + l.y * cos);
+        let (hx, hz) = (s.size.x / 2.0, s.size.z / 2.0);
+        let mut best: Option<(f32, Vec2, Vec2, f32)> = None;
+        for (l, half) in [(Vec2::X * hx, hz), (-Vec2::X * hx, hz), (Vec2::Y * hz, hx), (-Vec2::Y * hz, hx)] {
+            let out = world(l.normalize());
+            let at = s.center.xz() + world(l);
+            let Some(d) = looks_onto(v, i, at, out, half) else { continue };
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, at, out, half));
+            }
+        }
+        // Out along the main street, a shop in every other house.
+        let far = s.center.xz().distance(CENTRE) > SHOPS_ALL_WITHIN && rnd(i as u32, 79) < 0.5;
+        if let (Some((_, at, out, half)), false) = (best, far) {
+            let hotel = s.kind == Kind::Hotel && (s.size.x.max(s.size.z) >= 30.0 || rnd(i as u32, 80) < 0.3);
+            fronts.push((i, at, out, half, hotel));
+        }
+    }
+    // Nearest the square first.
+    fronts.sort_by(|a, b| a.1.distance(CENTRE).total_cmp(&b.1.distance(CENTRE)));
+    let open = |house: usize, shop: &Shopfront| {
+        // The pavement in front about level with the ground floor (a lodge's is a storey under its
+        // balconies: on a slope the ground in front of its high end comes up too far).
+        let floor = v.structures[house].center.y - v.structures[house].size.y / 2.0;
+        let level = [-shop.half, 0.0, shop.half].map(|x| {
+            let p = shop.point(x, 0.6);
+            terrain::ground_height(p.x, p.y)
+        });
+        level.iter().all(|&h| h - floor < SHOP_STEP)
+            && (-10..=10).all(|x| {
+                (0..=6).all(|z| {
+                    let p = shop.point(shop.half * x as f32 / 10.0, FRONTAGE * z as f32 / 6.0 + 0.05);
+                    path_of(v, p) > PATH_HALF_WIDTH + 0.6
+                        && v.structures.iter().enumerate().all(|(k, o)| k == house || !inside(o, p, 0.4))
+                })
+            })
+    };
+    let mut out: Vec<Shopfront> = vec![];
+    for (i, at, dir, half_len, hotel) in fronts {
+        let usable = 2.0 * half_len - 1.2;
+        let n = (usable / SHOP_WIDTH).round().clamp(1.0, 4.0) as usize;
+        let width = usable / n as f32;
+        if width < SHOP_NARROWEST {
+            continue;
+        }
+        let first = out.len();
+        for j in 0..n {
+            let x = -usable / 2.0 + width * (j as f32 + 0.5);
+            let mut shop = Shopfront {
+                house: i,
+                trade: Trade::Souvenirs,
+                name: 0,
+                at: at - dir.perp() * x,
+                out: dir,
+                half: width / 2.0 - 0.15,
+                door: 0.0,
+            };
+            if open(i, &shop) {
+                let side = if rnd(i as u32 * 5 + j as u32, 81) < 0.5 { -1.0 } else { 1.0 };
+                shop.door = side * (shop.half - 1.1).min(1.6 + 0.8 * rnd(i as u32, 82));
+                out.push(shop);
+            }
+        }
+        // A hotel's door: its shop nearest the middle of the house.
+        if hotel && out.len() > first {
+            let c = v.structures[i].center.xz();
+            let k =
+                (first..out.len()).min_by(|&a, &b| out[a].at.distance(c).total_cmp(&out[b].at.distance(c))).unwrap();
+            out[k].trade = Trade::Hotel;
+            out[k].door = 0.0;
+        }
+    }
+    // The ski hire nearest the lift; the rest from a village's mix, nearest the square first.
+    let lift = v.lift.bottom.xz();
+    if let Some(k) = (0..out.len())
+        .filter(|&k| out[k].trade != Trade::Hotel)
+        .min_by(|&a, &b| out[a].at.distance(lift).total_cmp(&out[b].at.distance(lift)))
+    {
+        out[k].trade = Trade::Sport;
+    }
+    const MIX: [Trade; 16] = [
+        Trade::Cafe,
+        Trade::Bakery,
+        Trade::Sport,
+        Trade::Pharmacy,
+        Trade::Konditorei,
+        Trade::Costume,
+        Trade::Cafe,
+        Trade::Butcher,
+        Trade::Books,
+        Trade::Sport,
+        Trade::Cheese,
+        Trade::Souvenirs,
+        Trade::Florist,
+        Trade::Bakery,
+        Trade::Cafe,
+        Trade::Sport,
+    ];
+    let skiverleih = SHOP_NAMES.iter().position(|n| n.1 == "SKIVERLEIH").unwrap();
+    let mut deck = 0;
+    let mut used: std::collections::HashMap<Trade, usize> = Default::default();
+    for shop in out.iter_mut() {
+        let hired = shop.trade == Trade::Sport;
+        if shop.trade != Trade::Hotel && !hired {
+            let mut t = MIX[deck % MIX.len()];
+            deck += 1;
+            // One chemist's in a village.
+            if t == Trade::Pharmacy && deck > MIX.len() {
+                t = MIX[deck % MIX.len()];
+                deck += 1;
+            }
+            shop.trade = t;
+        }
+        if hired {
+            shop.name = skiverleih;
+            continue;
+        }
+        let names: Vec<usize> =
+            (0..SHOP_NAMES.len()).filter(|&n| SHOP_NAMES[n].0 == shop.trade && n != skiverleih).collect();
+        let u = used.entry(shop.trade).or_default();
+        shop.name = names[*u % names.len()];
+        *u += 1;
+    }
+    out
 }
 
 /// Points every `step` metres (or closer) along a polyline, its ends included.
@@ -1233,7 +1524,54 @@ pub fn paved(x: f32, z: f32) -> f32 {
     let street = 1.0 - terrain::smoothstep(STREET_HALF_WIDTH - 0.5, STREET_HALF_WIDTH + 0.5, street(x, z));
     let square = 1.0 - terrain::smoothstep(SQUARE_RADIUS - 1.0, SQUARE_RADIUS + 1.0, Vec2::new(x, z).distance(CENTRE));
     let car_park = village().map_or(0.0, |v| if v.car_park.contains(Vec2::new(x, z), 0.0) { 1.0 } else { 0.0 });
-    street.max(square).max(car_park)
+    street.max(square).max(car_park).max(forecourt(Vec2::new(x, z)))
+}
+
+/// The paving in front of the shops: from under their balconies out to the street or the square,
+/// as wide as their fronts, (middle, out, half width, how far out) each.
+type Forecourt = (Vec2, Vec2, f32, f32);
+
+static FORECOURTS: OnceLock<(Vec2, Vec2, Vec<Forecourt>)> = OnceLock::new();
+
+/// How much of `p` is the paving in front of a shop, 0 to 1 (with a soft edge).
+fn forecourt(p: Vec2) -> f32 {
+    let Some(v) = village() else { return 0.0 };
+    let (lo, hi, courts) = FORECOURTS.get_or_init(|| {
+        let courts: Vec<Forecourt> = v
+            .shops
+            .iter()
+            .map(|s| {
+                let mut reach = 0.0;
+                while reach < SHOP_FROM_PUBLIC + 6.0 && public_of(s.point(0.0, reach)) > 0.0 {
+                    reach += 0.25;
+                }
+                (s.at, s.out, s.half + 0.15, reach + 1.0)
+            })
+            .collect();
+        let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+        for &(at, _, half, reach) in &courts {
+            let r = Vec2::splat(half.hypot(reach) + 3.0);
+            (lo, hi) = (lo.min(at - r), hi.max(at + r));
+        }
+        (lo, hi, courts)
+    });
+    if p.cmplt(*lo).any() || p.cmpgt(*hi).any() {
+        return 0.0;
+    }
+    courts
+        .iter()
+        .map(|&(at, out, half, reach)| {
+            let d = p - at;
+            let (x, z) = (d.dot(out.perp()).abs(), d.dot(out));
+            let edge = (x - half).max(z - reach).max(-2.0 - z);
+            1.0 - terrain::smoothstep(-0.3, 0.3, edge)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// How far `p` is from the edge of the nearest street or of the square (m; 0 on them).
+pub fn public_of(p: Vec2) -> f32 {
+    (street(p.x, p.y) - STREET_HALF_WIDTH).min(p.distance(CENTRE) - SQUARE_RADIUS).max(0.0)
 }
 
 /// Whether (x, z) is inside one of the town's houses (with half a metre to spare) or on the ice
@@ -1831,6 +2169,99 @@ mod tests {
                 z += 3.7;
             }
             x += 3.7;
+        }
+    }
+
+    /// The ground floors round the square and along the main street are shops, cafés and hotel
+    /// doors: each on the face of its house that looks at the street or the square, near it, with
+    /// its door in its front, and none where a path or another house is in front of it.
+    #[test]
+    fn shops_front_the_square_and_the_main_street() {
+        let v = layout();
+        let main = v.avenues[0];
+        assert!(v.shops.len() >= 16, "{} shopfronts", v.shops.len());
+        for shop in &v.shops {
+            let s = &v.structures[shop.house];
+            assert!(matches!(s.kind, Kind::Shop | Kind::Hotel | Kind::Chalet), "a shop in a {:?}", s.kind);
+            let at = shop.at;
+            // On a face of its house's box, looking out of it.
+            let d = at - s.center.xz();
+            let (sin, cos) = s.yaw.sin_cos();
+            let local = Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
+            let off = (local.abs() - Vec2::new(s.size.x, s.size.z) / 2.0).max_element();
+            assert!(off.abs() < 0.05, "a shop {off:.2} m off its house's face at {at}");
+            assert!(!inside(s, at + shop.out * 0.2, 0.0) && inside(s, at - shop.out * 0.2, 0.0), "a shop faces in");
+            // Within that face, its door within its front.
+            for end in [-1.0, 1.0] {
+                assert!(inside(s, at + shop.along() * end * shop.half, 0.05), "a shop runs off its wall at {at}");
+            }
+            assert!(shop.door.abs() < shop.half - 0.5, "a door at the corner of the shop at {at}");
+            // Facing the main street or the square, near it.
+            let street = seg_dist(at, main.0, main.1) - STREET_HALF_WIDTH;
+            let square = at.distance(CENTRE) - SQUARE_RADIUS;
+            let ab = main.1 - main.0;
+            let q = main.0 + ab * ((at - main.0).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+            let on_main = street < 26.0 && shop.out.dot((q - at).normalize()) > 0.85;
+            let on_square = square < 26.0 && shop.out.dot((CENTRE - at).normalize()) > 0.6;
+            assert!(on_main || on_square, "a shop at {at} looks onto neither the main street nor the square");
+            // Its floor level with the pavement.
+            for x in [-shop.half, 0.0, shop.half] {
+                let p = shop.point(x, 0.6);
+                let step = terrain::ground_height(p.x, p.y) - (s.center.y - s.size.y / 2.0);
+                assert!(step < SHOP_STEP, "a shop {step:.2} m under its pavement at {at}");
+            }
+            // Nothing in front of it: no path, no other house.
+            for x in -10..=10 {
+                for z in 0..=6 {
+                    let p = shop.point(shop.half * x as f32 / 10.0, FRONTAGE * z as f32 / 6.0 + 0.05);
+                    assert!(path_of(&v, p) > PATH_HALF_WIDTH + 0.5, "a path in front of the shop at {at}");
+                    for (k, o) in v.structures.iter().enumerate() {
+                        assert!(k == shop.house || !inside(o, p, 0.3), "a house in front of the shop at {at}");
+                    }
+                }
+            }
+        }
+        // The shops of one house stand side by side, apart.
+        for (k, a) in v.shops.iter().enumerate() {
+            for b in &v.shops[k + 1..] {
+                if a.house == b.house && a.out.dot(b.out) > 0.99 {
+                    let gap = (a.at - b.at).dot(a.along()).abs() - a.half - b.half;
+                    assert!(gap > -0.01, "two shops overlap at {}", a.at);
+                }
+            }
+        }
+        // A real village's trades: bakeries, cafés, hotels, sports shops (one of them toward the
+        // lift), one chemist's; each named for its trade.
+        let count = |t: Trade| v.shops.iter().filter(|s| s.trade == t).count();
+        assert!(count(Trade::Bakery) >= 1 && count(Trade::Pharmacy) == 1);
+        assert!(count(Trade::Cafe) >= 2 && count(Trade::Hotel) >= 2 && count(Trade::Sport) >= 2);
+        let lift_way = (v.lift.bottom.xz() - CENTRE).normalize();
+        assert!(
+            v.shops.iter().any(|s| s.trade == Trade::Sport && (s.at - CENTRE).dot(lift_way) > 40.0),
+            "no sports shop on the way to the lift"
+        );
+        for s in &v.shops {
+            assert_eq!(SHOP_NAMES[s.name].0, s.trade, "{} is not a {:?}", SHOP_NAMES[s.name].1, s.trade);
+        }
+        // Laid out the same every time.
+        let again = layout();
+        assert_eq!(again.shops.len(), v.shops.len());
+        assert!(again.shops.iter().zip(&v.shops).all(|(a, b)| a.at == b.at && a.trade == b.trade && a.name == b.name));
+    }
+
+    /// In front of every shop the ground is paved, from its front out to the street or the square.
+    #[test]
+    fn the_shops_fronts_are_paved_out_to_the_street() {
+        let v = village().unwrap();
+        for shop in &v.shops {
+            let mut z = 0.3;
+            while public_of(shop.point(0.0, z)) > 0.0 {
+                for x in [-shop.half + 0.3, 0.0, shop.half - 0.3] {
+                    let p = shop.point(x, z);
+                    assert!(paved(p.x, p.y) > 0.9, "unpaved in front of {} at {p}", SHOP_NAMES[shop.name].1);
+                }
+                z += 0.5;
+            }
         }
     }
 
