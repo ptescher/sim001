@@ -1396,7 +1396,9 @@ pub fn spawn_railway(
     let iron = plain(materials, [0.05, 0.06, 0.06], 0.5, 0.6);
     let letters = images.add(crate::furniture::lettering(
         &["SONNENALM", "", "", ""],
+        1,
         5.5,
+        1024,
         [0.95, 0.95, 0.92],
         [0.02, 0.07, 0.28],
     ));
