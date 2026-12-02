@@ -34,6 +34,8 @@ pub struct Chunk {
     pub cliffs: Option<Mesh>,
     /// The warm light of the village's lamps and windows on it at dusk, where any falls (`glow`).
     pub glow: Option<Image>,
+    /// In winter, what kind of snow lies where, for its close-up detail (`snow`).
+    pub surface: Option<crate::snow::Surface>,
 }
 
 /// Worker threads for world generation: leave headroom so the app keeps rendering.
@@ -365,9 +367,7 @@ fn fine_color_at(x: f32, z: f32, f: &[f32; NF], texel: f32) -> [f32; 3] {
         c = mix(c, cinders, bed * 0.9);
     }
     // The town's footpaths: trodden gravel.
-    let walk = visualization_world::village::path(x, z).max(visualization_world::farms::track(x, z)) * (1.0 - paved);
-    let walk = walk.max(visualization_world::trails::path(x, z)).max(visualization_world::railway::path(x, z));
-    let walk = walk.max(visualization_world::railway::yard(x, z) * 0.85);
+    let walk = walk(x, z, paved);
     if walk > 0.0 {
         let gravel = scale([0.17, 0.15, 0.12], 0.85 + 0.3 * blade.abs());
         c = mix(c, gravel, walk * 0.9);
@@ -389,11 +389,24 @@ fn fine_color_at(x: f32, z: f32, f: &[f32; NF], texel: f32) -> [f32; 3] {
     c
 }
 
+/// How much of (x, z) is footpath, farm track, trail or the railway's path and yard, where `paved`
+/// of it is street or square.
+fn walk(x: f32, z: f32, paved: f32) -> f32 {
+    let walk = visualization_world::village::path(x, z).max(visualization_world::farms::track(x, z)) * (1.0 - paved);
+    let walk = walk.max(visualization_world::trails::path(x, z)).max(visualization_world::railway::path(x, z));
+    walk.max(visualization_world::railway::yard(x, z) * 0.85)
+}
+
+/// How much of the ground has no snow on it (0 to 1): the cliffs, and some under the crowns.
+fn bare(f: &[f32; NF]) -> f32 {
+    let cliff = smoothstep(0.45, 0.62, f[F_SLOPE]) * f[F_ROCK];
+    1.0 - (1.0 - cliff) * (1.0 - 0.35 * f[F_CANOPY])
+}
+
 /// The ground under snow: everywhere but the cliffs, thinner and greyer under the crowns (where
 /// needles have dropped on it), drifted in the open, plowed to grey on the village's streets and
 /// trodden down on its footpaths.
 fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, blade: f32) -> [f32; 3] {
-    let cliff = smoothstep(0.45, 0.62, f[F_SLOPE]) * f[F_ROCK];
     let drift = 0.94 + 0.06 * fbm(x / 9.0 + 4.0, z / 9.0 - 1.0, 3) + 0.02 * blade;
     let snow = scale([0.80, 0.82, 0.86], drift);
     let under = f[F_CANOPY];
@@ -402,17 +415,14 @@ fn winter(c: [f32; 3], x: f32, z: f32, f: &[f32; NF], paved: f32, walk: f32, bla
     // trunks and the needles they drop: from the town the mountain is dark, its runs pale ribbons.
     let woods = (visualization_world::runs::woods(x, z) / 0.9).clamp(0.0, 1.0) * f[F_FOREST];
     let snow = mix(snow, [0.26, 0.28, 0.32], woods * 0.6);
-    let cover = (1.0 - cliff) * (1.0 - 0.35 * under);
-    let c = mix(c, snow, cover);
+    let c = mix(c, snow, 1.0 - bare(f));
     // The ski runs, groomed, and ski tracks under the lift.
     let c = crate::piste::paint_winter(c, x, z);
     let c = crate::piste::runs::paint_winter(c, x, z);
     // The cross-country trail and the sledging hill.
     let c = crate::recreation::paint_winter(c, x, z);
-    // Ploughed asphalt: dark and a little wet, with packed snow in streaks along it.
-    let packed = smoothstep(0.62, 0.8, fbm(x / 3.0 + 7.0, z / 3.0 - 2.0, 2)) * 0.35;
-    let road = mix(scale([0.10, 0.095, 0.09], 0.9 + 0.2 * blade.abs()), [0.55, 0.56, 0.58], packed);
-    let c = mix(c, road, paved * 0.95);
+    // Ploughed streets: packed snow, worn to the dark wet road in the tyre tracks, slush at the kerbs.
+    let c = crate::snow::street_snow(c, x, z, paved, blade);
     // Trodden snow: packed, greyer and a little brown with grit, in footprints.
     let trodden = scale([0.40, 0.39, 0.38], 0.85 + 0.2 * fbm(x / 0.8, z / 0.8, 2) + 0.1 * blade);
     mix(c, trodden, walk * 0.95)
@@ -487,6 +497,26 @@ const GLOW_HEADROOM: f32 = 2.0;
 fn bake_relief(x0: f32, z0: f32, size: f32, res: u32) -> Vec<[u8; 2]> {
     let step = size / res as f32;
     bake(x0, z0, size, res, [128; 2], |x, z, f| encode_normal(relief_slope_with(x, z, step, f)))
+}
+
+/// Bakes one chunk's snow: what kind lies where, and the snowcat's line across the runs (`snow`).
+fn bake_surface(x0: f32, z0: f32, size: f32, res: u32) -> crate::snow::Surface {
+    let mask = bake(x0, z0, size, res, crate::snow::Kind::default(), |x, z, f| {
+        let paved = visualization_world::village::paved(x, z);
+        crate::snow::kind(x, z, paved, walk(x, z, paved), bare(f))
+    });
+    let n = crate::snow::LINE_RES;
+    let lines: Vec<Option<f32>> = (0..n * n)
+        .map(|k| {
+            let (u, v) = ((k % n) as f32 + 0.5, (k / n) as f32 + 0.5);
+            crate::piste::groomed(x0 + u * size / n as f32, z0 + v * size / n as f32).map(|g| g.1)
+        })
+        .collect();
+    let line = lines
+        .iter()
+        .any(Option::is_some)
+        .then(|| crate::snow::line_image(&lines.iter().map(|l| l.unwrap_or(0.0)).collect::<Vec<_>>(), n));
+    crate::snow::Surface { mask: crate::snow::mask_image(&mask, res), line }
 }
 
 /// Bakes `texel(x, z, fields)` over a chunk, `res` texels square. Slow-varying fields are
@@ -816,6 +846,7 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
                 RING_TEX[ring],
                 neighbours,
                 RING_RELIEF[ring],
+                crate::snow::MASK_RES[ring],
             ));
         }
     }
@@ -830,7 +861,7 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
                     background_priority();
                     group
                         .iter()
-                        .map(|&(x0, z0, cells, _, nb, _)| chunk_mesh(x0, z0, size, cells, nb))
+                        .map(|&(x0, z0, cells, _, nb, _, _)| chunk_mesh(x0, z0, size, cells, nb))
                         .collect::<Vec<_>>()
                 })
             })
@@ -841,7 +872,8 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
     let mut texels = 0u64;
     let (mut glows, mut glow_time) = (0, 0.0f32);
     let mut out = Vec::with_capacity(total);
-    for (k, (&(x0, z0, _, res, _, relief_res), mesh)) in specs.iter().zip(chunk_meshes).enumerate() {
+    let snowy = crate::environment::winter() && terrain::real().is_none();
+    for (k, (&(x0, z0, _, res, _, relief_res, mask_res), mesh)) in specs.iter().zip(chunk_meshes).enumerate() {
         let relief =
             terrain::real().is_none().then(|| normal_image(bake_relief(x0, z0, size, relief_res), relief_res, false));
         let (mesh, cliffs) = crate::cliff::split(&mesh);
@@ -849,7 +881,8 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
         let glow = bake_glow(x0, z0, size).map(|g| to_image(g, GLOW_TEX));
         glow_time += t.elapsed().as_secs_f32();
         glows += glow.is_some() as usize;
-        out.push(Chunk { mesh, color: to_image(bake_chunk(x0, z0, size, res), res), relief, cliffs, glow });
+        let surface = snowy.then(|| bake_surface(x0, z0, size, mask_res));
+        out.push(Chunk { mesh, color: to_image(bake_chunk(x0, z0, size, res), res), relief, cliffs, glow, surface });
         texels += res as u64 * res as u64;
         progress(k + 1, total);
     }
@@ -870,7 +903,7 @@ pub fn spawn_terrain_chunks(
     cliff: &mut Option<Handle<StandardMaterial>>,
     raytracing: bool,
 ) {
-    for Chunk { mesh, color, relief, cliffs, glow } in chunks {
+    for Chunk { mesh, color, relief, cliffs, glow, surface } in chunks {
         if let Some(cliffs) = cliffs {
             let rock = cliff
                 .get_or_insert_with(|| {
@@ -900,6 +933,14 @@ pub fn spawn_terrain_chunks(
             ..default()
         });
         let ground = commands.spawn(rt(meshes.add(mesh), mat, Transform::IDENTITY)).id();
+        // In winter the snow's close-up detail (`snow`): not ray traced, as Solari draws only plain
+        // standard materials.
+        if let Some(surface) = surface.filter(|_| !raytracing) {
+            commands.entity(ground).insert(crate::snow::SnowSurface {
+                mask: images.add(surface.mask),
+                line: surface.line.map(|l| images.add(l)),
+            });
+        }
         // The winter sun's shadows are cast by the coarse terrain (`sun_terrain`).
         if crate::field::long_shadows() {
             commands.entity(ground).insert(bevy::light::NotShadowCaster);

@@ -44,8 +44,43 @@ const GROOMED: usize = 2;
 /// forest's edge.
 fn cover(x: f32, z: f32) -> Option<(runs::On, f32)> {
     let o = runs::on(x, z)?;
-    let c = 1.0 - smoothstep(o.edge - 2.5, o.edge - 0.5, o.across.abs());
+    let c = cover_of(&o);
     (c > 0.0).then_some((o, c))
+}
+
+/// How much of the point `o` on a run is groomed.
+fn cover_of(o: &runs::On) -> f32 {
+    1.0 - smoothstep(o.edge - 2.5, o.edge - 0.5, o.across.abs())
+}
+
+/// Where `p` is across the snowcat's line on the run `o` (m): the driver keeps to a line along the
+/// run, give or take. Its signed distance from the run's middle line (smooth round the outside of
+/// each bend of it, where the nearest point of the line is a corner, unlike `o.across`).
+fn line(o: &runs::On, p: Vec2) -> f32 {
+    let across = runs::runs().map_or(o.across, |r| {
+        let l = &r.runs[o.run].line;
+        let k = (o.along / runs::STEP) as i32;
+        let (mut best, mut side) = (f32::MAX, 1.0);
+        for i in (k - 10).max(0)..=(k + 10).min(l.len() as i32 - 2) {
+            let (a, b) = (l[i as usize], l[i as usize + 1]);
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            let d = p.distance(a + ab * t);
+            if d < best {
+                best = d;
+                side = if ab.perp_dot(p - a) >= 0.0 { 1.0 } else { -1.0 };
+            }
+        }
+        if best == f32::MAX { o.across } else { side * best }
+    });
+    across + 0.6 * gradient_noise(o.along / 110.0, 3.0 + o.run as f32 * 7.3)
+}
+
+/// The groomed snow of the runs at (x, z), if (x, z) is near one: how much of it is groomed (0 to
+/// 1), and where it is across the snowcat's line (m), along which the tiller's ribs run.
+pub fn groom(x: f32, z: f32) -> Option<(f32, f32)> {
+    let o = runs::on(x, z)?;
+    Some((cover_of(&o), line(&o, Vec2::new(x, z))))
 }
 
 /// The snow on the runs, given the snow `c` the ground has at (x, z): groomed in passes along each
@@ -53,9 +88,7 @@ fn cover(x: f32, z: f32) -> Option<(runs::On, f32)> {
 /// meet, brighter than the loose snow in the trees.
 pub fn paint_winter(c: [f32; 3], x: f32, z: f32) -> [f32; 3] {
     let Some((o, cover)) = cover(x, z) else { return c };
-    let seed = o.run as f32 * 7.3;
-    // The driver keeps to a line along the run, give or take.
-    let uu = o.across + 0.6 * gradient_noise(o.along / 110.0, 3.0 + seed) + PASS * 0.5;
+    let uu = line(&o, Vec2::new(x, z)) + PASS * 0.5;
     let pass = (uu / PASS).floor();
     let at = uu / PASS - pass;
     let tone = 0.96 + 0.07 * terrain::hash_pub(pass as i32 + 31 * o.run as i32, 11);
