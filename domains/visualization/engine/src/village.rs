@@ -64,9 +64,51 @@ const PLINTH_PROUD: f32 = 0.08;
 /// How far the stone texture reaches before it repeats (m).
 const STONE_TILE: f32 = 2.0;
 
+/// The rubble's stones: this many across and up a tile of the texture ([`STONE_TILE`] square), so
+/// that it repeats without a seam.
+const RUBBLE_ACROSS: i32 = 5;
+const RUBBLE_UP: i32 = 8;
+
+/// Rubble stone at `along` and `up` metres (linear albedo): rough field stones of every size and
+/// shade, darker than the dressed stone of the ground floors and not laid in level courses, each
+/// darker toward its rounded edges, set in pale lime mortar that shows in lines between them.
+pub fn rubble_albedo(along: f32, up: f32) -> [f32; 3] {
+    use crate::terrain::{fbm, hash_pub, smoothstep};
+    let (w, h) = (STONE_TILE / RUBBLE_ACROSS as f32, STONE_TILE / RUBBLE_UP as f32);
+    let (ix, iy) = ((along / w).floor() as i32, (up / h).floor() as i32);
+    // The nearest stone's middle and the next nearest: a jittered grid, wrapped to the tile.
+    let (mut d1, mut d2, mut id) = (f32::MAX, f32::MAX, (0, 0));
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let (cx, cy) = (ix + i, iy + j);
+            let (wx, wy) = (cx.rem_euclid(RUBBLE_ACROSS), cy.rem_euclid(RUBBLE_UP));
+            let px = (cx as f32 + 0.15 + 0.7 * hash_pub(wx * 3 + 1, wy * 5 + 2)) * w;
+            let py = (cy as f32 + 0.2 + 0.6 * hash_pub(wx * 7 + 3, wy * 11 + 5)) * h;
+            let d = Vec2::new(along - px, (up - py) * 1.3).length();
+            if d < d1 {
+                (d2, d1, id) = (d1, d, (wx, wy));
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+    // How far in from the joint between the two (m), a little ragged.
+    let edge = (d2 - d1) * 0.5 + 0.008 * (fbm(along * 23.0, up * 23.0, 2) - 0.5);
+    const JOINT: f32 = 0.017;
+    if edge < JOINT {
+        let m = 0.40 + 0.07 * fbm(along * 13.0, up * 13.0, 2);
+        return [m * 1.02, m, m * 0.92];
+    }
+    let pick = hash_pub(id.0 * 13 + 7, id.1 * 17 + 3);
+    let tint = hash_pub(id.0 * 5 + 11, id.1 * 3 + 19) - 0.5;
+    let tone = (0.11 + 0.15 * pick) * (0.85 + 0.3 * fbm(along * 9.0, up * 9.0, 3));
+    let v = tone * (0.65 + 0.35 * smoothstep(JOINT, JOINT + 0.06, edge));
+    [v * (1.0 + 0.16 * tint), v, v * (1.0 - 0.12 * tint)]
+}
+
 /// The houses' plinths, from their floors down into the ground, and the retaining walls behind
-/// their terraces: dressed stone, merged into the town's tiles; in winter a cap of snow on the
-/// walls.
+/// their terraces: rubble in pale mortar (not the dressed stone of the ground floors, so the
+/// basement storey reads), merged into the town's tiles; in winter a cap of snow on the walls.
 fn spawn_stonework(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -75,11 +117,11 @@ fn spawn_stonework(
     v: &village::Village,
 ) {
     let (stone, snow) = stonework(v, crate::environment::winter());
-    let tex = images.add(texture(256, |u, v| crate::building::stone_albedo(u * STONE_TILE, (1.0 - v) * STONE_TILE)));
+    let tex = images.add(texture(512, |u, v| rubble_albedo(u * STONE_TILE, (1.0 - v) * STONE_TILE)));
     let stone_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.78, 0.76, 0.74),
+        base_color: Color::srgb(0.95, 0.94, 0.92),
         base_color_texture: Some(tex),
-        perceptual_roughness: 0.92,
+        perceptual_roughness: 0.97,
         ..default()
     });
     crate::model::spawn_tiled(commands, meshes, stone.build(), &stone_mat, Name::new("stonework"));
@@ -138,4 +180,50 @@ fn stone_box(g: &mut GeoBuilder, center: Vec3, half: Vec3, yaw: f32) {
         g.vert(p, Vec2::new(p.x, p.z) / STONE_TILE)
     });
     g.quad(top[0], top[1], top[2], top[3], Vec3::Y);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lum(c: [f32; 3]) -> f32 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// The plinths and retaining walls are rubble, not the dressed stone of the ground floors:
+    /// darker field stones of every size, rougher in tone, set in pale mortar lines that show
+    /// between them.
+    #[test]
+    fn plinths_are_rubble_in_pale_mortar() {
+        let sample = |f: &dyn Fn(f32, f32) -> [f32; 3]| -> Vec<f32> {
+            (0..120)
+                .flat_map(|i| (0..60).map(move |j| (i as f32 * 0.0331, j as f32 * 0.0337)))
+                .map(|(a, u)| lum(f(a, u)))
+                .collect()
+        };
+        let mut rubble = sample(&rubble_albedo);
+        let mut dressed = sample(&crate::building::stone_albedo);
+        rubble.sort_by(f32::total_cmp);
+        dressed.sort_by(f32::total_cmp);
+        let median = |v: &[f32]| v[v.len() / 2];
+        // The stones darker than the dressed stone's.
+        assert!(
+            median(&rubble) < 0.8 * median(&dressed),
+            "rubble {:.3}, dressed {:.3}",
+            median(&rubble),
+            median(&dressed)
+        );
+        // The mortar: a tenth or more of it, much paler than the stones.
+        let pale = rubble.iter().filter(|&&l| l > 1.6 * median(&rubble)).count() as f32 / rubble.len() as f32;
+        assert!((0.08..0.35).contains(&pale), "{:.0} % mortar", pale * 100.0);
+        // Rough: the stones' tones vary more than the dressed stone's.
+        let spread = |v: &[f32]| v[v.len() * 3 / 4] / v[v.len() / 4];
+        let stones: Vec<f32> = rubble.iter().copied().filter(|&l| l < 1.3 * median(&rubble)).collect();
+        assert!(spread(&stones) > 1.25, "the stones' spread {:.2}", spread(&stones));
+        // Not laid in level courses: mortar lines are not all at the same heights along the wall.
+        let joint_rows = |along: f32| {
+            (0..60).filter(|j| lum(rubble_albedo(along, *j as f32 * 0.02)) > 1.6 * median(&rubble)).collect::<Vec<_>>()
+        };
+        assert_ne!(joint_rows(0.3), joint_rows(1.1), "the joints run in level courses");
+    }
 }

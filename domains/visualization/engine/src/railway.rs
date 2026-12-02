@@ -527,12 +527,16 @@ pub struct Barrier {
     pub crossing: usize,
 }
 
+/// How far either side of the line's middle a crossing's barriers stand, measured across the
+/// line (m): between them is where the road must be clear when the train comes.
+pub const BARRIER_OUT: f32 = BALLAST_FOOT_HALF + 2.2;
+
 /// Where a crossing's barriers stand: one on each side of the line, on the right of the road as
 /// one comes to it, its boom across the whole road.
 pub fn barriers(r: &Railway, c: &LevelCrossing, index: usize) -> [Barrier; 2] {
     let d = r.dir(c.along);
     let sin = c.road.perp_dot(d).abs().max(0.3);
-    let back = (BALLAST_FOOT_HALF + 2.2) / sin;
+    let back = BARRIER_OUT / sin;
     [1.0f32, -1.0].map(|k| {
         // Coming from the `k` side of the line, toward it.
         let coming = -c.road * k;
@@ -702,6 +706,18 @@ pub fn closed(r: &Railway, along: f32, t: f32) -> bool {
     (0..=(WARNING as i32)).any(|k| (train_at(r, t + k as f32).along - along).abs() < reach)
 }
 
+/// How long ahead (s) a road vehicle looks at a level crossing: it does not go over the line if
+/// the lights will start flashing within this long, time enough to be across before the booms
+/// come down.
+pub const CLEAR_CROSSING: f32 = 5.0;
+
+/// Whether the road over the crossing at `along` is shut at time `t` to a vehicle that would take
+/// `ahead` seconds to get across: the lights are flashing or will be by then, or the booms are not
+/// yet all the way up. The booms ([`boom_down`]) and the traffic (`traffic`) both go by it.
+pub fn road_shut(r: &Railway, along: f32, t: f32, ahead: f32) -> bool {
+    closed(r, along, t + ahead) || boom_down(r, along, t) > 0.0
+}
+
 /// How far a crossing's booms are down at time `t`, 0 (up) to 1 (down): they come down and go up
 /// over `LOWERING` seconds.
 pub fn boom_down(r: &Railway, along: f32, t: f32) -> f32 {
@@ -796,22 +812,25 @@ pub fn car_body(cab: bool) -> (Mesh, Mesh, Mesh) {
                 (0..n).map(move |k| (a + w * k as f32 + 0.1, a + w * (k + 1) as f32 - 0.1))
             })
             .collect();
-        for (a, b) in panes {
+        for (n, (a, b)) in panes.into_iter().enumerate() {
+            // Seats and passengers, some kind of each by turns.
+            let uv = pane_uv((n * 3 + if side > 0.0 { 1 } else { 0 } + (n * n) % 5) % (PANE_KINDS - 1));
             let q = [
-                glass.vert(Vec3::new(a, FLOOR + 0.85, z), Vec2::new(a, 0.0)),
-                glass.vert(Vec3::new(b, FLOOR + 0.85, z), Vec2::new(b, 0.0)),
-                glass.vert(Vec3::new(b, FLOOR + 1.85, z), Vec2::new(b, 1.0)),
-                glass.vert(Vec3::new(a, FLOOR + 1.85, z), Vec2::new(a, 1.0)),
+                glass.vert(Vec3::new(a, FLOOR + 0.85, z), uv[0]),
+                glass.vert(Vec3::new(b, FLOOR + 0.85, z), uv[1]),
+                glass.vert(Vec3::new(b, FLOOR + 1.85, z), uv[2]),
+                glass.vert(Vec3::new(a, FLOOR + 1.85, z), uv[3]),
             ];
             glass.quad(q[0], q[1], q[2], q[3], Vec3::Z * side);
         }
-        // The doors: dark glass panes in them.
+        // The doors: glass panes in them.
+        let uv = pane_uv(PANE_KINDS - 1);
         for &d in &doors {
             let q = [
-                glass.vert(Vec3::new(d - 0.55, FLOOR + 0.3, z), Vec2::ZERO),
-                glass.vert(Vec3::new(d + 0.55, FLOOR + 0.3, z), Vec2::ZERO),
-                glass.vert(Vec3::new(d + 0.55, FLOOR + 1.9, z), Vec2::ZERO),
-                glass.vert(Vec3::new(d - 0.55, FLOOR + 1.9, z), Vec2::ZERO),
+                glass.vert(Vec3::new(d - 0.55, FLOOR + 0.3, z), uv[0]),
+                glass.vert(Vec3::new(d + 0.55, FLOOR + 0.3, z), uv[1]),
+                glass.vert(Vec3::new(d + 0.55, FLOOR + 1.9, z), uv[2]),
+                glass.vert(Vec3::new(d - 0.55, FLOOR + 1.9, z), uv[3]),
             ];
             glass.quad(q[0], q[1], q[2], q[3], Vec3::Z * side);
         }
@@ -820,11 +839,12 @@ pub fn car_body(cab: bool) -> (Mesh, Mesh, Mesh) {
         // The windscreen across the cab's front, under the top lamp.
         let x = half + 0.012;
         let (y0, y1, z) = (FLOOR + 0.95, 2.85, w * 0.8);
+        let uv = pane_uv(PANE_KINDS - 1);
         let q = [
-            glass.vert(Vec3::new(x, y0, -z), Vec2::ZERO),
-            glass.vert(Vec3::new(x, y0, z), Vec2::ZERO),
-            glass.vert(Vec3::new(x, y1, z), Vec2::ZERO),
-            glass.vert(Vec3::new(x, y1, -z), Vec2::ZERO),
+            glass.vert(Vec3::new(x, y0, -z), uv[0]),
+            glass.vert(Vec3::new(x, y0, z), uv[1]),
+            glass.vert(Vec3::new(x, y1, z), uv[2]),
+            glass.vert(Vec3::new(x, y1, -z), uv[3]),
         ];
         glass.quad(q[0], q[1], q[2], q[3], Vec3::X);
     }
@@ -863,6 +883,64 @@ pub fn car_body(cab: bool) -> (Mesh, Mesh, Mesh) {
         block(&mut under, &f, Vec3::new(end * half - 0.15, 0.75, -0.15), Vec3::new(end * (half + 0.3), 1.0, 0.15), 1.0);
     }
     (paint.build(), glass.build(), under.build())
+}
+
+/// How many kinds of pane the carriage's window texture has side by side: seats with and without
+/// passengers, and (the last) a door's or the cab's.
+pub const PANE_KINDS: usize = 5;
+
+/// A window of kind `kind` at `x` across it and `y` up it (0 to 1): its colour (linear) and how
+/// brightly the carriage's lights show through it (0 to 1). A dark rubber-and-aluminium frame
+/// round the pane; inside, the light strip along the ceiling, the walls lit less toward the floor,
+/// two blue seat backs in the lower part, and in kinds 1 and 2 passengers' heads and shoulders
+/// over them, in silhouette. The last kind (a door's or the cab's) has no seats.
+pub fn window_inside(x: f32, y: f32, kind: usize) -> ([f32; 3], f32) {
+    if !(0.06..0.94).contains(&x) || !(0.07..0.93).contains(&y) {
+        return ([0.035, 0.037, 0.04], 0.0);
+    }
+    let seats = kind + 1 < PANE_KINDS;
+    // Who sits where: (seat, how tall).
+    let people: &[(usize, f32)] = match kind {
+        1 => &[(0, 0.0)],
+        2 => &[(0, 0.03), (1, -0.02)],
+        _ => &[],
+    };
+    for (k, cx) in [0.3f32, 0.72].into_iter().enumerate() {
+        let dx = x - cx;
+        if let Some(&(_, tall)) = people.iter().find(|p| p.0 == k) {
+            let head = (dx / 0.075).powi(2) + ((y - 0.6 - tall) / 0.1).powi(2) < 1.0;
+            let shoulders = dx.abs() < 0.16 - 0.4 * (y - 0.42 - tall).max(0.0) && y < 0.52 + tall;
+            if head || shoulders {
+                return ([0.02, 0.018, 0.017], 0.04);
+            }
+        }
+        if seats && dx.abs() < 0.17 && y < 0.42 - 0.08 * (dx / 0.17).powi(4) {
+            // The seat back's fabric, its top catching the light.
+            let lit = 0.06 + 0.1 * crate::terrain::smoothstep(0.34, 0.41, y);
+            return ([0.03, 0.04, 0.09], lit);
+        }
+    }
+    if y > 0.86 {
+        return ([0.8, 0.78, 0.7], 1.0);
+    }
+    let glow = 0.3 + 0.6 * crate::terrain::smoothstep(0.3, 0.95, y);
+    ([0.32 * glow, 0.3 * glow, 0.26 * glow], glow)
+}
+
+/// The window texture: the kinds side by side, colour (`glow` false) or light.
+fn window_texture(glow: bool) -> Image {
+    texture(320, |u, v| {
+        let k = ((u * PANE_KINDS as f32) as usize).min(PANE_KINDS - 1);
+        let (c, g) = window_inside((u * PANE_KINDS as f32).fract(), 1.0 - v, k);
+        if glow { [g; 3] } else { c }
+    })
+}
+
+/// A pane's corners' texture coordinates, for kind `kind`: bottom left, bottom right, top right,
+/// top left.
+fn pane_uv(kind: usize) -> [Vec2; 4] {
+    let (a, b) = (kind as f32 / PANE_KINDS as f32, (kind + 1) as f32 / PANE_KINDS as f32);
+    [Vec2::new(a, 1.0), Vec2::new(b, 1.0), Vec2::new(b, 0.0), Vec2::new(a, 0.0)]
 }
 
 /// A pantograph on a car's roof (in the car's frame), its head pressed up against the contact wire
@@ -1439,17 +1517,20 @@ pub fn spawn_railway(
 
     // The train.
     let red = plain(materials, [0.62, 0.04, 0.03], 0.35, 0.1);
+    // The windows: the carriage inside behind the glass, its seats and passengers, lit at dusk.
     let glass = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.03, 0.04, 0.05),
+        base_color: Color::srgb(0.5, 0.5, 0.52),
+        base_color_texture: Some(images.add(window_texture(false))),
         perceptual_roughness: 0.08,
         reflectance: 0.6,
         emissive: if festive {
             // Lit inside, but dimmer than a room: a carriage's lights behind tinted glass.
-            let [r_, g, b] = crate::festive::WINDOW_LIGHT.map(|c| c * crate::festive::WINDOW_GLOW * 0.05);
+            let [r_, g, b] = crate::festive::WINDOW_LIGHT.map(|c| c * crate::festive::WINDOW_GLOW * 0.07);
             LinearRgba::rgb(r_, g, b)
         } else {
             LinearRgba::BLACK
         },
+        emissive_texture: festive.then(|| images.add(window_texture(true))),
         ..default()
     });
     let dark_grey = plain(materials, [0.06, 0.06, 0.06], 0.7, 0.3);
@@ -1686,6 +1767,51 @@ mod tests {
                 let (v, _) = line::across(b.pivot.x, b.pivot.z).unwrap();
                 assert!(v.abs() > BALLAST_FOOT_HALF + 0.5, "a barrier on the track");
                 assert!((b.pivot.y - BOOM_HIGH - ground_height(b.pivot.x, b.pivot.z)).abs() < 0.01);
+            }
+        }
+    }
+
+    /// The train's lit windows show the carriage inside: a dark frame round each pane, the light
+    /// brighter under the ceiling than down by the seats, dark seat backs in the lower part, and
+    /// passengers sitting in some of them; each pane of the glass is one kind of window.
+    #[test]
+    fn the_windows_show_the_carriage_inside() {
+        let mut with_people = 0;
+        for k in 0..PANE_KINDS {
+            let glow = |x: f32, y: f32| window_inside(x, y, k).1;
+            for t in [0.02f32, 0.3, 0.6, 0.98] {
+                for (x, y) in [(0.01, t), (0.99, t), (t, 0.01), (t, 0.99)] {
+                    assert!(glow(x, y) < 0.05, "kind {k}: no frame at ({x}, {y})");
+                }
+            }
+            let row = |y: f32| (1..20).map(|i| glow(i as f32 / 20.0, y)).sum::<f32>() / 19.0;
+            assert!(row(0.85) > 1.2 * row(0.55), "kind {k}: no brighter ceiling");
+            if k + 1 < PANE_KINDS {
+                assert!(row(0.2) < 0.6 * row(0.85), "kind {k}: no seats below");
+            }
+            // A head and shoulders: a dark patch over the seat backs.
+            let head = (1..20).any(|i| {
+                let x = i as f32 / 20.0;
+                glow(x, 0.58) < 0.25 * glow(x, 0.85) && glow(x, 0.85) > 0.5
+            });
+            with_people += head as usize;
+        }
+        assert!((2..PANE_KINDS).contains(&with_people), "{with_people} kinds with people");
+        // Every pane of the glass shows one kind, whole.
+        for cab in [false, true] {
+            let (_, glass, _) = car_body(cab);
+            let uv = match glass.attribute(Mesh::ATTRIBUTE_UV_0) {
+                Some(VertexAttributeValues::Float32x2(u)) => u.clone(),
+                _ => panic!("no uvs"),
+            };
+            for q in uv.chunks(4) {
+                let lo = q.iter().map(|u| u[0]).fold(f32::MAX, f32::min);
+                let hi = q.iter().map(|u| u[0]).fold(f32::MIN, f32::max);
+                let k = (lo * PANE_KINDS as f32 + 0.01).floor();
+                assert!((lo - k / PANE_KINDS as f32).abs() < 0.01 && (hi - (k + 1.0) / PANE_KINDS as f32).abs() < 0.01);
+                let (vlo, vhi) =
+                    (q.iter().map(|u| u[1]).fold(f32::MAX, f32::min), q.iter().map(|u| u[1]).fold(f32::MIN, f32::max));
+                assert!(vlo.abs() < 0.01 && (vhi - 1.0).abs() < 0.01);
             }
         }
     }
