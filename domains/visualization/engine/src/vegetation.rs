@@ -325,6 +325,17 @@ pub struct VegetationHandles {
     snag_bark: Handle<StandardMaterial>,
 }
 
+/// Whether a boulder `size` across at (x, z) would lie in the town's way: in its churchyard, on
+/// its paving or in a house.
+fn in_town(x: f32, z: f32, size: f32) -> bool {
+    use visualization_world::village;
+    let Some(v) = village::village() else { return false };
+    v.churchyard.area.contains(Vec2::new(x, z), size + 2.0)
+        || village::paved(x, z) > 0.0
+        || village::street(x, z) < village::STREET_HALF_WIDTH + size
+        || village::indoors(x, z)
+}
+
 /// Pure CPU work: textures, tree meshes and boulder placement. `step` reports progress.
 pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
     use crate::foliage;
@@ -465,7 +476,7 @@ pub fn build_vegetation(mut step: impl FnMut(&str)) -> VegetationBuild {
                     .is_some_and(|(d, _)| d.abs() < size + visualization_world::recreation::TRACK_HALF_WIDTH + 1.0);
                 // Nor on the railway, its banks and cuttings.
                 let on_line = visualization_world::railway::clearing(x, z) > 0.0;
-                if on_trail || on_line || visualization_world::recreation::clearing(x, z) > 0.0 {
+                if on_trail || on_line || visualization_world::recreation::clearing(x, z) > 0.0 || in_town(x, z, size) {
                     continue;
                 }
                 place(x, z, size, 0.35, k);
@@ -963,6 +974,19 @@ pub fn spawn_plant(s: &mut impl Spawner, v: &VegetationHandles, i: usize, p: &te
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No erratic lies in the town's churchyard, its streets or its houses.
+    #[test]
+    fn no_boulder_lies_in_the_churchyard_or_the_streets() {
+        let v = visualization_world::village::village().unwrap();
+        let yard = v.churchyard.area;
+        assert!(in_town(yard.centre.x, yard.centre.y, 2.0));
+        let corner = yard.corners()[0];
+        assert!(in_town(corner.x, corner.y, 2.0), "a boulder reaching into the churchyard");
+        let street = v.streets[0].0.lerp(v.streets[0].1, 0.5);
+        assert!(in_town(street.x, street.y, 1.0));
+        assert!(!in_town(0.0, -900.0, 3.0), "out in the valley");
+    }
 
     /// The leaves' glow stands in for light the ray tracer's solid crowns block; the rasterized
     /// view has none of that problem, and a glow there only blows the trees out white.
