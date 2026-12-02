@@ -405,6 +405,7 @@ pub fn forest_density(x: f32, z: f32) -> f32 {
         - 3.0 * crate::recreation::clearing(x, z)
         - 3.0 * crate::railway::clearing(x, z)
         - 3.0 * crate::runs::clearing(x, z)
+        - 3.0 * crate::paragliding::clearing(x, z)
         + crate::runs::woods(x, z)
 }
 

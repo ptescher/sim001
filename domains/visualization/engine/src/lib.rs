@@ -41,6 +41,7 @@ pub mod model;
 pub mod mountainside;
 pub mod optics;
 pub mod outskirts;
+pub mod paragliding;
 pub mod people;
 pub mod piste;
 pub mod pod;
@@ -207,6 +208,7 @@ impl Plugin for EnginePlugin {
         app.add_systems(Update, lakeside::move_lakeside.in_set(EngineSet::Draw));
         app.add_systems(Update, (recreation::move_rounders, recreation::move_sledders).in_set(EngineSet::Draw));
         app.add_systems(Update, railway::move_train.in_set(EngineSet::Draw));
+        app.add_systems(Update, paragliding::move_paragliders.in_set(EngineSet::Draw));
         camera::camera_plugin(app);
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);

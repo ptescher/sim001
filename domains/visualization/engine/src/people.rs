@@ -1,6 +1,8 @@
 //! The town's people: skaters going round the ice, people walking the walks, the pavements and
 //! the square, and in winter skiers carving down the piste and down the ski area's other runs (in
-//! summer, a few people ambling on the court and hikers on the piste's line).
+//! summer, a few people ambling on the court and hikers on the piste's line, hikers with their poles
+//! on the mountainside's trails and mountain bikers riding down the trails and the runs' meadow
+//! strips).
 //!
 //! A person is a few small low-poly meshes (legs, a jacket with its arms, a head, a hat), shared by
 //! everyone and coloured from small palettes. Where each one is is a pure function of the time
@@ -26,6 +28,17 @@ const ON_THE_COURT: u32 = 6;
 /// How many ski down the piste in winter, and hike on its line in summer.
 const SKIERS: u32 = 16;
 const HIKERS: u32 = 5;
+/// In summer: how many hike the mountainside's trails with their poles, and at what pace (m/s);
+/// how many ride mountain bikes down the trails and the runs' meadow strips, and how fast (m/s,
+/// give or take a quarter), well over a walker's pace.
+const TRAIL_HIKERS: u32 = 10;
+const HIKE_SPEED: f32 = 1.1;
+const BIKERS: u32 = 8;
+const RIDE_SPEED: f32 = 7.0;
+/// Riders slow for the bends to take them at no more than this sideways (m/s²), and brake and
+/// speed up at most this hard (m/s²).
+const BEND_ACCEL: f32 = 3.0;
+const RIDE_ACCEL: f32 = 1.5;
 /// How many ski down the ski area's other runs (`visualization_world::runs`), shared out by their
 /// lengths; they start this far below a run's top and stop this far above its foot (m), and keep
 /// this far inside its edges.
@@ -384,6 +397,21 @@ pub enum Motion {
     Skate(Skate),
     Ski(Ski),
     Run(RunSki),
+    /// Up and down mountain trail `trail`, `speed` m/s, from `offset` m along it.
+    Hike {
+        trail: usize,
+        speed: f32,
+        offset: f32,
+    },
+    /// Down `line` (one of [`Crowd::descents`]) on a bike, `pace` times as fast as the line's
+    /// clock, from `offset` s down it, `lane` m to the right of its middle; back to the top once at
+    /// the foot.
+    Ride {
+        line: usize,
+        pace: f32,
+        offset: f32,
+        lane: f32,
+    },
 }
 
 /// How someone is built: walking, skating, skiing.
@@ -392,6 +420,10 @@ pub enum Build {
     Walker,
     Skater,
     Skier,
+    /// A walker with poles and a rucksack.
+    Hiker,
+    /// On a mountain bike.
+    Biker,
 }
 
 /// Someone: how they move, how they are built, which colours they wear (an index into each
@@ -410,12 +442,88 @@ pub struct Crowd {
     pub routes: Vec<Route>,
     pub rink: CarPark,
     pub piste: (Vec2, Vec2),
+    /// The mountainside's trails, foot to head (summer only).
+    pub trails: Vec<Route>,
+    /// The ways down for the bikes, each from its top: the trails, then the runs (summer only).
+    pub descents: Vec<Descent>,
+}
+
+/// A way down for the bikes: its route, and when a rider at [`RIDE_SPEED`] on the straights
+/// passes each of its points (s), slowing for the bends.
+#[derive(Clone, Debug)]
+pub struct Descent {
+    pub route: Route,
+    pub clock: Vec<f32>,
+}
+
+impl Descent {
+    pub fn new(route: Route) -> Descent {
+        let n = route.points.len();
+        let len = route.length();
+        let mut v: Vec<f32> = (0..n)
+            .map(|i| {
+                let s = i as f32 * route.step;
+                let (_, a) = route.at((s - 5.0).max(0.0));
+                let (_, b) = route.at((s + 5.0).min(len));
+                let bend = a.angle_to(b).abs() / 10.0;
+                (BEND_ACCEL / bend.max(1e-5)).sqrt().min(RIDE_SPEED)
+            })
+            .collect();
+        for i in 1..n {
+            v[i] = v[i].min((v[i - 1] * v[i - 1] + 2.0 * RIDE_ACCEL * route.step).sqrt());
+        }
+        for i in (0..n - 1).rev() {
+            v[i] = v[i].min((v[i + 1] * v[i + 1] + 2.0 * RIDE_ACCEL * route.step).sqrt());
+        }
+        let mut clock = vec![0.0];
+        for i in 1..n {
+            clock.push(clock[i - 1] + 2.0 * route.step / (v[i - 1] + v[i]).max(0.5));
+        }
+        Descent { route, clock }
+    }
+
+    /// How long the way down takes at [`RIDE_SPEED`] (s).
+    pub fn duration(&self) -> f32 {
+        *self.clock.last().unwrap()
+    }
+
+    /// How far down it (m) a rider is `t` s after leaving its top (round again once at the foot).
+    pub fn along(&self, t: f32) -> f32 {
+        let t = t.rem_euclid(self.duration());
+        let i = self.clock.partition_point(|&c| c <= t).clamp(1, self.clock.len() - 1);
+        let (a, b) = (self.clock[i - 1], self.clock[i]);
+        ((i - 1) as f32 + ((t - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)) * self.route.step
+    }
+}
+
+/// The mountainside's trails, foot to head; and the ways down them and down the ski area's runs,
+/// each from its top.
+pub fn mountain_ways() -> (Vec<Route>, Vec<Descent>) {
+    let Some(m) = visualization_world::trails::mountainside() else { return (vec![], vec![]) };
+    let h = |p: Vec2| visualization_world::terrain::ground_height(p.x, p.y);
+    let trails: Vec<Route> = m.trails.iter().map(|t| Route::new(&t.points, false)).collect();
+    let mut descents: Vec<Descent> = m
+        .trails
+        .iter()
+        .map(|t| {
+            let mut line = t.points.clone();
+            if h(line[0]) < h(*line.last().unwrap()) {
+                line.reverse();
+            }
+            Descent::new(Route::new(&line, false))
+        })
+        .collect();
+    if let Some(r) = visualization_world::runs::runs() {
+        descents.extend(r.runs.iter().map(|run| Descent::new(Route::new(&run.line, false))));
+    }
+    (trails, descents)
 }
 
 /// The town's people, and what they move on.
 pub fn plan(v: &Village, winter: bool) -> (Crowd, Vec<Planned>) {
     let routes = walk_routes(v, winter);
-    let crowd = Crowd { routes, rink: v.rink, piste: v.piste };
+    let (trails, descents) = if winter { (vec![], vec![]) } else { mountain_ways() };
+    let crowd = Crowd { routes, rink: v.rink, piste: v.piste, trails, descents };
     let mut people = vec![];
     let mut n = 0u32;
     let mut person = |motion: Motion, build: Build| {
@@ -462,6 +570,28 @@ pub fn plan(v: &Village, winter: bool) -> (Crowd, Vec<Planned>) {
         for k in skaters(&v.rink, ON_THE_COURT, WALK_SPEED) {
             people.push(person(Motion::Skate(k), Build::Walker));
         }
+        // Hikers on the trails, shared out among them; bikers down the trails and the runs.
+        let n_trails = crowd.trails.len();
+        if n_trails > 0 {
+            for i in 0..TRAIL_HIKERS {
+                let trail = i as usize % n_trails;
+                let offset = rnd(i, 50) * 2.0 * crowd.trails[trail].length();
+                let speed = HIKE_SPEED * (0.85 + 0.3 * rnd(i, 51));
+                people.push(person(Motion::Hike { trail, speed, offset }, Build::Hiker));
+            }
+            for i in 0..BIKERS {
+                // Half on the trails, half on the runs.
+                let line = if i % 2 == 0 || crowd.descents.len() == n_trails {
+                    (i as usize / 2) % n_trails
+                } else {
+                    n_trails + (i as usize / 2) % (crowd.descents.len() - n_trails)
+                };
+                let lane = if line < n_trails { 0.0 } else { 8.0 * (rnd(i, 52) * 2.0 - 1.0) };
+                let offset = rnd(i, 53) * crowd.descents[line].duration();
+                let pace = 0.8 + 0.4 * rnd(i, 54);
+                people.push(person(Motion::Ride { line, pace, offset, lane }, Build::Biker));
+            }
+        }
     }
     (crowd, people)
 }
@@ -482,6 +612,19 @@ pub fn pose(crowd: &Crowd, m: &Motion, t: f32, ground: impl Fn(f32, f32) -> f32)
             let sway = if k.speed > 2.0 { 0.1 * (2.2 * t + k.phase).sin() } else { 0.0 };
             Transform::from_translation(at).with_rotation(facing(d) * Quat::from_rotation_x(sway))
         }
+        Motion::Hike { trail, speed, offset } => {
+            let (p, d) = crowd.trails[trail].at(offset + speed * t);
+            Transform::from_xyz(p.x, ground(p.x, p.y), p.y).with_rotation(facing(d))
+        }
+        Motion::Ride { .. } => {
+            let (p, d, turning) = ride_at(crowd, m, t);
+            let h = ground(p.x, p.y);
+            // Along the slope, leaning into the turn.
+            let pitch = (ground(p.x + d.x, p.y + d.y) - h).atan();
+            let lean = (turning / 9.81).atan().clamp(-0.5, 0.5);
+            Transform::from_translation(Vec3::new(p.x, h, p.y))
+                .with_rotation(facing(d) * Quat::from_rotation_z(pitch) * Quat::from_rotation_x(lean))
+        }
         Motion::Ski(_) | Motion::Run(_) => {
             let (p, d, turning) = match *m {
                 Motion::Run(k) => run_skier_at(&k, t).unwrap_or((Vec2::ZERO, Vec2::X, Vec2::ZERO)),
@@ -498,6 +641,22 @@ pub fn pose(crowd: &Crowd, m: &Motion, t: f32, ground: impl Fn(f32, f32) -> f32)
                 .with_rotation(yaw * Quat::from_rotation_z(pitch) * Quat::from_rotation_x(lean))
         }
     }
+}
+
+/// Where a rider is at `t` (x, z), which way they go, and how hard they turn (m/s², positive to
+/// the right): down their line and back to its top once at the foot.
+pub fn ride_at(crowd: &Crowd, m: &Motion, t: f32) -> (Vec2, Vec2, f32) {
+    let Motion::Ride { line, pace, offset, lane } = *m else { return (Vec2::ZERO, Vec2::X, 0.0) };
+    let way = &crowd.descents[line];
+    let (r, len) = (&way.route, way.route.length());
+    let clock = offset + pace * t;
+    let s = way.along(clock);
+    let speed = (way.along(clock + 0.25) - s).max(0.0) / 0.25 * pace;
+    let (p, d) = r.at(s);
+    let (_, ahead) = r.at((s + 5.0).min(len));
+    let (_, behind) = r.at((s - 5.0).max(0.0));
+    let curve = behind.angle_to(ahead) / 10.0;
+    (p + d.perp() * lane, d, speed * speed * curve)
 }
 
 // ---- the meshes ----
@@ -632,6 +791,116 @@ pub fn skier_body() -> SkierBody {
     }
 }
 
+/// A tyre in the x-y plane, `r` across to its middle, `thick` thick, about `centre`.
+fn tyre(g: &mut GeoBuilder, centre: Vec3, r: f32, thick: f32) {
+    const SEGS: usize = 14;
+    let ring: Vec<[u32; 4]> = (0..SEGS)
+        .map(|k| {
+            let a = TAU * k as f32 / SEGS as f32;
+            let out = Vec3::new(a.cos(), a.sin(), 0.0);
+            [(r + thick, 0.0), (r, thick), (r - thick, 0.0), (r, -thick)]
+                .map(|(rr, z)| g.vert(centre + out * rr + Vec3::Z * z * 0.8, Vec2::ZERO))
+        })
+        .collect();
+    for k in 0..SEGS {
+        let (a, b) = (ring[k], ring[(k + 1) % SEGS]);
+        let a_mid = (g.pos[a[0] as usize] + g.pos[a[2] as usize]) / 2.0;
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let mid = (g.pos[a[i] as usize] + g.pos[a[j] as usize]) / 2.0;
+            g.quad(a[i], b[i], b[j], a[j], mid - a_mid);
+        }
+    }
+}
+
+/// A mountain biker's meshes, in their own frame (facing +x, the tyres on y = 0), standing on the
+/// pedals for the way down: the bike's frame, its wheels, the legs, the jersey and arms, the head
+/// and the helmet.
+pub struct BikerBody {
+    pub frame: Mesh,
+    pub wheels: Mesh,
+    pub legs: Mesh,
+    pub jersey: Mesh,
+    pub head: Mesh,
+    pub helmet: Mesh,
+}
+
+pub fn biker_body() -> BikerBody {
+    let r = 0.37;
+    let (rear, front) = (Vec3::new(-0.58, r, 0.0), Vec3::new(0.6, r, 0.0));
+    let bb = Vec3::new(-0.08, 0.33, 0.0);
+    let seat = Vec3::new(-0.25, 0.82, 0.0);
+    let head_tube = Vec3::new(0.42, 0.86, 0.0);
+    let mut wheels = GeoBuilder::default();
+    tyre(&mut wheels, rear, r - 0.03, 0.035);
+    tyre(&mut wheels, front, r - 0.03, 0.035);
+    let mut frame = GeoBuilder::default();
+    let tube = Vec2::splat(0.025);
+    limb(&mut frame, bb, seat, tube);
+    limb(&mut frame, bb, head_tube, Vec2::splat(0.032));
+    limb(&mut frame, seat + Vec3::new(0.03, -0.08, 0.0), head_tube, tube);
+    for side in [-1.0f32, 1.0] {
+        let z = Vec3::Z * side * 0.05;
+        limb(&mut frame, bb + z, rear + z, Vec2::splat(0.015));
+        limb(&mut frame, seat + Vec3::new(0.0, -0.1, 0.0) + z, rear + z, Vec2::splat(0.013));
+        limb(&mut frame, head_tube + z, front + z, Vec2::splat(0.02));
+    }
+    // The saddle, the stem and the wide bars.
+    ellipsoid(&mut frame, seat + Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.13, 0.025, 0.06), Quat::IDENTITY);
+    let bars = head_tube + Vec3::new(0.05, 0.12, 0.0);
+    limb(&mut frame, head_tube, bars, Vec2::splat(0.02));
+    limb(&mut frame, bars - Vec3::Z * 0.38, bars + Vec3::Z * 0.38, Vec2::splat(0.015));
+    let mut legs = GeoBuilder::default();
+    let hip_y = 1.02;
+    for side in [-1.0f32, 1.0] {
+        let z = side * 0.13;
+        // Cranks level, standing on the pedals, knees bent.
+        let pedal = Vec3::new(bb.x + side * 0.16, bb.y + 0.02, side * 0.16);
+        let hip = Vec3::new(-0.22, hip_y, z * 0.8);
+        let knee = Vec3::new(pedal.x + 0.2, 0.68, z * 1.1);
+        limb(&mut legs, hip, knee, Vec2::new(0.085, 0.08));
+        limb(&mut legs, knee, pedal + Vec3::Y * 0.06, Vec2::new(0.065, 0.065));
+        ellipsoid(&mut legs, pedal + Vec3::new(0.03, 0.04, 0.0), Vec3::new(0.13, 0.05, 0.06), Quat::IDENTITY);
+    }
+    let mut jersey = GeoBuilder::default();
+    let shoulder_y = 1.42;
+    limb(&mut jersey, Vec3::new(-0.2, hip_y, 0.0), Vec3::new(0.12, shoulder_y, 0.0), Vec2::new(0.15, 0.19));
+    for side in [-1.0f32, 1.0] {
+        let shoulder = Vec3::new(0.12, shoulder_y, side * 0.19);
+        let elbow = Vec3::new(0.3, 1.18, side * 0.33);
+        let hand = bars + Vec3::new(0.0, 0.02, side * 0.32);
+        limb(&mut jersey, shoulder, elbow, Vec2::splat(0.055));
+        limb(&mut jersey, elbow, hand, Vec2::splat(0.05));
+    }
+    let mut head = GeoBuilder::default();
+    ellipsoid(&mut head, Vec3::new(0.26, 1.58, 0.0), Vec3::new(0.1, 0.115, 0.095), Quat::IDENTITY);
+    let mut helmet = GeoBuilder::default();
+    ellipsoid(&mut helmet, Vec3::new(0.24, 1.63, 0.0), Vec3::new(0.14, 0.11, 0.125), Quat::from_rotation_z(-0.2));
+    // The peak.
+    ellipsoid(&mut helmet, Vec3::new(0.37, 1.67, 0.0), Vec3::new(0.06, 0.012, 0.1), Quat::from_rotation_z(-0.2));
+    BikerBody {
+        frame: frame.build(),
+        wheels: wheels.build(),
+        legs: legs.build(),
+        jersey: jersey.build(),
+        head: head.build(),
+        helmet: helmet.build(),
+    }
+}
+
+/// A hiker's kit, in their own frame (as [`body`]): a rucksack on the back, and two walking poles
+/// planted ahead and to the sides.
+pub fn hiker_kit() -> (Mesh, Mesh) {
+    let mut pack = GeoBuilder::default();
+    ellipsoid(&mut pack, Vec3::new(-0.24, 1.17, 0.0), Vec3::new(0.12, 0.27, 0.17), Quat::IDENTITY);
+    let mut poles = GeoBuilder::default();
+    for side in [-1.0f32, 1.0] {
+        let hand = Vec3::new(0.12, 0.95, side * 0.3);
+        limb(&mut poles, hand + Vec3::Y * 0.08, Vec3::new(0.42, 0.0, side * 0.36), Vec2::splat(0.012));
+    }
+    (pack.build(), poles.build())
+}
+
 // ---- in the world ----
 
 /// Someone in the town, and how they move.
@@ -716,6 +985,17 @@ pub fn spawn_people(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
         meshes.add(s.skis),
         meshes.add(s.poles),
     );
+    let bk = biker_body();
+    let bike = (
+        meshes.add(bk.frame),
+        meshes.add(bk.wheels),
+        meshes.add(bk.legs),
+        meshes.add(bk.jersey),
+        meshes.add(bk.head),
+        meshes.add(bk.helmet),
+    );
+    let kit = hiker_kit();
+    let (pack, poles) = (meshes.add(kit.0), meshes.add(kit.1));
     let seen = || VisibilityRange::abrupt(0.0, SEEN_TO);
     for p in &people {
         let l = p.look;
@@ -738,13 +1018,27 @@ pub fn spawn_people(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
                     c.spawn((rt(sk.5.clone(), dark.clone(), Transform::IDENTITY), seen(), NotShadowCaster));
                 });
             }
-            Build::Walker | Build::Skater => {
+            Build::Biker => {
+                let frame = hats[(l / 11) as usize % hats.len()].clone();
+                e.with_children(|c| {
+                    c.spawn((rt(bike.0.clone(), frame, Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(bike.1.clone(), dark.clone(), Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(bike.2.clone(), legs, Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(bike.3.clone(), coat, Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(bike.4.clone(), face, Transform::IDENTITY), seen(), NotShadowCaster));
+                    c.spawn((rt(bike.5.clone(), cap, Transform::IDENTITY), seen(), NotShadowCaster));
+                });
+            }
+            Build::Walker | Build::Skater | Build::Hiker => {
                 let speed = match p.motion {
-                    Motion::Walk { speed, .. } => speed,
+                    Motion::Walk { speed, .. } | Motion::Hike { speed, .. } => speed,
+                    Motion::Ride { pace, .. } => pace * RIDE_SPEED,
                     Motion::Skate(k) => k.speed,
                     Motion::Ski(k) => k.speed,
                     Motion::Run(k) => k.ski.speed,
                 };
+                let hiking = p.build == Build::Hiker;
+                let sack = hats[(l / 13) as usize % hats.len()].clone();
                 let phase = rnd(l, 40) * TAU;
                 let skating = p.build == Build::Skater;
                 e.with_children(|c| {
@@ -774,6 +1068,10 @@ pub fn spawn_people(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
                     c.spawn((rt(head.clone(), face, Transform::IDENTITY), seen(), NotShadowCaster));
                     if hatted {
                         c.spawn((rt(hat.clone(), cap, Transform::IDENTITY), seen(), NotShadowCaster));
+                    }
+                    if hiking {
+                        c.spawn((rt(pack.clone(), sack, Transform::IDENTITY), seen(), NotShadowCaster));
+                        c.spawn((rt(poles.clone(), dark.clone(), Transform::IDENTITY), seen(), NotShadowCaster));
                     }
                 });
             }
@@ -1032,5 +1330,59 @@ mod tests {
         }
         let (_, summer) = plan(v, false);
         assert!(summer.iter().all(|p| !matches!(p.motion, Motion::Run(_))), "no skiing in summer");
+    }
+
+    /// In summer hikers with poles walk the mountainside's trails, and mountain bikers ride down
+    /// the trails and the runs' meadow strips, downhill, much faster than the hikers, on the
+    /// trail or inside the run's edges; in winter none of them are out.
+    #[test]
+    fn in_summer_hikers_walk_the_trails_and_bikers_ride_down() {
+        let v = village::village().expect("the town");
+        let (crowd, people) = plan(v, false);
+        let hikers: Vec<_> = people.iter().filter(|p| matches!(p.motion, Motion::Hike { .. })).collect();
+        let bikers: Vec<_> = people.iter().filter(|p| matches!(p.motion, Motion::Ride { .. })).collect();
+        assert!(hikers.len() >= 6 && hikers.iter().all(|p| p.build == Build::Hiker), "{} hikers", hikers.len());
+        assert!((4..=12).contains(&bikers.len()) && bikers.iter().all(|p| p.build == Build::Biker));
+        for h in &hikers {
+            let Motion::Hike { speed, .. } = h.motion else { unreachable!() };
+            assert!((0.8..1.5).contains(&speed), "a hiker at {speed} m/s");
+            for t in [0.0, 100.0, 1000.0] {
+                let at = pose(&crowd, &h.motion, t, ground_height).translation;
+                assert!(visualization_world::trails::path(at.x, at.z) > 0.3, "a hiker off the trail at {at}");
+            }
+        }
+        let on_runs =
+            bikers.iter().filter(|b| matches!(b.motion, Motion::Ride { line, .. } if line >= crowd.trails.len()));
+        assert!(on_runs.count() >= 2, "nobody rides down the runs");
+        for b in &bikers {
+            let Motion::Ride { line, pace, .. } = b.motion else { unreachable!() };
+            let way = &crowd.descents[line];
+            let speed = way.route.length() / way.duration() * pace;
+            assert!(speed > 3.0 * WALK_SPEED, "a biker at only {speed} m/s on average");
+            let (mut down, mut steps) = (0, 0);
+            let mut t = 0.0;
+            while t < 300.0 {
+                let (p, _, turning) = ride_at(&crowd, &b.motion, t);
+                assert!(turning.abs() < 9.81, "a biker turns at {turning:.1} m/s²");
+                if line < crowd.trails.len() {
+                    assert!(visualization_world::trails::path(p.x, p.y) > 0.3, "a biker off the trail at {p}");
+                } else {
+                    let o = visualization_world::runs::on(p.x, p.y).expect("a biker off the run");
+                    assert!(o.across.abs() < o.edge - 1.0, "a biker in the trees at {p}");
+                }
+                let (q, _, _) = ride_at(&crowd, &b.motion, t + 2.0);
+                if p.distance(q) < RIDE_SPEED * pace * 2.5 {
+                    steps += 1;
+                    down += (ground_height(q.x, q.y) < ground_height(p.x, p.y) + 0.3) as u32;
+                }
+                t += 2.0;
+            }
+            assert!(down * 10 >= steps * 8, "a biker goes uphill {} times in {steps}", steps - down);
+        }
+        let (_, winter) = plan(v, true);
+        assert!(
+            winter.iter().all(|p| !matches!(p.build, Build::Hiker | Build::Biker)),
+            "nobody hikes or bikes in winter"
+        );
     }
 }
