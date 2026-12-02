@@ -2,7 +2,8 @@
 //! over in winter), benches and the huts of a market (a Christmas market, lit, in winter);
 //! firewood stacked against the chalets' side walls; geraniums in boxes under the windows and
 //! along the lodges' balconies (fir in winter); the shops' striped awnings and signs and the
-//! hotels' names; a bus shelter on the main street, yellow signposts for walkers where the walks
+//! hotels' names; the shops, cafés and hotel doors on the ground floors round the square and along
+//! the main street, with their terraces, racks and planters (`shops`); a bus shelter on the main street, yellow signposts for walkers where the walks
 //! and streets leave the town, a ski rack by the lift, benches and bins along the walks, and in
 //! winter a few snowmen.
 //!
@@ -19,6 +20,8 @@ use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use visualization_world::village::{self, CENTRE, Kind, PATH_HALF_WIDTH, STREET_HALF_WIDTH, Structure, Village};
 
+mod shops;
+
 /// What a piece of street furniture is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
@@ -34,11 +37,22 @@ pub enum What {
     WoodPile,
     /// Hung on a wall or a balcony's railing.
     FlowerBox,
-    Awning,
-    ShopSign,
     HotelSign,
-    /// A shop's sign on an iron bracket, out from its front.
-    HangingSign,
+    /// The ground floor of a shop (`village::Shopfront`, number `pick`): its windows and door, its
+    /// name, its awning and its hanging sign. `half` is its half width and how far its wall stands
+    /// back behind its house's box (under the balconies), `tall` the height of the balconies'
+    /// underside above its pavement (`at`).
+    Shopfront,
+    /// A café table with its chairs (and a parasol in summer, blankets in winter).
+    Table,
+    /// A patio heater.
+    Heater,
+    /// A rack of skis and snowboards (in summer, of bikes) outside a sports shop or a hotel.
+    GearRack,
+    /// A tub by a shop's door: a little fir in winter, geraniums in summer.
+    Planter,
+    /// A café's chalkboard on the pavement.
+    Chalkboard,
 }
 
 /// One piece of furniture: its footprint is `half` either way of `at` along its own x and z (its
@@ -160,8 +174,10 @@ impl<'a> Site<'a> {
                     return false;
                 }
                 let houses = self.v.structures.iter().enumerate();
-                if houses.into_iter().any(|(k, s)| if Some(k) == own { inside(s, p, -0.02) } else { inside(s, p, 0.5) })
-                {
+                let blocked = |(k, s): (usize, &Structure)| {
+                    if Some(k) == own { inside(s, p, -0.02) && !arcade(s, p) } else { inside(s, p, 0.5) }
+                };
+                if houses.into_iter().any(blocked) {
                     return false;
                 }
                 if self.placed.iter().any(|i| rect_dist(i.at.xz(), i.yaw, i.half, p) < GAP) {
@@ -181,6 +197,15 @@ impl<'a> Site<'a> {
         }
         ok
     }
+}
+
+/// Whether `p` is under the balconies of lodge `s`, in front of its ground floor's wall: inside its
+/// box, but open to the street (`building` stands a lodge's long walls back behind its balconies).
+pub(crate) fn arcade(s: &Structure, p: Vec2) -> bool {
+    let f = frame(s);
+    let balconies = s.kind.look() == crate::terrain::Look::Lodge && 2.0 * f.lc > 3.0 * BALCONY;
+    let d = p - s.center.xz();
+    balconies && d.dot(f.c).abs() > f.lc - BALCONY + 0.02 && d.dot(f.a).abs() < f.la - 0.05
 }
 
 /// The ground under a footprint: its lowest point, so that nothing floats.
@@ -222,11 +247,13 @@ pub fn layout(v: &Village) -> Vec<Item> {
     square(&mut site, along, across);
     bus_stop(&mut site);
     ski_rack(&mut site);
+    let fronts = shops::shops(&mut site);
     signposts(&mut site);
     walk_benches(&mut site);
     wood_piles(&mut site);
     garden_snowmen(&mut site);
     let mut out = site.placed;
+    out.extend(fronts);
     out.extend(wall_things(v));
     out
 }
@@ -564,37 +591,26 @@ fn wall_things(v: &Village) -> Vec<Item> {
                 let face = centre + f.c * front * f.lc;
                 let yaw = facing(f.c * front);
                 let top = storeys.last().copied().unwrap_or(1);
-                // The floor whose railing carries the name.
-                let named = if s.kind == Kind::Shop { 1 } else { top };
                 let n = i as u32;
-                let words = if s.kind == Kind::Shop { 1 + n % 2 } else { [0, 3][(n % 2) as usize] };
-                let board = |what: What, len: f32, y: f32, tall: f32| Item {
-                    what,
-                    at: Vec3::new(face.x, foot + y, face.y),
-                    yaw,
-                    half: Vec2::new(len / 2.0, 0.05),
-                    tall,
-                    pick: words,
-                    house: Some(i),
-                };
-                if s.kind == Kind::Shop {
-                    out.push(board(What::ShopSign, (2.0 * f.la - 3.0).min(5.0), STOREY + 0.12, 0.62));
-                    out.push(Item { half: Vec2::new(f.la * 0.68, 0.75), ..board(What::Awning, 0.0, 0.0, 0.0) });
-                    let ends = [face + f.a * (f.la - 0.55), face - f.a * (f.la - 0.55)];
-                    let end = if public(ends[0]) <= public(ends[1]) { ends[0] } else { ends[1] };
-                    out.push(Item {
-                        at: Vec3::new(end.x, foot, end.y),
-                        half: Vec2::new(0.05, 0.6),
-                        ..board(What::HangingSign, 0.0, 0.0, 0.0)
-                    });
-                } else if !storeys.is_empty() {
+                // The floor whose railing carries the shops' names, and the one with the house's.
+                let shopped = v.shops.iter().any(|shop| shop.house == i && shop.out.dot(f.c * front) > 0.9);
+                let named = [shopped.then_some(1), (s.kind == Kind::Hotel).then_some(top)];
+                if s.kind == Kind::Hotel && !storeys.is_empty() {
                     let len = (0.45 * 2.0 * f.la).min(9.0);
-                    out.push(board(What::HotelSign, len, top as f32 * STOREY + 0.08, 0.95));
+                    out.push(Item {
+                        what: What::HotelSign,
+                        at: Vec3::new(face.x, foot + top as f32 * STOREY + 0.08, face.y),
+                        yaw,
+                        half: Vec2::new(len / 2.0, 0.05),
+                        tall: (len / shops::NAME_ASPECT).min(0.95),
+                        pick: shops::house_name(v, i) as u32,
+                        house: Some(i),
+                    });
                 }
                 for side in [-1.0f32, 1.0] {
                     let face = centre + f.c * side * f.lc;
                     for &storey in &storeys {
-                        if side == front && storey == named {
+                        if side == front && named.contains(&Some(storey)) {
                             continue;
                         }
                         let mut k = 0;
@@ -644,7 +660,10 @@ pub enum M {
     Fir,
     AwningRed,
     AwningGreen,
-    Lettering,
+    /// Cream canvas: awnings and parasols.
+    Canvas,
+    /// The shops' and hotels' names, gilded on dark boards.
+    Names,
     Hiking,
     Yellow,
     Gold,
@@ -655,20 +674,33 @@ pub enum M {
     Carrot,
     Red,
     Blue,
+    /// The shops' windows: their lit displays behind the glass (`shops::display`).
+    Display,
+    /// Tartan blankets on the café chairs in winter.
+    Blanket,
+    /// A patio heater's glowing element.
+    Heat,
+    /// A chemist's lit green cross.
+    Cross,
+    /// A chalkboard's slate.
+    Slate,
 }
-const MATERIALS: usize = M::Blue as usize + 1;
+const MATERIALS: usize = M::Slate as usize + 1;
 
-/// A builder for each material.
+/// A builder for each material, and another for the small parts that cast no shadow (`quiet`).
 pub struct Parts {
     pub g: Vec<GeoBuilder>,
+    pub q: Vec<GeoBuilder>,
+    quiet: bool,
 }
 
 impl Parts {
     fn new() -> Self {
-        Parts { g: (0..MATERIALS).map(|_| GeoBuilder::default()).collect() }
+        let none = || (0..MATERIALS).map(|_| GeoBuilder::default()).collect();
+        Parts { g: none(), q: none(), quiet: false }
     }
     fn b(&mut self, m: M) -> &mut GeoBuilder {
-        &mut self.g[m as usize]
+        if self.quiet { &mut self.q[m as usize] } else { &mut self.g[m as usize] }
     }
 }
 
@@ -840,9 +872,12 @@ fn build(p: &mut Parts, bulbs: &mut Bulbs, i: &Item, winter: bool, festive: bool
         }
         What::WoodPile => woodpile(p, &f, i, winter),
         What::FlowerBox => flowers(p, &f, i, winter),
-        What::Awning => awning(p, &f, i, winter),
-        What::ShopSign | What::HotelSign => board(p, &f, i.half.x, i.tall, i.pick),
-        What::HangingSign => hanging_sign(p, &f),
+        What::HotelSign => board(p, &f, i.half.x, i.tall, i.pick as usize),
+        What::Shopfront | What::Table | What::Heater | What::GearRack | What::Planter | What::Chalkboard => {
+            p.quiet = true;
+            shops::build(p, bulbs, &f, i, winter, festive);
+            p.quiet = false;
+        }
     }
 }
 
@@ -994,17 +1029,17 @@ fn shelter(p: &mut Parts, f: &F, winter: bool) {
     }
 }
 
-/// The words on the shops' and hotels' signs (a row of the texture each), and on the walkers'.
-const SHOP_WORDS: [&str; 4] = ["HOTEL ALPINA", "SKI SPORT", "KONDITOREI", "HOTEL POST"];
+/// The words on the walkers' signposts (a row of the texture each).
 const HIKING_WORDS: [&str; 4] = ["GIPFEL 2 H", "SEE 40 MIN", "DORF 15 MIN", "BERGHAUS 1 H"];
 
-/// A board on a railing, `half` either way along it and `tall` high, with words of row `row`.
-fn board(p: &mut Parts, f: &F, half: f32, tall: f32, row: u32) {
+/// A board on a railing, `half` either way along it and `tall` high, lettered with name `row` of
+/// `village::SHOP_NAMES`.
+fn board(p: &mut Parts, f: &F, half: f32, tall: f32, row: usize) {
     cube(p.b(M::Hut), f, Vec3::new(-half, 0.0, 0.0), Vec3::new(half, tall, 0.06));
     let m = 0.06 * tall;
-    let (v0, v1) = (row as f32 / 4.0, (row + 1) as f32 / 4.0);
+    let (u0, u1, v0, v1) = shops::name_cell(row);
     panel(
-        p.b(M::Lettering),
+        p.b(M::Names),
         f,
         [
             Vec3::new(-half + m, m, 0.065),
@@ -1012,23 +1047,9 @@ fn board(p: &mut Parts, f: &F, half: f32, tall: f32, row: u32) {
             Vec3::new(half - m, tall - m, 0.065),
             Vec3::new(-half + m, tall - m, 0.065),
         ],
-        [Vec2::new(0.0, v1), Vec2::new(1.0, v1), Vec2::new(1.0, v0), Vec2::new(0.0, v0)],
+        [Vec2::new(u0, v1), Vec2::new(u1, v1), Vec2::new(u1, v0), Vec2::new(u0, v0)],
         Vec3::Z,
     );
-}
-
-/// A shop's sign on an iron bracket out from its front, a gilded disc on a dark board.
-fn hanging_sign(p: &mut Parts, f: &F) {
-    let iron = p.b(M::Iron);
-    rod(iron, f, Vec3::new(0.0, 2.45, 0.0), Vec3::new(0.0, 2.45, 1.15), 0.04, 0.04);
-    rod(iron, f, Vec3::new(0.0, 2.05, 0.0), Vec3::new(0.0, 2.45, 0.75), 0.03, 0.03);
-    for z in [0.4f32, 1.0] {
-        rod(iron, f, Vec3::new(0.0, 2.25, z), Vec3::new(0.0, 2.45, z), 0.015, 0.015);
-    }
-    cube(p.b(M::Hut), f, Vec3::new(-0.03, 1.72, 0.35), Vec3::new(0.03, 2.25, 1.05));
-    let side = f.sub(Vec3::new(0.0, 1.985, 0.7), -FRAC_PI_2);
-    let disc: Vec<Vec2> = (0..16).map(|k| Vec2::from_angle(k as f32 / 16.0 * TAU) * 0.17).collect();
-    prism(p.b(M::Gold), &side, &disc, -0.045, 0.045);
 }
 
 /// A yellow signpost for walkers: a pole with arrows lettered with where they go and how long.
@@ -1173,27 +1194,6 @@ fn flowers(p: &mut Parts, f: &F, i: &Item, winter: bool) {
     }
 }
 
-/// A shop's striped awning over its front, on iron arms; snow on it in winter.
-fn awning(p: &mut Parts, f: &F, i: &Item, winter: bool) {
-    let (hx, out) = (i.half.x, 2.0 * i.half.y);
-    let slope = |thick: f32, lift: f32, inset: f32| {
-        std::array::from_fn(|k| {
-            let x = if k & 1 == 0 { -hx + inset } else { hx - inset };
-            let (z, y) = if k & 4 == 0 { (0.0, 2.5) } else { (out, 2.05) };
-            Vec3::new(x, y + lift + if k & 2 == 0 { 0.0 } else { thick }, z)
-        })
-    };
-    let m = if i.house.unwrap_or(0).is_multiple_of(2) { M::AwningRed } else { M::AwningGreen };
-    hexa(p.b(m), f, slope(0.03, 0.0, 0.0), 2.5);
-    cube(p.b(m), f, Vec3::new(-hx, 1.82, out - 0.02), Vec3::new(hx, 2.06, out + 0.01));
-    for x in [-hx + 0.1, hx - 0.1] {
-        rod(p.b(M::Iron), f, Vec3::new(x, 1.7, 0.0), Vec3::new(x, 2.04, out - 0.05), 0.04, 0.04);
-    }
-    if winter {
-        hexa(p.b(M::Snow), f, slope(0.1, 0.03, 0.1), 1.0);
-    }
-}
-
 // ---- textures ----
 
 /// A 5 by 7 letter (rows top down, `#` inked).
@@ -1208,6 +1208,13 @@ fn glyph(c: char) -> [&'static str; 7] {
         'G' => [" ####", "#    ", "#    ", "#  ##", "#   #", "#   #", " ### "],
         'H' => ["#   #", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"],
         'I' => ["#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "#####"],
+        'Ä' => ["#   #", " ### ", "#   #", "#   #", "#####", "#   #", "#   #"],
+        'É' => ["   # ", "#####", "#    ", "#### ", "#    ", "#    ", "#####"],
+        'Ü' => ["#   #", "     ", "#   #", "#   #", "#   #", "#   #", " ### "],
+        'V' => ["#   #", "#   #", "#   #", "#   #", "#   #", " # # ", "  #  "],
+        'W' => ["#   #", "#   #", "#   #", "# # #", "# # #", "## ##", "#   #"],
+        'Z' => ["#####", "    #", "   # ", "  #  ", " #   ", "#    ", "#####"],
+        '&' => [" ##  ", "#  # ", "#  # ", " ##  ", "# # #", "#  # ", " ## #"],
         'K' => ["#   #", "#  # ", "# #  ", "##   ", "# #  ", "#  # ", "#   #"],
         'L' => ["#    ", "#    ", "#    ", "#    ", "#    ", "#    ", "#####"],
         'M' => ["#   #", "## ##", "# # #", "# # #", "#   #", "#   #", "#   #"],
@@ -1227,12 +1234,16 @@ fn glyph(c: char) -> [&'static str; 7] {
     }
 }
 
-/// Whether (u, v) of a lettering texture is ink: four rows of words, each centred in its quarter
-/// of the texture, drawn for a board `aspect` times as wide as a row is high.
-fn lettering_ink(rows: &[&str; 4], aspect: f32, u: f32, v: f32) -> bool {
-    let row = ((v * 4.0).floor() as usize).min(3);
-    let text: Vec<char> = rows[row].chars().collect();
-    let y = v * 4.0 - row as f32;
+/// Whether (u, v) of a lettering texture is ink: `rows` of words in `cols` columns, each centred in
+/// its cell of the texture (down the first column, then the next), drawn for a board `aspect`
+/// times as wide as a cell is high.
+fn lettering_ink(rows: &[&str], cols: usize, aspect: f32, u: f32, v: f32) -> bool {
+    let per_col = rows.len().div_ceil(cols);
+    let (col, u) = (((u * cols as f32).floor() as usize).min(cols - 1), (u * cols as f32).fract());
+    let row = ((v * per_col as f32).floor() as usize).min(per_col - 1);
+    let Some(text) = rows.get(col * per_col + row) else { return false };
+    let text: Vec<char> = text.chars().collect();
+    let y = v * per_col as f32 - row as f32;
     // A letter's dot is this tall (of the row) and as wide on the board.
     let mut py = 0.62 / 7.0;
     let mut px = py / aspect;
@@ -1251,14 +1262,14 @@ fn lettering_ink(rows: &[&str; 4], aspect: f32, u: f32, v: f32) -> bool {
     col < 5 && k < text.len() && glyph(text[k])[cy as usize].as_bytes()[col] == b'#'
 }
 
-/// A lettering texture: `ink` on `board`.
-pub(crate) fn lettering(rows: &[&str; 4], aspect: f32, ink: [f32; 3], board: [f32; 3]) -> Image {
-    texture(1024, |u, v| {
+/// A lettering texture `size` texels square: `ink` on `board` (see [`lettering_ink`]).
+pub(crate) fn lettering(rows: &[&str], cols: usize, aspect: f32, size: u32, ink: [f32; 3], board: [f32; 3]) -> Image {
+    texture(size, |u, v| {
         // Four samples a texel, for smooth edges.
-        let d = 0.25 / 1024.0;
+        let d = 0.25 / size as f32;
         let n = [(-d, -d), (d, -d), (-d, d), (d, d)]
             .iter()
-            .filter(|(a, b)| lettering_ink(rows, aspect, u + a, v + b))
+            .filter(|(a, b)| lettering_ink(rows, cols, aspect, u + a, v + b))
             .count();
         let t = n as f32 / 4.0;
         std::array::from_fn(|k| board[k] + (ink[k] - board[k]) * t)
@@ -1408,8 +1419,11 @@ pub fn spawn_furniture(
     }
 
     let gold = [0.75, 0.5, 0.16];
-    let shop_letters = images.add(lettering(&SHOP_WORDS, 8.0, gold, [0.006, 0.012, 0.008]));
-    let hike_letters = images.add(lettering(&HIKING_WORDS, 5.0, [0.01, 0.01, 0.01], [0.8, 0.55, 0.02]));
+    let names: Vec<&str> = village::SHOP_NAMES.iter().map(|n| n.1).collect();
+    let shop_letters =
+        images.add(lettering(&names, shops::NAME_COLUMNS, shops::NAME_ASPECT, 2048, gold, [0.006, 0.012, 0.008]));
+    let hike_letters = images.add(lettering(&HIKING_WORDS, 1, 5.0, 1024, [0.01, 0.01, 0.01], [0.8, 0.55, 0.02]));
+    let display = images.add(texture(1024, shops::display));
     let mut tex = |f: &dyn Fn(f32, f32) -> [f32; 3], size: u32| images.add(texture(size, f));
     let glow = WINDOW_GLOW_HUT;
     let mats: Vec<(M, Handle<StandardMaterial>)> = vec![
@@ -1478,8 +1492,12 @@ pub fn spawn_furniture(
             let img = tex(&|u, v| stripes(u, v, [0.02, 0.17, 0.06]), 256);
             textured(materials, img, 0.85)
         }),
+        (M::Canvas, {
+            let img = tex(&|u, v| stripes(u, v, [0.72, 0.66, 0.52]), 256);
+            textured(materials, img, 0.85)
+        }),
         (
-            M::Lettering,
+            M::Names,
             materials.add(StandardMaterial {
                 base_color_texture: Some(shop_letters.clone()),
                 perceptual_roughness: 0.6,
@@ -1525,13 +1543,51 @@ pub fn spawn_furniture(
         (M::Carrot, plain(materials, [0.6, 0.15, 0.01], 0.6)),
         (M::Red, plain(materials, [0.4, 0.02, 0.02], 0.6)),
         (M::Blue, plain(materials, [0.02, 0.06, 0.3], 0.5)),
+        (M::Display, {
+            // Lit inside: brightly at dusk, and in daylight a little, behind glass that catches
+            // the street.
+            let e = if festive { shops::DISPLAY_DUSK } else { shops::DISPLAY_DAY };
+            materials.add(StandardMaterial {
+                base_color: Color::linear_rgb(0.6, 0.6, 0.6),
+                base_color_texture: Some(display.clone()),
+                emissive: LinearRgba::rgb(e[0], e[1], e[2]),
+                emissive_texture: Some(display),
+                perceptual_roughness: 0.08,
+                reflectance: 0.5,
+                ..default()
+            })
+        }),
+        (M::Blanket, {
+            let img = tex(&shops::tartan, 128);
+            textured(materials, img, 0.95)
+        }),
+        (
+            M::Heat,
+            materials.add(StandardMaterial {
+                base_color: Color::linear_rgb(0.3, 0.08, 0.02),
+                emissive: if winter { LinearRgba::rgb(40.0, 9.0, 1.5) } else { LinearRgba::BLACK },
+                ..default()
+            }),
+        ),
+        (
+            M::Cross,
+            materials.add(StandardMaterial {
+                base_color: Color::linear_rgb(0.02, 0.35, 0.08),
+                emissive: LinearRgba::rgb(0.3, 6.0, 1.2) * if festive { 1.0 } else { 0.15 },
+                ..default()
+            }),
+        ),
+        (M::Slate, {
+            let img = tex(&shops::chalk, 256);
+            textured(materials, img, 0.9)
+        }),
     ];
     let small = [
         M::Spray,
         M::RedFlowers,
         M::PinkFlowers,
         M::Fir,
-        M::Lettering,
+        M::Names,
         M::Hiking,
         M::Glow,
         M::Coal,
@@ -1541,6 +1597,12 @@ pub fn spawn_furniture(
         M::Water,
     ];
     for (m, mat) in mats {
+        // The shops' small parts cast no shadow.
+        let quiet = std::mem::take(&mut parts.q[m as usize]);
+        if !quiet.pos.is_empty() {
+            let named = (Name::new("town shops"), NotShadowCaster);
+            crate::model::spawn_tiled(commands, meshes, quiet.build(), &mat, named);
+        }
         let g = std::mem::take(&mut parts.g[m as usize]);
         if g.pos.is_empty() {
             continue;
@@ -1571,7 +1633,7 @@ mod tests {
         village::village().expect("the town")
     }
 
-    fn all() -> &'static [Item] {
+    pub(super) fn all() -> &'static [Item] {
         static ITEMS: OnceLock<Vec<Item>> = OnceLock::new();
         ITEMS.get_or_init(|| layout(town()))
     }
@@ -1581,7 +1643,7 @@ mod tests {
     }
 
     /// Points over an item's footprint, a quarter metre apart or closer, its edges included.
-    fn footprint(i: &Item) -> Vec<Vec2> {
+    pub(super) fn footprint(i: &Item) -> Vec<Vec2> {
         let (nx, nz) = ((i.half.x / 0.25).ceil().max(1.0) as i32, (i.half.y / 0.25).ceil().max(1.0) as i32);
         let (s, c) = i.yaw.sin_cos();
         let mut out = vec![];
@@ -1603,7 +1665,7 @@ mod tests {
     }
 
     fn on_ground(i: &Item) -> bool {
-        !matches!(i.what, What::FlowerBox | What::Awning | What::ShopSign | What::HotelSign | What::HangingSign)
+        !matches!(i.what, What::FlowerBox | What::HotelSign | What::Shopfront)
     }
 
     /// The square: a stone fountain, benches round it and round the square's edge, and the huts of
@@ -1637,6 +1699,10 @@ mod tests {
                 assert!(village::path(p.x, p.y) < 0.05, "{:?} on a path at {p}", i.what);
                 assert!(!v.car_park.contains(p, 0.0) && !v.rink.contains(p, 0.5), "{:?} on the paving at {p}", i.what);
                 for (k, s) in v.structures.iter().enumerate() {
+                    // A shop's things may stand under its house's balconies.
+                    if i.house == Some(k) && arcade(s, p) {
+                        continue;
+                    }
                     let margin = if i.house == Some(k) { -0.05 } else { 0.3 };
                     let d = p - s.center.xz();
                     let (sn, cs) = s.yaw.sin_cos();
@@ -1748,10 +1814,10 @@ mod tests {
         assert!(!has(&winter, M::RedFlowers) && !has(&winter, M::PinkFlowers));
     }
 
-    /// Each shop has a striped awning over its front and its name on a board; each lodge has its
-    /// name on its top balcony; all face the street.
+    /// Each lodge has its name on its top balcony, facing the street: its hotel's, where its
+    /// front door is among its shops.
     #[test]
-    fn shops_and_hotels_have_their_names_up() {
+    fn hotels_have_their_names_up() {
         let v = town();
         let street_ward = |i: &Item| {
             let s = &v.structures[i.house.unwrap()];
@@ -1759,18 +1825,17 @@ mod tests {
             let p = i.at.xz();
             public(p) <= public(2.0 * s.center.xz() - p) + 0.01
         };
-        let shops = v.structures.iter().filter(|s| s.kind == Kind::Shop).count();
-        for what in [What::Awning, What::ShopSign, What::HangingSign] {
-            let n = of(what);
-            assert_eq!(n.len(), shops, "{} {what:?}s for {shops} shops", n.len());
-            assert!(n.iter().all(street_ward), "a {what:?} faces away from the street");
-        }
         let hotels = v.structures.iter().filter(|s| s.kind == Kind::Hotel).count();
         let signs = of(What::HotelSign);
         assert_eq!(signs.len(), hotels);
         for s in &signs {
             let h = &v.structures[s.house.unwrap()];
             assert!(street_ward(s), "the sign of the hotel at {} faces away from the street", h.center);
+            assert_eq!(village::SHOP_NAMES[s.pick as usize].0, village::Trade::Hotel);
+            if let Some(door) = v.shops.iter().find(|d| d.house == s.house.unwrap() && d.trade == village::Trade::Hotel)
+            {
+                assert_eq!(door.name, s.pick as usize, "a hotel with two names");
+            }
         }
     }
 
@@ -1843,7 +1908,7 @@ mod tests {
     fn the_furniture_is_cheap_to_draw() {
         for winter in [false, true] {
             let p = parts_of(all(), winter, winter);
-            let tris: usize = p.g.iter().map(|g| g.idx.len() / 3).sum();
+            let tris: usize = p.g.iter().chain(&p.q).map(|g| g.idx.len() / 3).sum();
             eprintln!("winter {winter}: {tris} triangles, {} items", all().len());
             assert!(tris < 400_000, "{tris} triangles");
         }
@@ -1852,11 +1917,15 @@ mod tests {
     /// The signs are lettered: ink in every row of the texture, and board between the letters.
     #[test]
     fn the_signs_are_lettered() {
-        for row in 0..4 {
-            let v = (row as f32 + 0.5) / 4.0;
-            let ink = (0..400).filter(|k| lettering_ink(&SHOP_WORDS, 8.0, *k as f32 / 400.0, v)).count();
-            assert!((20..300).contains(&ink), "row {row}: {ink} of 400 in ink");
+        let names: Vec<&str> = village::SHOP_NAMES.iter().map(|n| n.1).collect();
+        for row in 0..names.len() {
+            let (u0, u1, v0, v1) = shops::name_cell(row);
+            let v = (v0 + v1) / 2.0;
+            let ink = (0..400)
+                .filter(|k| lettering_ink(&names, shops::NAME_COLUMNS, 7.5, u0 + (u1 - u0) * *k as f32 / 400.0, v))
+                .count();
+            assert!((20..300).contains(&ink), "{}: {ink} of 400 in ink", names[row]);
         }
-        assert!(!lettering_ink(&SHOP_WORDS, 8.0, 0.02, 0.1), "no ink at the board's edge");
+        assert!(!lettering_ink(&names, shops::NAME_COLUMNS, 7.5, 0.01, 0.01), "no ink at the board's edge");
     }
 }

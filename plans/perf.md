@@ -364,3 +364,22 @@ views is the same within a run's noise.
 
 So the houses and the bulbs were not where the high view's time goes. What is left there is the
 unnamed 1.4 M triangles (terrain, trees, impostors) and the town furniture (190 tiles, 0.36 M).
+
+## Shops on the main street (town-shops)
+
+The ground floors round the square and along the main street became shops (`village::Shopfront`,
+`furniture/shops.rs`): fronts, names, awnings, hanging signs, café tables, racks and tubs. They are
+built with the rest of the furniture, one mesh a material cut into the 128 m tiles. Every small
+part goes into a second mesh of its material that casts no shadow (`Parts::quiet`). Only the
+awnings, the name boards and the parasols cast shadows. These are the batches and triangles each
+view adds, at `SIM001_SCALE=0.5` (`capture`'s draw stats, camera only):
+
+| View | winter batches | winter tris | summer batches | summer tris |
+| --- | --- | --- | --- | --- |
+| street `480,6,600,640,2,690,60` | 1 664 → 1 729 | 2 116k → 2 127k | 1 508 → 1 565 | 1 685k → 1 701k |
+| east_row `698,1.7,754,735,1.6,744,60` | 1 681 → 1 721 | 1 438k → 1 445k | 1 676 → 1 700 | 1 360k → 1 369k |
+| konditorei `675,1.7,742,691,1.4,733,55` | 1 603 → 1 624 | 1 611k → 1 620k | 1 574 → 1 590 | 1 460k → 1 468k |
+| west `576,1.7,703,545,1.6,692,60` | 2 235 → 2 270 | 3 594k → 3 599k | 2 176 → 2 201 | 3 485k → 3 486k |
+
+The sun's cascades change by a few batches at most. Frame times stayed at the 60 Hz cap while the
+machine was quiet. Builds from other sessions made the later timing runs noisy, for both builds.
