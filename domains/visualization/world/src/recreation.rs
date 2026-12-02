@@ -132,7 +132,7 @@ static RECREATION: OnceLock<Recreation> = OnceLock::new();
 
 /// The loop and the sledging hill, if this scene has the town.
 pub fn recreation() -> Option<&'static Recreation> {
-    crate::environment::has_village().then(|| RECREATION.get_or_init(lay_out))
+    crate::environment::has_village().then(|| RECREATION.get_or_init(|| terrain::laying_out(lay_out)))
 }
 
 /// A closed centripetal Catmull-Rom curve through `points`, resampled every `step` metres; the

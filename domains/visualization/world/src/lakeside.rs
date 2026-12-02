@@ -228,7 +228,7 @@ static LAKESIDE: OnceLock<Lakeside> = OnceLock::new();
 
 /// The lakeside, if the place has it: the Alpine Valley does, in every season.
 pub fn lakeside() -> Option<&'static Lakeside> {
-    terrain::alpine().then(|| LAKESIDE.get_or_init(lay_out))
+    terrain::alpine().then(|| LAKESIDE.get_or_init(|| terrain::laying_out(lay_out)))
 }
 
 /// The restaurant: a chalet on the shore.

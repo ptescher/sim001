@@ -106,7 +106,7 @@ static OUTSKIRTS: OnceLock<Outskirts> = OnceLock::new();
 /// The outskirts, if this scene has the town.
 pub fn outskirts() -> Option<&'static Outskirts> {
     let v = village::village()?;
-    Some(OUTSKIRTS.get_or_init(|| lay_out(v)))
+    Some(OUTSKIRTS.get_or_init(|| terrain::laying_out(|| lay_out(v))))
 }
 
 fn rotate(centre: Vec2, yaw: f32, local: Vec2) -> Vec2 {

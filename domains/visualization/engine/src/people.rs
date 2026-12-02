@@ -1,6 +1,6 @@
 //! The town's people: skaters going round the ice, people walking the walks, the pavements and
-//! the square, and in winter skiers carving down the piste (in summer, a few people ambling on the
-//! court and hikers on the piste's line).
+//! the square, and in winter skiers carving down the piste and down the ski area's other runs (in
+//! summer, a few people ambling on the court and hikers on the piste's line).
 //!
 //! A person is a few small low-poly meshes (legs, a jacket with its arms, a head, a hat), shared by
 //! everyone and coloured from small palettes. Where each one is is a pure function of the time
@@ -26,6 +26,12 @@ const ON_THE_COURT: u32 = 6;
 /// How many ski down the piste in winter, and hike on its line in summer.
 const SKIERS: u32 = 16;
 const HIKERS: u32 = 5;
+/// How many ski down the ski area's other runs (`visualization_world::runs`), shared out by their
+/// lengths; they start this far below a run's top and stop this far above its foot (m), and keep
+/// this far inside its edges.
+const RUN_SKIERS: u32 = 18;
+const RUN_ENDS: f32 = 20.0;
+const RUN_EDGE: f32 = 5.0;
 /// The pavement's line, from the middle of the street (m): in summer just off its edge; in winter,
 /// when the plough has banked the snow there, along the street's edge inside the bank.
 const PAVEMENT_SUMMER: f32 = STREET_HALF_WIDTH + 0.6;
@@ -292,6 +298,80 @@ pub fn ski_runs(piste: (Vec2, Vec2), n: u32) -> Vec<Ski> {
         .collect()
 }
 
+/// A skier's way down run `run` of the ski area: S-turns as on the piste ([`Ski`]), `lane` a share
+/// of the way from the run's middle to its edge (-1 to 1), following the run's curves.
+#[derive(Clone, Copy, Debug)]
+pub struct RunSki {
+    pub run: usize,
+    pub ski: Ski,
+}
+
+/// Where skier `k` is at time `t` on their run (x, z), which way they go, and which way (and how
+/// hard, m/s²) they are turning: back to the top once at the foot.
+pub fn run_skier_at(k: &RunSki, t: f32) -> Option<(Vec2, Vec2, Vec2)> {
+    let run = visualization_world::runs::runs()?.runs.get(k.run)?;
+    let len = (run.length() - 2.0 * RUN_ENDS).max(1.0);
+    let w = TAU / k.ski.wave;
+    let pace = k.ski.speed / (1.0 + 0.5 * (k.ski.amp * w).powi(2)).sqrt();
+    let s = (k.ski.offset + pace * t).rem_euclid(len) + RUN_ENDS;
+    let phase = w * s;
+    let (p, d, half) = run.at(s);
+    // Wide turns where the run is steep; where it runs gently across the slope, hardly any, to
+    // keep the speed.
+    let h = |s: f32| {
+        let q = run.at(s).0;
+        visualization_world::terrain::ground_height(q.x, q.y)
+    };
+    let grade = (h(s - 12.0) - h(s + 12.0)) / 24.0;
+    let amp = k.ski.amp * (0.15 + 0.85 * visualization_world::terrain::smoothstep(0.1, 0.3, grade));
+    let slope = amp * w;
+    let room = (half - RUN_EDGE - k.ski.amp).max(0.0);
+    // Through a tight bend, nearer the middle: never more than half the bend's radius off it.
+    let (_, d0, _) = run.at(s - 10.0);
+    let (_, d1, _) = run.at(s + 10.0);
+    let bend = d0.angle_to(d1).abs();
+    let reach = if bend > 1e-3 { 10.0 / bend } else { f32::MAX };
+    let across = (k.ski.lane * room + amp * phase.sin()).clamp(-reach, reach);
+    let side = d.perp();
+    let dir = (d + side * slope * phase.cos()).normalize();
+    let turning = side * (-amp * w * w * phase.sin() * pace * pace);
+    Some((p + side * across, dir, turning))
+}
+
+/// The skiers on the ski area's runs: two on each, the rest of `n` shared out by the runs' lengths.
+pub fn run_skiers(n: u32) -> Vec<RunSki> {
+    let Some(r) = visualization_world::runs::runs() else { return vec![] };
+    let total: f32 = r.runs.iter().map(|run| run.length()).sum();
+    let each = 2 * r.runs.len() as u32;
+    (0..n.max(each))
+        .map(|i| {
+            let mut pick = rnd(i, 30) * total;
+            let run = if i < each {
+                i as usize / 2
+            } else {
+                r.runs
+                    .iter()
+                    .position(|run| {
+                        pick -= run.length();
+                        pick < 0.0
+                    })
+                    .unwrap_or(0)
+            };
+            let amp = 3.5 + 3.5 * rnd(i, 31);
+            let wave = (60.0 + 40.0 * rnd(i, 32)).max(amp * TAU / 0.8);
+            let len = r.runs[run].length() - 2.0 * RUN_ENDS;
+            let ski = Ski {
+                lane: 2.0 * rnd(i, 33) - 1.0,
+                amp,
+                wave,
+                speed: 8.5 + 2.0 * rnd(i, 34),
+                offset: len * rnd(i, 35),
+            };
+            RunSki { run, ski }
+        })
+        .collect()
+}
+
 /// How someone moves.
 #[derive(Clone, Copy, Debug)]
 pub enum Motion {
@@ -303,6 +383,7 @@ pub enum Motion {
     },
     Skate(Skate),
     Ski(Ski),
+    Run(RunSki),
 }
 
 /// How someone is built: walking, skating, skiing.
@@ -374,6 +455,9 @@ pub fn plan(v: &Village, winter: bool) -> (Crowd, Vec<Planned>) {
         for k in ski_runs(v.piste, SKIERS) {
             people.push(person(Motion::Ski(k), Build::Skier));
         }
+        for k in run_skiers(RUN_SKIERS) {
+            people.push(person(Motion::Run(k), Build::Skier));
+        }
     } else {
         for k in skaters(&v.rink, ON_THE_COURT, WALK_SPEED) {
             people.push(person(Motion::Skate(k), Build::Walker));
@@ -398,8 +482,12 @@ pub fn pose(crowd: &Crowd, m: &Motion, t: f32, ground: impl Fn(f32, f32) -> f32)
             let sway = if k.speed > 2.0 { 0.1 * (2.2 * t + k.phase).sin() } else { 0.0 };
             Transform::from_translation(at).with_rotation(facing(d) * Quat::from_rotation_x(sway))
         }
-        Motion::Ski(k) => {
-            let (p, d, turning) = skier_at(crowd.piste, &k, t);
+        Motion::Ski(_) | Motion::Run(_) => {
+            let (p, d, turning) = match *m {
+                Motion::Run(k) => run_skier_at(&k, t).unwrap_or((Vec2::ZERO, Vec2::X, Vec2::ZERO)),
+                Motion::Ski(k) => skier_at(crowd.piste, &k, t),
+                _ => unreachable!(),
+            };
             let h = ground(p.x, p.y);
             // Square to the slope along the way they go, leaning into the turn.
             let pitch = (ground(p.x + d.x, p.y + d.y) - h).atan();
@@ -655,6 +743,7 @@ pub fn spawn_people(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
                     Motion::Walk { speed, .. } => speed,
                     Motion::Skate(k) => k.speed,
                     Motion::Ski(k) => k.speed,
+                    Motion::Run(k) => k.ski.speed,
                 };
                 let phase = rnd(l, 40) * TAU;
                 let skating = p.build == Build::Skater;
@@ -895,5 +984,53 @@ mod tests {
         assert!(restarts > 0, "nobody starts again at the top");
         let (_, summer) = plan(v, false);
         assert!(summer.iter().all(|p| p.build != Build::Skier), "no skiing in summer");
+    }
+
+    /// In winter skiers come down each of the ski area's runs too, following its curves: inside
+    /// its edges, on the snow, going downhill at a skier's speed, and starting again at its top.
+    #[test]
+    fn skiers_come_down_the_ski_areas_runs() {
+        let v = village::village().expect("the town");
+        let (crowd, people) = plan(v, true);
+        let skiers: Vec<RunSki> =
+            people.iter().filter_map(|p| if let Motion::Run(k) = p.motion { Some(k) } else { None }).collect();
+        let runs = &visualization_world::runs::runs().unwrap().runs;
+        assert!(skiers.len() >= runs.len() * 2, "{} skiers on {} runs", skiers.len(), runs.len());
+        for (r, run) in runs.iter().enumerate() {
+            assert!(skiers.iter().any(|k| k.run == r), "nobody skis {}", run.name);
+        }
+        for k in &skiers {
+            let mut t = 0.0;
+            let (mut down, mut steps) = (0, 0);
+            while t < 120.0 {
+                // Two seconds at a time, downhill (but now and then across a flat stretch).
+                let (a, _, _) = run_skier_at(k, t).unwrap();
+                let (b, _, _) = run_skier_at(k, t + 2.0).unwrap();
+                if a.distance(b) < 30.0 {
+                    steps += 1;
+                    if ground_height(b.x, b.y) < ground_height(a.x, a.y) + 0.2 {
+                        down += 1;
+                    }
+                }
+                t += 2.0;
+            }
+            assert!(down * 10 > steps * 8, "uphill too often on {}: {down} of {steps}", runs[k.run].name);
+            let mut t = 0.0;
+            while t < 120.0 {
+                let (p, _, _) = run_skier_at(k, t).unwrap();
+                let o = visualization_world::runs::on(p.x, p.y).expect("on a run");
+                assert!(o.across.abs() < o.edge - 2.0, "{:.1} m from the edge of a run", o.edge - o.across.abs());
+                let (q, _, _) = run_skier_at(k, t + 0.2).unwrap();
+                let speed = p.distance(q) / 0.2;
+                if speed < 20.0 {
+                    assert!((1.0..20.0).contains(&speed), "{speed:.1} m/s on {} at {p} {t} {k:?}", runs[k.run].name);
+                }
+                t += 0.2;
+            }
+            let at = pose(&crowd, &Motion::Run(*k), 7.0, ground_height).translation;
+            assert!((at.y - ground_height(at.x, at.z)).abs() < 0.03, "on the snow");
+        }
+        let (_, summer) = plan(v, false);
+        assert!(summer.iter().all(|p| !matches!(p.motion, Motion::Run(_))), "no skiing in summer");
     }
 }

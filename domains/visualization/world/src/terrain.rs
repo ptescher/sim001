@@ -134,6 +134,33 @@ fn hash(ix: i32, iz: i32) -> f32 {
     (h & 0x00ff_ffff) as f32 / 0x00ff_ffff as f32
 }
 
+thread_local! {
+    /// How many layouts this thread is in the middle of (see [`laying_out`]).
+    static LAYING_OUT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Lays something out with `f`: the town, the farms, the stream, the railway, the trails, the
+/// lakeside, the cross-country loop or the ski runs. While any is being laid out, on this thread,
+/// the ground it asks about is the ground before the ski runs are graded ([`ground_height`] and
+/// `runs::graded`), and the runs are not there: they are laid out last, round everything else, so
+/// what is laid out first never waits on them.
+pub fn laying_out<T>(f: impl FnOnce() -> T) -> T {
+    struct Out;
+    impl Drop for Out {
+        fn drop(&mut self) {
+            LAYING_OUT.with(|l| l.set(l.get() - 1));
+        }
+    }
+    LAYING_OUT.with(|l| l.set(l.get() + 1));
+    let _out = Out;
+    f()
+}
+
+/// Whether this thread is in the middle of laying something out ([`laying_out`]).
+pub fn is_laying_out() -> bool {
+    LAYING_OUT.with(|l| l.get() > 0)
+}
+
 /// Hash in [0, 1] for a grid cell (shared with the texture baker).
 pub fn hash_pub(ix: i32, iz: i32) -> f32 {
     hash(ix, iz)
@@ -276,7 +303,7 @@ pub fn ground_height(x: f32, z: f32) -> f32 {
 /// stream's channel, the railway's banks and cuttings and the lift's bench cut into it.
 pub fn ground_untouched(x: f32, z: f32) -> f32 {
     let carved = crate::stream::carved(x, z, natural_height(x, z));
-    crate::village::benched(x, z, crate::railway::graded(x, z, carved))
+    crate::runs::graded(x, z, crate::village::benched(x, z, crate::railway::graded(x, z, carved)))
 }
 
 /// The ground as the land lies, before the stream cuts its channel (`stream::carved`), the
@@ -377,6 +404,8 @@ pub fn forest_density(x: f32, z: f32) -> f32 {
         - 3.0 * crate::stream::clearing(x, z)
         - 3.0 * crate::recreation::clearing(x, z)
         - 3.0 * crate::railway::clearing(x, z)
+        - 3.0 * crate::runs::clearing(x, z)
+        + crate::runs::woods(x, z)
 }
 
 /// [`forest_density`] without the farms' clearings, by which the farms are laid out.
@@ -411,10 +440,21 @@ pub fn trees() -> Vec<Tree> {
     // Near the field, where single trees can be told apart, they grow as close as a real stand
     // (7 m apart at the most); further off, a coarser grid keeps the count down, and the
     // ground's colour carries the rest of the forest.
-    for (spacing, min_r, max_r) in [(7.0, 150.0, NEAR_WOODS), (13.0, NEAR_WOODS, 1750.0)] {
+    // The ski mountain's woods, round its runs, are thick out there too, and carry on up its
+    // slopes past the rest.
+    let ski_woods =
+        |spacing: f32, ix: i32, iz: i32| crate::runs::woods(ix as f32 * spacing, iz as f32 * spacing) > 0.05;
+    for (spacing, min_r, max_r, ski) in [
+        (7.0, 150.0, NEAR_WOODS, None),
+        (13.0, NEAR_WOODS, 1750.0, Some(false)),
+        (SKI_WOODS, NEAR_WOODS, 2400.0, Some(true)),
+    ] {
         let n = (max_r / spacing) as i32;
         for ix in -n..=n {
             for iz in -n..=n {
+                if ski.is_some_and(|s| s != ski_woods(spacing, ix, iz)) {
+                    continue;
+                }
                 if let Some(t) = tree_at(ix, iz, spacing, min_r, max_r) {
                     out.push(t);
                 }
@@ -483,6 +523,8 @@ impl Crowns {
 
 /// Out to here the trees are on the fine grid.
 const NEAR_WOODS: f32 = 1000.0;
+/// Past it, round the ski runs, they stand this far apart (m).
+const SKI_WOODS: f32 = 9.5;
 
 /// The tree in cell (ix, iz) of a grid `spacing` apart, if one grows there.
 fn tree_at(ix: i32, iz: i32, spacing: f32, min_r: f32, max_r: f32) -> Option<Tree> {
