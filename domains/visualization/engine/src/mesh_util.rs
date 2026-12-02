@@ -345,6 +345,25 @@ pub fn normal_map(size: u32, strength: f32, height: impl Fn(f32, f32) -> f32 + S
 /// out of the shadow maps, `shade`), big enough to stay a few dozen draws.
 pub const TOWN_TILE: f32 = 128.0;
 
+/// Copies of meshes placed in the world, merged into one mesh a material (in the order the
+/// materials first come).
+#[derive(Default)]
+pub struct ByMaterial(Vec<(Handle<StandardMaterial>, Mesh)>);
+
+impl ByMaterial {
+    pub fn add(&mut self, mat: &Handle<StandardMaterial>, mesh: &Mesh, at: Transform) {
+        let placed = mesh.clone().transformed_by(at);
+        match self.0.iter_mut().find(|(m, _)| m == mat) {
+            Some((_, merged)) => merged.merge(&placed).expect("meshes built alike merge"),
+            None => self.0.push((mat.clone(), placed)),
+        }
+    }
+
+    pub fn into_parts(self) -> Vec<(Handle<StandardMaterial>, Mesh)> {
+        self.0
+    }
+}
+
 /// A merged mesh cut into square tiles `size` metres a side (in x and z), each triangle going to
 /// the tile its centre is in, with every vertex attribute carried over. A mesh with attributes
 /// of a kind this does not know is left whole.
@@ -430,6 +449,47 @@ mod tests {
             let hi = pos.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
             assert!(hi - lo < TOWN_TILE, "a tile spans {lo}..{hi}");
         }
+    }
+
+    /// Houses of one material, each placed in the world, are one mesh: every triangle of every
+    /// house, where its transform puts it, its normals turned with it.
+    #[test]
+    fn placed_meshes_merge_by_material_in_the_worlds_frame() {
+        use super::*;
+        let mut mats = Assets::<StandardMaterial>::default();
+        let (a, b) = (mats.add(StandardMaterial::default()), mats.add(StandardMaterial::default()));
+        let house = crate::building::house(Vec3::new(12.0, 7.0, 8.0));
+        let n = house.walls.indices().unwrap().len();
+        let at = [
+            Transform::from_xyz(100.0, 5.0, 0.0),
+            Transform::from_xyz(-40.0, 0.0, 300.0).with_rotation(Quat::from_rotation_y(1.0)),
+            Transform::from_xyz(0.0, 0.0, 0.0),
+        ];
+        let mut merged = ByMaterial::default();
+        merged.add(&a, &house.walls, at[0]);
+        merged.add(&a, &house.walls, at[1]);
+        merged.add(&b, &house.roof, at[2]);
+        let parts = merged.into_parts();
+        assert_eq!(parts.len(), 2, "one mesh a material");
+        let (mat, walls) = &parts[0];
+        assert_eq!(mat, &a);
+        assert_eq!(walls.indices().unwrap().len(), 2 * n, "every triangle of both houses");
+        let pos = walls.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()).unwrap();
+        let nor = walls.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|v| v.as_float3()).unwrap();
+        let src = house.walls.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()).unwrap();
+        let src_n = house.walls.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|v| v.as_float3()).unwrap();
+        let k = src.len();
+        for (i, p) in src.iter().enumerate() {
+            for (h, t) in at[..2].iter().enumerate() {
+                let want = t.transform_point(Vec3::from(*p));
+                assert!(Vec3::from(pos[h * k + i]).distance(want) < 1e-3, "house {h} vertex {i}");
+                let want_n = t.rotation * Vec3::from(src_n[i]);
+                assert!(Vec3::from(nor[h * k + i]).distance(want_n) < 1e-4, "house {h} normal {i}");
+            }
+        }
+        let idx: Vec<usize> = walls.indices().unwrap().iter().collect();
+        assert!(idx[n..].iter().all(|&i| i >= k), "the second house's triangles use its own vertices");
+        assert_eq!(parts[1].1.indices().unwrap().len(), house.roof.indices().unwrap().len());
     }
 
     /// Parts of a model in metres have triangles of a few square millimetres. Their vertices
