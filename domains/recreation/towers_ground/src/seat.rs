@@ -238,7 +238,12 @@ fn run(addr: &str, join: Join, state: &Mutex<State>, orders: Receiver<ToServer>,
                 ToSeat::Umpire(u) => s.umpire = Some(u),
                 ToSeat::Sites(sites) => s.sites = Some(sites),
                 ToSeat::Orders(orders) => s.orders = orders,
-                ToSeat::Truth(_) => {}
+                // A spectator's map: the whole game, with no fog.
+                ToSeat::Truth(t) => {
+                    if let Some(rules) = s.rules {
+                        s.view = Some(t.open_view(&rules));
+                    }
+                }
                 ToSeat::Piloted(p) => s.piloted = p,
                 ToSeat::Mission(m) => s.mission = Some(m),
                 ToSeat::Advice(a) => {

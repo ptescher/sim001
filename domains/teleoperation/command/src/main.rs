@@ -5,6 +5,7 @@
 //!   cargo run --release -- --connect HOST:5955       take the Blue seat of a game someone else runs
 //!   cargo run --release -- --team red --watch        watch Red's map, with no orders
 //!   cargo run --release -- --serve --no-cameras      the same, with no 3D view and no pictures from the drones
+//!   cargo run --release -- --serve --spectate        watch two computer commanders play, with no fog
 
 mod bench;
 mod cameras;
@@ -35,6 +36,7 @@ towers_app [options]
   --serve            start a game server (towers_server, with six ArduPlane SITL drones) and take your seat
   --team blue|red    the team you command or watch (default blue)
   --watch            watch the team's map, with no orders
+  --spectate         watch the whole game, with no fog (with --serve, both teams are computer commanders)
   --red X, --blue X  with --serve: who commands the other team: computer (default) or nobody
   --speedup N        with --serve: how fast the drones' time runs (default 1)
   --no-cameras       no 3D battlefield and no pictures from the drones' cameras (with --serve, no 3D view)
@@ -56,7 +58,13 @@ fn main() {
     let flag = |f: &str| args.iter().any(|a| a == f);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let team = if arg("--team").is_some_and(|t| t.eq_ignore_ascii_case("red")) { Team::Red } else { Team::Blue };
-    let join = if flag("--watch") { Join::Watch(team) } else { Join::Command(team) };
+    let join = if flag("--spectate") {
+        Join::Spectate
+    } else if flag("--watch") {
+        Join::Watch(team)
+    } else {
+        Join::Command(team)
+    };
     let expect = flag("--expect");
     if expect && arg("--platform").is_some_and(|p| p == "field") {
         let suite = args
@@ -81,7 +89,8 @@ fn main() {
     let other_flag = if other == Team::Red { "--red" } else { "--blue" };
     let mut server_args = vec![
         if team == Team::Red { "--red" } else { "--blue" }.to_string(),
-        "person".to_string(),
+        // A spectator commands nobody: both teams are the computer's.
+        if join == Join::Spectate { "computer" } else { "person" }.to_string(),
         other_flag.to_string(),
         arg(other_flag).unwrap_or_else(|| "computer".into()),
         "--speedup".to_string(),
