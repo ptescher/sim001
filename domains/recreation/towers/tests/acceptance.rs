@@ -8,6 +8,7 @@ use expectation_model::Value;
 use expectation_story::Status;
 use glam::Vec2;
 use recreation_towers::flight::{self, Plan};
+use recreation_towers::ground::Place;
 use recreation_towers::map::LaneName;
 use recreation_towers::{
     Advice, AdviceKind, Advisor, Airframe, Belief, Class, Commander, Game, Instruction, Link, LinkFilter, Loadout,
@@ -165,6 +166,12 @@ impl World {
         }
     }
 
+    /// Does the game have a tower of this name? The Background sets up the towers of the valley of
+    /// Towers, which a game in the Alpine Valley does not have: there, those Givens do nothing.
+    fn has(&self, name: &str) -> bool {
+        self.game.towers.iter().any(|t| t.name == name)
+    }
+
     fn tower(&self, name: &str) -> &recreation_towers::Tower {
         &self.game.towers[self.game.tower(name)]
     }
@@ -210,6 +217,9 @@ impl World {
 
     /// The same, with the drones going in this order.
     fn in_circle_by(&mut self, order: [usize; 3], team: Team, tower: &str, n: usize, low: Option<bool>) {
+        if !self.has(tower) {
+            return;
+        }
         let centre = self.tower(tower).at;
         let ks: Vec<usize> = match low {
             Some(true) => order.to_vec(),
@@ -246,6 +256,9 @@ impl World {
     }
 
     fn hold(&mut self, tower: &str, v: &Value) {
+        if !self.has(tower) {
+            return;
+        }
         let holder = holder_of(v);
         let t = self.tower_mut(tower);
         t.holder = holder;
@@ -352,6 +365,74 @@ impl World {
         self.game.map.towers[4] - Vec2::new(100.0, 0.0)
     }
 
+    /// A new game in `place`, if the game is not there. The drones that other Givens put somewhere
+    /// go to the same place in the new game: the steps can come in any order.
+    fn play_in(&mut self, place: Place) {
+        if place == self.game.rules.place {
+            return;
+        }
+        let rules = if place == Place::Alpine { Rules::alpine() } else { Rules::default() };
+        self.game = Game::new(rules);
+        self.blue = Commander::new(rules);
+        self.advisor = Advisor::new(rules);
+        self.belief = Belief::new(rules, Team::Blue);
+        if let Some((name, _)) = self.blue_place {
+            self.place_blue(&Value::from(name));
+        }
+        if let Some((name, _)) = self.scout_place {
+            self.place_scout(&Value::from(name));
+        }
+        self.game.look();
+    }
+
+    /// Whether the place of the Alpine Valley with this name is open ground or wooded.
+    fn cover_at(&self, place: &str) -> &'static str {
+        // The valley of Towers has no such place: none of it is open.
+        let Some(g) = self.game.map.ground.as_deref() else { return "wooded" };
+        if g.place(place).is_some_and(|p| g.open(p)) { "open" } else { "wooded" }
+    }
+
+    /// The airfield of the Alpine Valley: where the steps there put the first Blue drone.
+    fn airfield(&self) -> Vec2 {
+        self.ground().place("the airfield").expect("the Alpine Valley has an airfield")
+    }
+
+    fn ground(&self) -> &recreation_towers::ground::Ground {
+        self.game.map.ground.as_deref().expect("a game in the Alpine Valley")
+    }
+
+    /// A point of open ground `d` m from the airfield (where the steps put the first Blue drone)
+    /// that it sees along open ground (`seen`, 20 m or more into the open), or does not.
+    fn off_the_airfield(&self, d: f32, seen: bool) -> Vec2 {
+        let (g, a) = (self.ground(), self.airfield());
+        // Blue's base and home tower look too: a point hidden from the drone is hidden from them,
+        // with woods between, or past what they see.
+        let m = &self.game.map;
+        let r = self.game.rules;
+        let others = [(m.bases[0], r.base_vision), (m.towers[0], r.vision(recreation_towers::Kind::Fort))];
+        (0..360)
+            .map(|k| a + d * Vec2::from_angle((k as f32).to_radians()))
+            .find(|&p| {
+                g.open_distance(p) <= if seen { -20.0 } else { 0.0 }
+                    && g.line_open(a, p) == seen
+                    && (seen
+                        || others.iter().all(|&(e, range)| {
+                            e.distance(p) > range || (e.distance(p) > r.look_down && !g.line_open(e, p))
+                        }))
+            })
+            .expect("such a point round the airfield")
+    }
+
+    /// A meadow about `d` m from the first Blue drone, with woods between them.
+    fn meadow_behind_woods(&self, d: f32) -> Vec2 {
+        let g = self.ground();
+        let from = self.game.drones[self.game.drone(Team::Blue, 0)].at;
+        (0..360)
+            .map(|k| from + d * Vec2::from_angle((k as f32).to_radians()))
+            .find(|&p| g.open_distance(p) <= -30.0 && !g.line_open(from, p))
+            .expect("a meadow behind the woods")
+    }
+
     fn place_blue(&mut self, v: &Value) {
         let i = self.game.drone(Team::Blue, 0);
         let m = &self.game.map;
@@ -364,6 +445,10 @@ impl World {
             "near the Red home tower" => ("near the Red home tower", self.shadow(), Some(ALT)),
             "over its base" => ("over its base", m.bases[0], Some(ALT)),
             "in the west circle" => ("in the west circle", m.towers[1] + Vec2::new(40.0, 0.0), Some(LOW)),
+            "low on the airfield" => {
+                self.play_in(Place::Alpine);
+                ("low on the airfield", self.airfield(), Some(LOW))
+            }
             other => match away_from(m, other) {
                 Some((name, at)) => (name, at, Some(ALT)),
                 None => {
@@ -411,6 +496,22 @@ impl World {
                 Some(LOW),
             ),
             "low over the lake" => (new("low over the lake"), self.game.map.lakes[0].at, Some(LOW)),
+            "low behind the woods, 140 m from the first Blue drone" => {
+                self.play_in(Place::Alpine);
+                (
+                    new("low behind the woods, 140 m from the first Blue drone"),
+                    self.off_the_airfield(140.0, false),
+                    Some(LOW),
+                )
+            }
+            "low across the meadow, 140 m from the first Blue drone" => {
+                self.play_in(Place::Alpine);
+                (
+                    new("low across the meadow, 140 m from the first Blue drone"),
+                    self.off_the_airfield(140.0, true),
+                    Some(LOW),
+                )
+            }
             "5 m from the first Blue drone" => {
                 let b = self.game.drones[blue];
                 (new("5 m from the first Blue drone"), b.at + Vec2::new(5.0, 0.0), Some(b.alt))
@@ -459,6 +560,15 @@ impl World {
 
     /// What the Blue drone's last plan is, in the spec's words.
     fn way(&self) -> &'static str {
+        // In the Alpine Valley: a way of legs that are all open ground, that turns where the straight
+        // line would cross the woods.
+        if let (Some(g), Some(p)) = (&self.game.map.ground, &self.plan)
+            && p.path.len() >= 3
+            && p.path.windows(2).all(|w| g.line_open(w[0], w[1]))
+            && !g.line_open(p.path[0], *p.path.last().unwrap())
+        {
+            return "over open ground, round the woods";
+        }
         match self.plan.as_ref().map(|p| (p.path.is_empty(), p.lane)) {
             Some((false, Some(LaneName::West))) => "along the west lane",
             Some((false, Some(LaneName::Mid))) => "along the mid lane",
@@ -588,6 +698,9 @@ fn bindings() -> Bindings<World> {
         .arrange("the centre tower", |w, v| w.hold("centre", v))
         .observe("the control of the west tower", |w| tenth(100.0 * w.tower("west").control))
         .arrange("the control of the west tower", |w, v| {
+            if !w.has("west") {
+                return;
+            }
             w.tower_mut("west").control = v.as_f64().unwrap() as f32 / 100.0
         })
         .observe("the circle of the west tower", |w| if w.tower("west").contested { "contested" } else { "quiet" })
@@ -607,6 +720,9 @@ fn bindings() -> Bindings<World> {
         .arrange("the east tower", |w, v| w.hold("east", v))
         .observe("the control of the east tower", |w| tenth(100.0 * w.tower("east").control))
         .arrange("the control of the east tower", |w, v| {
+            if !w.has("east") {
+                return;
+            }
             w.tower_mut("east").control = v.as_f64().unwrap() as f32 / 100.0
         })
         .observe("the Red drones in the east circle", |w| w.count(Team::Red, "east", Some(true)))
@@ -645,6 +761,9 @@ fn bindings() -> Bindings<World> {
             holder_name(w.game.maps[Team::Blue.index()].towers[w.game.tower("east")].holder)
         })
         .arrange("the east tower on the Blue map", |w, v| {
+            if !w.has("east") {
+                return;
+            }
             let i = w.game.tower("east");
             let time = w.game.time;
             let s = &mut w.game.maps[Team::Blue.index()].towers[i];
@@ -813,6 +932,12 @@ fn bindings() -> Bindings<World> {
             let west = w.tower("west").at;
             w.take_blue(west, true)
         })
+        .on("the Blue team watches its map for 10 seconds", |w| w.run(10.0))
+        .on("the first Blue drone is sent low to a meadow 600 m away, behind the woods", |w| {
+            w.play_in(Place::Alpine);
+            let to = w.meadow_behind_woods(600.0);
+            w.send_blue(to, true)
+        })
         .on("the first Blue drone is sent low to a point in the forest", |w| {
             w.send_blue(Vec2::new(-100.0, 100.0), true)
         })
@@ -888,6 +1013,20 @@ fn bindings() -> Bindings<World> {
                 w.game = Game::new(Rules { layout, ..w.game.rules });
                 w.game.look();
             }
+        })
+        .observe("the place", |w| match w.game.rules.place {
+            Place::Valley => "the valley of Towers",
+            Place::Alpine => "the Alpine Valley",
+        })
+        .arrange("the place", |w, v| {
+            w.play_in(if v.as_str() == Some("the Alpine Valley") { Place::Alpine } else { Place::Valley })
+        })
+        .observe("the ground on the airfield", |w| w.cover_at("the airfield"))
+        .observe("the ground on the lake", |w| w.cover_at("the lake"))
+        .observe("the ground on the railway", |w| w.cover_at("the railway"))
+        .observe("the ground on a ski run", |w| w.cover_at("a ski run"))
+        .observe("the ground in the woods north-east of the airfield", |w| {
+            w.cover_at("the woods north-east of the airfield")
         })
         .observe("the towers in the game", |w| w.game.towers.len() as f64)
         .observe("the Blue west outpost", |w| holder_name(w.tower("Blue west outpost").holder))
@@ -1004,6 +1143,9 @@ fn bindings() -> Bindings<World> {
             }
         })
         .arrange("the tasking", |w, v| {
+            if !w.has("west") {
+                return;
+            }
             let west = w.game.tower("west");
             let now = w.game.time;
             w.game.taskings = match v.as_str() {
@@ -1388,6 +1530,8 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "27-faults.expect",
         // Not a v4 rule: the commander and a person who flies one of its drones.
         "28-pilots.expect",
+        // Not a v4 rule: the game in the Alpine Valley of the simulator.
+        "alpine/01-ground.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

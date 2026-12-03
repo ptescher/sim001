@@ -48,6 +48,7 @@ Feature: What a team sees
 
   Expectation: A team sees the side of a tower again when its drone comes near
     Given the east tower is held by Red
+    And the place is the valley of Towers
     And the east tower on the Blue map is neutral
     When a Blue drone flies near the east tower
     Then the east tower on the Blue map is held by Red

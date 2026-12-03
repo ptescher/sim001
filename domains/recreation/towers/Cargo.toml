@@ -11,9 +11,17 @@ serde.workspace = true
 serde_json.workspace = true
 # The colours of the pictures of a team's map (svg.rs): the look of the commander app.
 illustration_theme = { path = "../../illustration/theme" }
+# With the feature `place`: the Alpine Valley's ground is read from the world that the 3D view
+# draws (ground.rs).
+visualization_world = { path = "../../visualization/world", optional = true }
+
+[features]
+place = ["dep:visualization_world"]
 
 [dev-dependencies]
 # The acceptance tests (tests/acceptance.rs): the section "Towers" with no window.
 expectation_harness.workspace = true
 expectation_model.workspace = true
 expectation_story.workspace = true
+# The acceptance tests play in the Alpine Valley too: they bake its ground.
+recreation_towers = { path = ".", features = ["place"] }

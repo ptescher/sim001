@@ -1,0 +1,41 @@
+Feature: The Alpine Valley
+  A game of Towers can be played in the Alpine Valley, the valley of the simulator. It is not
+  made for the game. It has an airfield, a lake, a town, farms, a railway and ski runs, and woods
+  with meadows between them. The field of the game is the floor of the valley, 2.4 km across.
+
+  The trees of the Alpine Valley do what the forest of the valley of Towers does. A drone that
+  flies [[low]] keeps to the open ground: the meadows, the airfield, the roads and the farm
+  tracks, the railway, the ski runs and the lake. It does not fly through the woods or the
+  houses. A team sees a low drone only along a line with no trees on it. There are no lanes: a
+  low drone finds its way across the open ground.
+
+  Expectation: The open ground of the Alpine Valley is its own
+    The game reads the open ground from the valley itself, so that the referee, the server and
+    the 3D view agree.
+
+    Given the place is the Alpine Valley
+    Then the ground on the airfield is open
+    And the ground on the lake is open
+    And the ground on the railway is open
+    And the ground on a ski run is open
+    And the ground in the woods north-east of the airfield is wooded
+
+  Expectation: In the Alpine Valley the trees hide a drone that flies low
+    Given the place is the Alpine Valley
+    And the first Blue drone is low on the airfield
+    And the Red scout is low behind the woods, 140 m from the first Blue drone
+    When the Blue team watches its map for 10 seconds
+    Then the Red scout on the Blue map is unknown
+
+  Expectation: In the Alpine Valley a team sees a low drone across a meadow
+    Given the place is the Alpine Valley
+    And the first Blue drone is low on the airfield
+    And the Red scout is low across the meadow, 140 m from the first Blue drone
+    When the Blue team watches its map for 10 seconds
+    Then the Red scout on the Blue map is seen
+
+  Expectation: In the Alpine Valley a drone that flies low goes round the woods
+    Given the place is the Alpine Valley
+    And the first Blue drone is low on the airfield
+    When the first Blue drone is sent low to a meadow 600 m away, behind the woods
+    Then the way of the first Blue drone is over open ground, round the woods
