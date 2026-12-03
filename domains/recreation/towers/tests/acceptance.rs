@@ -963,6 +963,28 @@ fn bindings() -> Bindings<World> {
             let view = w.game.view(Team::Blue);
             w.blue.decide(&view);
         })
+        // The search of an unknown map (alpine/05-search.expect).
+        .on("the computer commander of Blue decides at the start of a game", |w| {
+            w.draw_new(w.game.rules.season);
+            let on = w.blue.advisors() > 0;
+            w.blue = Commander::new(w.game.rules).with_lookahead(on);
+            let view = w.game.view(Team::Blue);
+            w.blue.decide(&view);
+        })
+        .on("a Blue drone finds the spire and the computer commander of Blue decides", |w| {
+            w.mark_spire("neutral");
+            let view = w.game.view(Team::Blue);
+            w.blue.decide(&view);
+        })
+        .observe("the Blue drones that search", |w| {
+            (0..w.game.rules.drones).filter(|&k| w.blue.searching(k).is_some()).count() as f64
+        })
+        .observe("the parts of the valley that the Blue drones search", |w| {
+            let mut parts: Vec<usize> = (0..w.game.rules.drones).filter_map(|k| w.blue.searching(k)).collect();
+            parts.sort_unstable();
+            parts.dedup();
+            parts.len() as f64
+        })
         // The drones stay where they are: what the commander decides, not where the drones go.
         .on("the computer commander of Blue plays for 15 seconds", |w| {
             for _ in 0..15 {
@@ -1714,6 +1736,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "alpine/02-draw.expect",
         "alpine/03-scouting.expect",
         "alpine/04-seasons.expect",
+        "alpine/05-search.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

@@ -6,7 +6,8 @@ description = "Cognition domain: the fast Towers arena. Two captains (recreation
 
 [dependencies]
 sim001_cli.workspace = true
-recreation_towers = { path = "../../recreation/towers" }
+# With the feature `place`: games in the Alpine Valley (towers games --place alpine) bake its ground.
+recreation_towers = { path = "../../recreation/towers", features = ["place"] }
 fastrand.workspace = true
 glam = { workspace = true, features = ["serde"] }
 serde.workspace = true

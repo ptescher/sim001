@@ -28,6 +28,7 @@ mod lookahead;
 pub mod map;
 mod planner;
 pub mod record;
+mod search;
 pub mod seat;
 pub mod svg;
 mod view;

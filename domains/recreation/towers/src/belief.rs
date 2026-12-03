@@ -34,8 +34,9 @@ struct Track {
 pub struct Belief {
     rules: Rules,
     team: Team,
-    /// Where the towers stand (the layout's).
-    towers: Vec<Vec2>,
+    /// Where the towers stand, by their numbers in the game: the layout's, or with scouting those
+    /// the team has found (`None` for the others).
+    towers: Vec<Option<Vec2>>,
     tracks: Vec<Track>,
     /// The game time of the last update.
     time: f32,
@@ -53,8 +54,14 @@ const LEAVE: f32 = 0.01;
 
 impl Belief {
     /// At the start: every enemy drone is at its base.
+    /// With scouting the team knows neither the towers nor the enemy base: every enemy drone may
+    /// be anywhere a base can be, [`crate::ground::BASES_APART`] or more from the team's own.
     pub fn new(rules: Rules, team: Team) -> Belief {
-        let towers: Vec<Vec2> = crate::map::Layout::of(&rules).towers.iter().map(|t| t.at).collect();
+        let towers = if rules.scouting {
+            vec![]
+        } else {
+            crate::map::Layout::of(&rules).towers.iter().map(|t| Some(t.at)).collect()
+        };
         let mut b = Belief {
             rules,
             team,
@@ -63,12 +70,42 @@ impl Belief {
             time: 0.0,
             rng: 0x9E37_79B9_7F4A_7C15 ^ (team.index() as u64 + 1),
         };
-        let base = rules.base(team.other());
+        let ours = rules.base(team);
         for _ in 0..rules.drones {
-            let guesses = (0..PARTICLES).map(|_| b.guess_at(base, Vec2::ZERO, 12.0)).collect();
-            b.tracks.push(Track { guesses, seen_at: f32::NEG_INFINITY, last_at: base });
+            let (guesses, last_at) = if rules.scouting {
+                let guesses = (0..PARTICLES)
+                    .map(|_| {
+                        let at = b.base_anywhere(ours);
+                        b.guess_at(at, Vec2::ZERO, 0.0)
+                    })
+                    .collect();
+                (guesses, -ours)
+            } else {
+                let base = rules.base(team.other());
+                ((0..PARTICLES).map(|_| b.guess_at(base, Vec2::ZERO, 12.0)).collect(), base)
+            };
+            b.tracks.push(Track { guesses, seen_at: f32::NEG_INFINITY, last_at });
         }
         b
+    }
+
+    /// A place in the field where the enemy base can be, as far as a team that has not found it
+    /// knows: [`crate::ground::BASES_APART`] or more from its own base `ours` (or the farthest of
+    /// a few tries, in a field too small for that).
+    fn base_anywhere(&mut self, ours: Vec2) -> Vec2 {
+        let r = self.rules.field_radius;
+        let mut best = -ours;
+        for _ in 0..64 {
+            let (a, d) = (self.next() * std::f32::consts::TAU, r * self.next().sqrt());
+            let at = Vec2::new(a.cos(), a.sin()) * d;
+            if at.distance(ours) >= crate::ground::BASES_APART {
+                return at;
+            }
+            if at.distance(ours) > best.distance(ours) {
+                best = at;
+            }
+        }
+        best
     }
 
     fn next(&mut self) -> f32 {
@@ -84,19 +121,29 @@ impl Belief {
         (self.next() + self.next() + self.next() - 1.5) * 2.0
     }
 
-    /// A tower to fly to: those the enemy does not hold count double.
+    /// A tower to fly to, of those the team knows: those the enemy does not hold count double.
     fn goal(&mut self, holders: &[Option<Team>]) -> usize {
         let enemy = self.team.other();
-        let weight = |t: usize| if holders.get(t).copied().flatten() == Some(enemy) { 0.5 } else { 2.0 };
+        let known: Vec<bool> = self.towers.iter().map(Option::is_some).collect();
+        let known = |t: usize| known[t];
+        let weight = |t: usize| {
+            if !known(t) {
+                0.0
+            } else if holders.get(t).copied().flatten() == Some(enemy) {
+                0.5
+            } else {
+                2.0
+            }
+        };
         let total: f32 = (0..self.towers.len()).map(weight).sum();
         let mut pick = self.next() * total;
         for t in 0..self.towers.len() {
             pick -= weight(t);
-            if pick <= 0.0 {
+            if pick <= 0.0 && known(t) {
                 return t;
             }
         }
-        self.towers.len() - 1
+        (0..self.towers.len()).rev().find(|&t| known(t)).unwrap_or(0)
     }
 
     /// A guess at `at` with some noise (m): flying as `vel` says, or to a tower if it says nothing.
@@ -106,11 +153,9 @@ impl Belief {
             // The tower that the drone heads for the most: it flies on in its direction.
             let dir = vel.normalize();
             (0..self.towers.len())
-                .max_by(|&a, &b| {
-                    let score = |t: usize| dir.dot((self.towers[t] - at).normalize_or_zero());
-                    score(a).total_cmp(&score(b))
-                })
-                .unwrap_or(0)
+                .filter_map(|t| self.towers[t].map(|p| (t, dir.dot((p - at).normalize_or_zero()))))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(t, _)| t)
         } else {
             self.goal(&[])
         };
@@ -124,7 +169,8 @@ impl Belief {
         let mut guesses = std::mem::take(&mut self.tracks[k].guesses);
         let enemy = self.team.other();
         for g in &mut guesses {
-            let tower = self.towers[g.goal];
+            // A guess whose tower the team does not know wanders where it is.
+            let tower = self.towers.get(g.goal).copied().flatten().unwrap_or(g.at);
             let arrived = (tower - g.at).length() < 40.0;
             let held = holders.get(g.goal).copied().flatten() == Some(enemy);
             let r = self.rules.field_radius;
@@ -171,6 +217,9 @@ impl Belief {
     pub fn update(&mut self, view: &TeamView) {
         let dt = (view.time - self.time).clamp(0.0, 5.0);
         self.time = view.time;
+        if self.rules.scouting {
+            self.know(view);
+        }
         let holders: Vec<Option<Team>> = view.towers.iter().map(|t| t.holder).collect();
         let eyes = self.eyes(view);
         for k in 0..self.tracks.len() {
@@ -197,6 +246,19 @@ impl Belief {
             }
             if !seen_now {
                 self.rule_out(k, &eyes, view.time);
+            }
+        }
+    }
+
+    /// With scouting: the towers the team has found. A guess that flies to a tower the team does
+    /// not know is given one it knows.
+    fn know(&mut self, view: &TeamView) {
+        self.towers = view.towers.iter().map(|t| t.found.then_some(t.at)).collect();
+        for k in 0..self.tracks.len() {
+            for i in 0..self.tracks[k].guesses.len() {
+                if self.towers.get(self.tracks[k].guesses[i].goal).copied().flatten().is_none() {
+                    self.tracks[k].guesses[i].goal = self.goal(&[]);
+                }
             }
         }
     }
@@ -320,6 +382,38 @@ mod tests {
         for k in 0..rules.drones {
             assert!(b.mean(k).distance(red_base) < 30.0, "{k}: {:?}", b.mean(k));
             assert!(b.chance_within(k, red_base, 60.0) > 0.9);
+        }
+    }
+
+    #[cfg(feature = "place")]
+    #[test]
+    fn with_scouting_a_team_does_not_know_where_the_enemy_base_is() {
+        let rules = Rules::alpine();
+        let b = Belief::new(rules, Team::Blue);
+        let (blue_base, red_base) = (rules.base(Team::Blue), rules.base(Team::Red));
+        for k in 0..rules.drones {
+            assert!(b.chance_within(k, red_base, 60.0) < 0.2, "{k}: it knows the base");
+            assert!(b.spread(k) > 200.0, "{k}: {}", b.spread(k));
+            assert!(b.chance_within(k, blue_base, crate::ground::BASES_APART - 50.0) < 0.01, "{k}");
+        }
+    }
+
+    #[test]
+    fn with_scouting_the_enemy_drones_are_believed_to_go_to_towers_the_team_has_found() {
+        let rules = Rules { scouting: true, ..Rules::default() };
+        let mut g = Game::new(rules);
+        g.look();
+        let mut v = g.view(Team::Blue);
+        v.time = 1.0;
+        let found: Vec<usize> = (0..v.towers.len()).filter(|&t| v.towers[t].found).collect();
+        assert!(found.len() < v.towers.len(), "{found:?}");
+        let mut b = Belief::new(rules, Team::Blue);
+        b.update(&v);
+        for k in 0..rules.drones {
+            for i in 0..PARTICLES {
+                let (_, goal, _) = b.guess(k, i);
+                assert!(found.contains(&goal), "{k}/{i}: goes to tower {goal}, which the team has not found");
+            }
         }
     }
 

@@ -499,7 +499,7 @@ impl Ground {
 
     /// Where the draw may put a base (level dry open ground, [`BASE_OPEN`] round it), and a tower
     /// ([`TOWER_OPEN`] round it): the middles of the cells in the field that have the room.
-    fn spots(&self) -> (Vec<Vec2>, Vec<Vec2>) {
+    pub(crate) fn spots(&self) -> (Vec<Vec2>, Vec<Vec2>) {
         let (mut bases, mut towers) = (vec![], vec![]);
         for i in 0..self.n {
             for j in 0..self.n {
