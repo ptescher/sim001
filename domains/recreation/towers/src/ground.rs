@@ -11,10 +11,12 @@
 //! centre of the field is the world's origin. Building the grid needs the world
 //! (`visualization_world`): with the feature `place`, [`bake_alpine`] does it.
 
+use crate::Kind;
 use crate::map::TreeSpot;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where a game is played.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,83 @@ pub enum Place {
 /// A base needs this much open ground round it (m): a drone takes off straight up and climbs over
 /// the trees before it flies on the wing.
 pub const BASE_OPEN: f32 = 40.0;
+
+/// A tower needs this much dry open ground round it (m): a drone circles it low, 40 to 50 m from
+/// it, clear of the trees.
+pub const TOWER_OPEN: f32 = 60.0;
+
+/// The draw puts the bases at least this far apart (m).
+pub const BASES_APART: f32 = 1200.0;
+
+/// Twins are as far from the bases to within this much (a fraction of the longer distance), and
+/// so is the spire from both.
+pub const TWIN_TOLERANCE: f32 = 0.05;
+
+/// The draw puts every tower at least this far from each base (m), and the towers at least
+/// [`APART`] from each other.
+pub const FROM_BASE: f32 = 300.0;
+pub const APART: f32 = 250.0;
+
+/// The draw puts the bases and the towers within this distance of the centre of the field (m):
+/// in the field, and 100 m in from its fence.
+pub const DRAW_RADIUS: f32 = 1100.0;
+
+/// A base's field is level: the ground round it is within this much of the ground at it (m).
+const BASE_LEVEL: f32 = 5.0;
+
+/// The towers that a draw puts on the field, by twin pairs, as well as the spire: two depots,
+/// and two pairs of outposts.
+const TWINS: [Kind; 3] = [Kind::Depot, Kind::Outpost, Kind::Outpost];
+
+/// A tower that the draw put on the field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnTower {
+    pub name: String,
+    pub kind: Kind,
+    pub at: Vec2,
+}
+
+/// Where a game's bases and towers are, drawn from a seed: Blue's base then Red's, and the towers
+/// other than the home towers (the spire, then the twins, each pair one after the other).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draw {
+    pub bases: [Vec2; 2],
+    pub towers: Vec<DrawnTower>,
+}
+
+/// The draws made so far, by their seed. A copy of a ground starts with none.
+#[derive(Default)]
+struct Draws(Mutex<HashMap<u64, Arc<Draw>>>);
+
+impl Clone for Draws {
+    fn clone(&self) -> Draws {
+        Draws::default()
+    }
+}
+
+/// A small generator of random numbers (splitmix64): the same seed gives the same numbers on
+/// every machine.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// One of `items`, any one as likely as another.
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[(self.next() % items.len() as u64) as usize]
+    }
+}
+
+/// Is `a` as long as `b`, to within [`TWIN_TOLERANCE`]?
+fn even(a: f32, b: f32) -> bool {
+    (a - b).abs() <= TWIN_TOLERANCE * a.max(b)
+}
 
 /// What covers a cell of the ground.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,9 +145,14 @@ pub struct Ground {
     /// first time it is asked for.
     #[serde(skip)]
     depth: OnceLock<Vec<f32>>,
-    /// Where the bases are (Blue's, Red's). Worked out the first time they are asked for.
+    /// The same for the dry open ground: the water is not dry.
     #[serde(skip)]
-    bases: OnceLock<[Vec2; 2]>,
+    dry: OnceLock<Vec<f32>>,
+    /// Where the draw may put a base, and a tower. Worked out the first time a game is drawn.
+    #[serde(skip)]
+    spots: OnceLock<(Vec<Vec2>, Vec<Vec2>)>,
+    #[serde(skip)]
+    draws: Draws,
 }
 
 impl std::fmt::Debug for Ground {
@@ -111,7 +195,9 @@ impl Ground {
             trees,
             places,
             depth: OnceLock::new(),
-            bases: OnceLock::new(),
+            dry: OnceLock::new(),
+            spots: OnceLock::new(),
+            draws: Draws::default(),
         }
     }
 
@@ -144,15 +230,21 @@ impl Ground {
     /// How far `p` is from the edge of the open ground: below 0 on it (how far in), above 0 off it
     /// (m), to within a cell.
     pub fn open_distance(&self, p: Vec2) -> f32 {
-        let depth = self.depth.get_or_init(|| self.depths());
+        let depth = self.depth.get_or_init(|| self.depths(Cover::open));
         self.index(p).map_or(self.half, |(i, j)| depth[i * self.n + j])
     }
 
-    /// The distance of each cell to the nearest cell of the other kind (open or not), signed, by
+    /// As [`Ground::open_distance`], for the dry open ground: a base or a tower is not on water.
+    pub fn dry_distance(&self, p: Vec2) -> f32 {
+        let dry = self.dry.get_or_init(|| self.depths(|c| c == Cover::Open));
+        self.index(p).map_or(self.half, |(i, j)| dry[i * self.n + j])
+    }
+
+    /// The distance of each cell to the nearest cell of the other kind (`open` or not), signed, by
     /// two sweeps of a chamfer distance.
-    fn depths(&self) -> Vec<f32> {
+    fn depths(&self, open: impl Fn(Cover) -> bool) -> Vec<f32> {
         let n = self.n;
-        let open: Vec<bool> = self.cover.iter().map(|c| c.open()).collect();
+        let open: Vec<bool> = self.cover.iter().map(|&c| open(c)).collect();
         let far = |want: bool| {
             let mut d: Vec<f32> = open.iter().map(|&o| if o == want { 0.0 } else { f32::MAX }).collect();
             let (a, b) = (self.cell, self.cell * std::f32::consts::SQRT_2);
@@ -306,26 +398,119 @@ impl Ground {
         Some(way)
     }
 
-    /// Where the bases are, Blue's then Red's. Until the draw places them (plans/towers-alpine.md,
-    /// step 2): Blue's on the open ground nearest the airfield (or the centre of the field), and
-    /// Red's on the open ground farthest from it within 1100 m of the centre.
-    pub fn bases(&self) -> [Vec2; 2] {
-        *self.bases.get_or_init(|| {
-            let blue = self.nearest_open_by(self.place("the airfield").unwrap_or(Vec2::ZERO), BASE_OPEN);
-            let mut red = blue;
-            for i in 0..self.n {
-                for j in 0..self.n {
-                    let p = self.centre(i, j);
-                    if p.length() <= 1100.0
-                        && p.distance(blue) > red.distance(blue)
-                        && self.open_distance(p) <= -BASE_OPEN
-                    {
-                        red = p;
+    /// The game drawn from `seed`: where its bases and its towers are.
+    pub fn draw(&self, seed: u64) -> Arc<Draw> {
+        if let Some(d) = self.draws.0.lock().unwrap().get(&seed) {
+            return d.clone();
+        }
+        let d = Arc::new(self.draw_afresh(seed));
+        self.draws.0.lock().unwrap().insert(seed, d.clone());
+        d
+    }
+
+    /// Draws the game of `seed` (plans/towers-alpine.md, rules 2 and 3):
+    /// - two bases on level dry open ground, at least [`BASES_APART`] apart;
+    /// - the spire, as far from both bases to within [`TWIN_TOLERANCE`];
+    /// - pairs of twins: Blue's base is as far from one as Red's base is from the other.
+    ///
+    /// Every tower is on dry open ground where a drone circles it low, [`FROM_BASE`] or more from
+    /// each base and [`APART`] or more from the others. A draw that cannot place them all starts
+    /// again with the next numbers of the same seed.
+    pub fn draw_afresh(&self, seed: u64) -> Draw {
+        let (base_spots, tower_spots) = self.spots.get_or_init(|| self.spots());
+        assert!(!base_spots.is_empty() && !tower_spots.is_empty(), "{} has no room for a game", self.name);
+        let mut random = Random(seed);
+        for _ in 0..10_000 {
+            let blue = random.pick(base_spots);
+            let reds: Vec<Vec2> = base_spots.iter().copied().filter(|p| p.distance(blue) >= BASES_APART).collect();
+            if reds.is_empty() {
+                continue;
+            }
+            let red = random.pick(&reds);
+            let free = |p: Vec2, placed: &[Vec2]| {
+                p.distance(blue) >= FROM_BASE
+                    && p.distance(red) >= FROM_BASE
+                    && placed.iter().all(|q| p.distance(*q) >= APART)
+            };
+            let middle: Vec<Vec2> = tower_spots
+                .iter()
+                .copied()
+                .filter(|&p| free(p, &[]) && even(p.distance(blue), p.distance(red)))
+                .collect();
+            if middle.is_empty() {
+                continue;
+            }
+            let mut placed = vec![(Kind::Spire, random.pick(&middle))];
+            for kind in TWINS {
+                let at: Vec<Vec2> = placed.iter().map(|t| t.1).collect();
+                let pair = (0..50).find_map(|_| {
+                    let a = random.pick(tower_spots);
+                    if !free(a, &at) {
+                        return None;
                     }
+                    let (ab, ar) = (a.distance(blue), a.distance(red));
+                    let twins: Vec<Vec2> = tower_spots
+                        .iter()
+                        .copied()
+                        .filter(|&q| {
+                            free(q, &at)
+                                && q.distance(a) >= APART
+                                && even(q.distance(blue), ar)
+                                && even(q.distance(red), ab)
+                        })
+                        .collect();
+                    (!twins.is_empty()).then(|| (a, random.pick(&twins)))
+                });
+                let Some((a, b)) = pair else { break };
+                placed.push((kind, a));
+                placed.push((kind, b));
+            }
+            if placed.len() < 1 + 2 * TWINS.len() {
+                continue;
+            }
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            let towers = placed
+                .into_iter()
+                .map(|(kind, at)| {
+                    let word = match kind {
+                        Kind::Spire => return DrawnTower { name: "spire".into(), kind, at },
+                        Kind::Depot => "depot",
+                        _ => "outpost",
+                    };
+                    let k = counts.entry(word).or_default();
+                    *k += 1;
+                    DrawnTower { name: format!("{word} {k}"), kind, at }
+                })
+                .collect();
+            return Draw { bases: [blue, red], towers };
+        }
+        panic!("no fair game in {} from seed {seed}", self.name)
+    }
+
+    /// Where the draw may put a base (level dry open ground, [`BASE_OPEN`] round it), and a tower
+    /// ([`TOWER_OPEN`] round it): the middles of the cells in the field that have the room.
+    fn spots(&self) -> (Vec<Vec2>, Vec<Vec2>) {
+        let (mut bases, mut towers) = (vec![], vec![]);
+        for i in 0..self.n {
+            for j in 0..self.n {
+                let p = self.centre(i, j);
+                if p.length() > DRAW_RADIUS {
+                    continue;
+                }
+                let depth = self.dry_distance(p);
+                let level = (0..8).all(|k| {
+                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                    (self.height(p + Vec2::from_angle(a) * BASE_OPEN) - self.height(p)).abs() <= BASE_LEVEL
+                });
+                if depth <= -BASE_OPEN && level {
+                    bases.push(p);
+                }
+                if depth <= -TOWER_OPEN {
+                    towers.push(p);
                 }
             }
-            [blue, red]
-        })
+        }
+        (bases, towers)
     }
 
     /// The place with this name, on the field.
@@ -562,4 +747,92 @@ mod tests {
         let deep = g.nearest_open_by(Vec2::new(-5.0, -50.0), 40.0);
         assert!(g.open_distance(deep) <= -40.0, "{deep}");
     }
+}
+
+/// The draw on the Alpine Valley itself, over many seeds.
+#[cfg(all(test, feature = "place"))]
+mod draws {
+    use super::*;
+    use crate::Kind;
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() <= TWIN_TOLERANCE * a.max(b)
+    }
+
+    #[test]
+    fn every_draw_is_fair_on_open_ground_and_the_same_for_the_same_seed() {
+        let g = alpine();
+        for seed in 0..300 {
+            let d = g.draw(seed);
+            let [b, r] = d.bases;
+            assert!(b.distance(r) >= BASES_APART, "{seed}: the bases are {} m apart", b.distance(r));
+            for base in d.bases {
+                assert!(base.length() <= DRAW_RADIUS, "{seed}: a base at {base} is in the field");
+                assert!(g.dry_distance(base) <= -BASE_OPEN, "{seed}: the base at {base} has room");
+            }
+            assert_eq!(d.towers.len(), 7, "{seed}");
+            for (k, t) in d.towers.iter().enumerate() {
+                assert!(t.at.length() <= DRAW_RADIUS, "{seed}: {} is in the field", t.name);
+                assert!(g.dry_distance(t.at) <= -TOWER_OPEN, "{seed}: {} has room to circle", t.name);
+                assert!(
+                    d.bases.iter().all(|&x| t.at.distance(x) >= FROM_BASE),
+                    "{seed}: {} is far from the bases",
+                    t.name
+                );
+                assert!(d.towers[..k].iter().all(|o| o.at.distance(t.at) >= APART), "{seed}: {} is apart", t.name);
+                let (tb, tr) = (t.at.distance(b), t.at.distance(r));
+                if t.kind == Kind::Spire {
+                    assert!(near(tb, tr), "{seed}: the spire is {tb} and {tr} m from the bases");
+                } else {
+                    let twin = d.towers.iter().find(|o| {
+                        o.name != t.name && o.kind == t.kind && near(tb, o.at.distance(r)) && near(tr, o.at.distance(b))
+                    });
+                    assert!(twin.is_some(), "{seed}: {} has a twin", t.name);
+                }
+            }
+            assert_eq!(*d, g.draw_afresh(seed), "{seed}: the same seed draws the same game");
+        }
+    }
+
+    #[test]
+    fn the_draws_put_the_bases_all_over_the_valley() {
+        let g = alpine();
+        let blues: Vec<Vec2> = (0..60).map(|s| g.draw(s).bases[0]).collect();
+        let moved = blues.windows(2).filter(|w| w[0].distance(w[1]) > 50.0).count();
+        // A big field gets a base now and then in two games in a row, but not often.
+        assert!(moved >= 50, "a new seed, new bases: {moved} of 59");
+        // Both halves of the valley, north and south, and east and west, get bases.
+        for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
+            assert!(blues.iter().any(|b| b[axis] * sign > 300.0), "a base out to {axis} {sign}");
+        }
+    }
+
+    #[test]
+    fn a_draw_is_quick() {
+        let g = alpine();
+        let _ = g.draw_afresh(0);
+        let t = std::time::Instant::now();
+        for seed in 1000..1020 {
+            let _ = g.draw_afresh(seed);
+        }
+        let each = t.elapsed().as_secs_f32() / 20.0;
+        assert!(each < 0.05, "a draw takes {each} s");
+    }
+}
+
+/// Writes the maps of the first twelve draws as JSON lines to the file named by `TOWERS_DRAWS`,
+/// for a picture of them: `cargo test --release --lib write_draws -- --ignored`.
+#[cfg(all(test, feature = "place"))]
+#[test]
+#[ignore]
+fn write_draws() {
+    let path = std::env::var("TOWERS_DRAWS").expect("TOWERS_DRAWS names the file");
+    let mut out = String::new();
+    for seed in 0..12 {
+        let m = crate::map::Map::new(&crate::Rules { draw: seed, ..crate::Rules::alpine() });
+        let towers: Vec<_> = m.layout.towers.iter().map(|t| (t.name.clone(), format!("{:?}", t.kind), t.at)).collect();
+        out += &serde_json::json!({ "seed": seed, "bases": m.bases, "towers": towers }).to_string();
+        out.push('\n');
+    }
+    std::fs::write(path, out).unwrap();
 }

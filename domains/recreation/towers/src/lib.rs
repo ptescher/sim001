@@ -231,6 +231,10 @@ pub struct Rules {
     /// Where the game is played: the valley of Towers, or the Alpine Valley.
     #[serde(default)]
     pub place: ground::Place,
+    /// The seed that a game in a place not made for the game (the Alpine Valley) is drawn from:
+    /// where its bases and its towers are. The same seed draws the same game.
+    #[serde(default)]
+    pub draw: u64,
     // The v4 rules (plans/towers-rules-v4.md): each is off at 0 or false, as in today's game.
     /// A drone on the ground at its base this long (s) gets a full battery; 0 for no swap (a drone
     /// on the ground there recharges at [`Rules::base_recharge`] as one over it does).
@@ -434,6 +438,7 @@ impl Default for Rules {
             base_vision: 150.0,
             layout: map::LayoutKind::Valley,
             place: ground::Place::Valley,
+            draw: 0,
             swap_time: 0.0,
             finite_airframes: false,
             spare_time: 0.0,
@@ -559,7 +564,7 @@ impl Rules {
     pub fn base(&self, team: Team) -> Vec2 {
         match self.place {
             ground::Place::Valley => Vec2::new(-team.sign() * self.base_distance, 0.0),
-            ground::Place::Alpine => ground::alpine().bases()[team.index()],
+            ground::Place::Alpine => ground::alpine().draw(self.draw).bases[team.index()],
         }
     }
 

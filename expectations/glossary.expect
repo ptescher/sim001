@@ -579,3 +579,7 @@ Term: standing plan
   A plan that the ground gives a plane ahead of time, with a time. If no new plan comes for that
   long, the plane flies it on its own. It is how a plane knows what to do when it is out of
   contact.
+
+Term: Twin
+  In [[Towers]] in the Alpine Valley, one of a pair of towers that a new game draws so that it
+  is fair: Blue's base is as far from one twin as Red's base is from the other, to within 5 %.

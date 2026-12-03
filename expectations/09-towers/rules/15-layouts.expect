@@ -10,6 +10,7 @@ Feature: Layouts
 
   Expectation: The valley has five towers
     Given the layout is the valley
+    And the place is the valley of Towers
     Then the towers in the game are 5
 
   Expectation: The chain has eleven towers
@@ -17,6 +18,7 @@ Feature: Layouts
     The six new towers are outposts, three on each side of the field.
 
     Given the layout is the chain
+    And the place is the valley of Towers
     Then the towers in the game are 11
     And the Blue west outpost is neutral
 
