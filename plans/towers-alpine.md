@@ -1,0 +1,127 @@
+# Towers in the Alpine Valley
+
+Status: a plan, not built. The owner's choices are from 2026-12-03.
+
+Towers today is played in a valley made for it (`recreation_towers::map`). That valley is
+point-symmetric, has five towers that stand in the same places every game, and has three lanes.
+This plan moves the game to the sim's own Alpine Valley, in summer and in winter. That place has
+a town, farms, a lake, a railway and ski runs. Every game puts the towers and the bases in new
+places, and a team has to find them.
+
+## 1. The owner's choices
+
+| Question | Choice |
+| --- | --- |
+| What does a team know at the start? | **Nothing** about the towers. A tower can stand on any open ground, and the teams search the whole valley. |
+| How is a random game fair? | **Twin towers by flight time.** Each tower has a twin. Blue's base is as far from one as Red's base is from the other. One tower can stand as far from both. Then about 2000 headless games check the result. |
+| Where are the bases? | In **random open fields**, a new pair each game, far enough apart. |
+| Is the enemy's base known? | **No.** A team scouts for it like a tower. |
+
+## 2. What the place gives the game
+
+The game's map is drawn from the place by `sim001 --export-map`. This is the picture and the heights
+at 10 m that the ground station already uses. Within 1.2 km of the airfield:
+
+- **Ground.** It goes from −1 m at the lake to 25 m on the hills; 5 % of it is above 15 m. It is
+  52 m at 1.5 km, where the mountains begin. A 2.4 km field fits on the valley floor, about four
+  times as wide as the Towers field.
+- **Cover.** Patchy woods with meadows between them, not one forest cut by lanes. There are no
+  lanes. A drone that flies low keeps to open ground: meadows, roads, farm tracks, ski runs, the
+  railway and the lake.
+- **Obstacles.** There are houses, barns, the station, the lift's pylons and cables, and the
+  railway's wires.
+- **Heights.** A low drone flies at 16 to 20 m, and a high one at 55 to 75 m. Over hills of 25 m
+  and trees of 20 to 30 m, both heights have to be **above the ground** below the drone, not above
+  home.
+
+## 3. The rules that change
+
+These are new rules. Each gets an expectation page under `expectations/09-towers/` before it is
+built.
+
+1. **Place.** A game is played in the valley of Towers, as today, or in the Alpine Valley, in
+   summer or in winter. `Rules` names the place, and a seed draws the game in it.
+2. **Bases.** The draw picks two open fields, each big enough for a drone to take off and climb:
+   open ground of `BASE_CLEARING` radius, and not steep. They are at least 1.2 km apart in a
+   straight line. Each base has its home tower.
+3. **Towers.** The draw picks pairs of twins on open ground where a drone can circle low: open
+   ground of `TOWER_CLEARING` radius. Write `b(x)` for the flight time from Blue's base to `x`,
+   and `r(x)` for the flight time from Red's base. Twins `A` and `B` have `b(A) ≈ r(B)` and
+   `r(A) ≈ b(B)`, within 5 %. There can also be one tower with `b ≈ r`. Flight time is the time
+   for a high flight in a straight line. A second check uses the low path over open ground.
+4. **Scouting.**
+   - A team's map has its own base and home tower, and nothing else of the field.
+   - A team finds a tower or the enemy base when one of its eyes sees it. An eye is a drone,
+     a tower that the team holds, or the team's base. The same rule applies as for a drone
+     (`sees_drone`): within range, from above the trees, or along open ground.
+   - Once found, a tower's place stays on the map. Its holder is as it was last seen, like an
+     enemy drone.
+   - The advice, the filters and the computer commanders see only what their team's map has.
+5. **Scale.** A bigger field needs other numbers, to be found in the arena: the game's length,
+   batteries, recharge, and how many towers. The first try is 900 s, batteries ×1.5, and three
+   pairs of twins plus one middle tower, which makes nine towers with the homes. Radio is not a
+   problem: the MAVLink network reaches 5 km.
+
+## 4. Steps
+
+Each step is a PR. Headless comes first: fairness is measured there.
+
+1. **The place's map.**
+   - A `Ground` grid in `recreation_towers`, at 10 m, serialisable. Each cell has its height, open
+     or wooded, the canopy height, water, and buildings.
+   - The grid is baked from `visualization_world` and cached under `logs/`. The baker sits in the
+     server's crate or in a small crate of its own, so that the game crate keeps no dependency on
+     the world.
+   - `Map` from a grid gives: open ground, `line_open` over the grid, a low path by A\* on open
+     ground (in place of the lane graph), ground height, and the trees for the server's forest.
+   - Unit tests, and an SVG of the map from `svg.rs`.
+2. **The draw.**
+   - Bases and twin towers from a seed (rules 2 and 3).
+   - Pictures of 12 draws for the owner to look at.
+   - Expectations: twins within 5 %, bases at least 1.2 km apart, every tower and base on open
+     ground, and the same seed gives the same game.
+3. **Scouting.**
+   - Hidden towers and bases in `TeamView` and the seat protocol (rule 4).
+   - The filters and advice read only the team's map.
+   - Expectations: found by sight, never forgotten, holder as last seen, and the enemy base
+     hidden until seen.
+4. **The computer commander on an unknown map.**
+   - A search mode. The commander keeps a belief over the open ground it has not seen, gives the
+     scouts sweeps across it, and gives the rest tasks as towers are found.
+   - Today's tactics are generalised from five known towers and three lanes to N towers found
+     during play.
+   - The lookahead and the advisors are adapted to towers that appear during play.
+5. **Balance.**
+   - `towers games --place alpine` over fresh seeds, with the same commander in both seats and
+     the seats swapped.
+   - Target: Blue's seat wins 50 % ± 2.2 % of 2000 games, which is two standard errors.
+   - Also check that a draw's twin error does not predict who wins. If it does, tighten the
+     tolerance, or add low-path time to the twin test.
+   - Tune the numbers of rule 5 until games last 60 % of the clock or more.
+6. **Height above the ground.**
+   - The server sends a downward rangefinder in its sensor packet (`rng_1` of the JSON backend).
+   - The AGENT patch takes `agl` from the rangefinder when it has a reading. It falls back to
+     height above home.
+   - Rebuild ArduPlane.
+   - The ground station sends heights above the ground: the plan's height plus the ground at the
+     drone and ahead of it.
+   - The server's ground, buildings and trees come from the place.
+   - Then the SITL suite plays one game in the Alpine Valley.
+7. **On screen.**
+   - `towers_view` draws the Alpine Valley with the game's towers in it, which needs no arena.
+   - The commander app's map uses the place's picture and shows only what the team has found.
+   - The spectator sees everything.
+   - The launcher gets a place choice under TOWERS: THE VALLEY OF TOWERS, ALPINE VALLEY or ALPINE
+     WINTER.
+
+## 5. Risks
+
+- **The commander (step 4) is the biggest step.** A weak searcher makes the balance numbers
+  measure the searcher, not the map. Measure the balance with the same commander in both seats.
+  That is fair whatever its skill.
+- **Twins by straight-line time can still be unfair.** Cover, hills, and how many towers lie near
+  each base all matter. Step 5's check is the judge, and the twin test is a filter before it.
+- **Obstacles.** Wires and cables are thin. The server's obstacle model has to have them, or SITL
+  drones fly through what the 3D view shows.
+- **Winter.** The ski runs and the town's piste are open ground in both seasons. Winter changes
+  how it looks, not the game.
