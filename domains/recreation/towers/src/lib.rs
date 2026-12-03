@@ -235,6 +235,13 @@ pub struct Rules {
     /// where its bases and its towers are. The same seed draws the same game.
     #[serde(default)]
     pub draw: u64,
+    /// The season of a place that has one (the Alpine Valley): how it looks, not how it plays.
+    #[serde(default)]
+    pub season: ground::Season,
+    /// A team does not know where the towers and the enemy base are until it sees them
+    /// (expectations/09-towers/alpine/03-scouting.expect). On in the Alpine Valley.
+    #[serde(default)]
+    pub scouting: bool,
     // The v4 rules (plans/towers-rules-v4.md): each is off at 0 or false, as in today's game.
     /// A drone on the ground at its base this long (s) gets a full battery; 0 for no swap (a drone
     /// on the ground there recharges at [`Rules::base_recharge`] as one over it does).
@@ -439,6 +446,8 @@ impl Default for Rules {
             layout: map::LayoutKind::Valley,
             place: ground::Place::Valley,
             draw: 0,
+            season: ground::Season::Summer,
+            scouting: false,
             swap_time: 0.0,
             finite_airframes: false,
             spare_time: 0.0,
@@ -570,7 +579,7 @@ impl Rules {
 
     /// The rules of a game in the Alpine Valley: a field 2.4 km across.
     pub fn alpine() -> Rules {
-        Rules { place: ground::Place::Alpine, field_radius: 1200.0, ..Rules::default() }
+        Rules { place: ground::Place::Alpine, field_radius: 1200.0, scouting: true, ..Rules::default() }
     }
 }
 
@@ -638,6 +647,8 @@ pub struct TowerSighting {
     pub time: f32,
     /// The team sees it now.
     pub seen: bool,
+    /// The team knows where it is: it has seen it, or it is a tower that every team knows of.
+    pub found: bool,
 }
 
 /// An enemy drone as a team last saw it.
@@ -672,6 +683,8 @@ pub struct TeamMap {
     pub drones: Vec<Option<DroneSighting>>,
     /// The bearings its towers take now (v4).
     pub bearings: Vec<Bearing>,
+    /// The team knows where each base is (Blue's, Red's): its own always.
+    pub bases_found: [bool; 2],
 }
 
 /// Whether a drone sends (v4): a loud drone sends its telemetry and picture, and can be found by
@@ -718,6 +731,9 @@ pub struct Game {
     pub site_drones: [Vec<Option<DroneSighting>>; 2],
     /// Each drone is in the radio shadow of an enemy tower now.
     pub jammed: Vec<bool>,
+    /// What each drone has found that its team has not heard yet (scouting): the towers, as it
+    /// saw them, and the bases (Blue's, Red's). It tells its team once the team hears it again.
+    pub finds: Vec<(Vec<Option<TowerSighting>>, [bool; 2])>,
     /// How long each drone has been out of contact (s); 0 while it is in contact.
     pub silent: Vec<f32>,
     /// What is left of each drone's battery (s), and what its team last heard of it.
@@ -776,14 +792,25 @@ impl Game {
                 })
             })
             .collect();
-        let team_map = TeamMap {
+        // With scouting, a team knows its own base and its home tower at the start, and nothing
+        // else of the field; without, it knows them all.
+        let team_map = |team: Team| TeamMap {
             bearings: vec![],
             towers: towers
                 .iter()
-                .map(|t| TowerSighting { control: t.control, holder: t.holder, time: 0.0, seen: false })
+                .map(|t| TowerSighting {
+                    control: t.control,
+                    holder: t.holder,
+                    time: 0.0,
+                    seen: false,
+                    found: !rules.scouting || t.holder == Some(team),
+                })
                 .collect(),
             drones: vec![None; drones.len()],
+            bases_found: Team::BOTH.map(|b| !rules.scouting || b == team),
         };
+        let maps = Team::BOTH.map(team_map);
+        let towers_n = towers.len();
         let n = drones.len();
         let battery: Vec<f32> = drones.iter().map(|d| rules.battery(d.class)).collect();
         Game {
@@ -795,8 +822,9 @@ impl Game {
             time: 0.0,
             outcome: None,
             site_drones: [vec![None; n], vec![None; n]],
-            maps: [team_map.clone(), team_map],
+            maps,
             jammed: vec![false; n],
+            finds: vec![(vec![None; towers_n], [false; 2]); n],
             silent: vec![0.0; n],
             reported: battery.clone(),
             battery,
@@ -1205,17 +1233,11 @@ impl Game {
     fn eyes_of(&self, team: Team, with_drones: bool) -> Vec<Eye> {
         let r = &self.rules;
         // A drone out of contact, or quiet, sends no picture: it sees nothing for its team.
-        let drones = self
-            .drones
-            .iter()
-            .enumerate()
-            .filter(|(i, d)| with_drones && d.team == team && d.phase != Phase::Down && self.heard(*i))
-            .map(|(_, d)| Eye {
-                at: d.at,
-                alt: d.alt,
-                range: r.drone_vision,
-                high: d.phase == Phase::Flying && d.alt >= r.treetop,
-            });
+        let drones = (0..self.drones.len())
+            .filter(|&i| {
+                with_drones && self.drones[i].team == team && self.drones[i].phase != Phase::Down && self.heard(i)
+            })
+            .map(|i| self.drone_eye(i));
         let towers = self.towers.iter().filter(|t| t.holder == Some(team)).map(|t| Eye {
             at: t.at,
             alt: r.treetop,
@@ -1224,6 +1246,58 @@ impl Game {
         });
         let base = Eye { at: r.base(team), alt: 0.0, range: r.base_vision, high: false };
         drones.chain(towers).chain([base]).collect()
+    }
+
+    /// What drone `i`'s own camera sees from: where it is, how far, and whether from above the trees.
+    fn drone_eye(&self, i: usize) -> Eye {
+        let d = &self.drones[i];
+        Eye {
+            at: d.at,
+            alt: d.alt,
+            range: self.rules.drone_vision,
+            high: d.phase == Phase::Flying && d.alt >= self.rules.treetop,
+        }
+    }
+
+    /// Scouting: each drone of `team` that its team does not hear keeps what it sees of the towers
+    /// and the enemy base; each that it hears tells what it kept.
+    fn remember_finds(&mut self, team: Team) {
+        let other = team.other();
+        for i in (0..self.drones.len()).filter(|&i| self.drones[i].team == team) {
+            if self.heard(i) {
+                let (towers, bases) =
+                    std::mem::replace(&mut self.finds[i], (vec![None; self.towers.len()], [false; 2]));
+                let map = &mut self.maps[team.index()];
+                for (s, find) in map.towers.iter_mut().zip(towers) {
+                    if let Some(f) = find
+                        && (!s.found || s.time < f.time)
+                    {
+                        *s = f;
+                    }
+                }
+                for (found, told) in map.bases_found.iter_mut().zip(bases) {
+                    *found |= told;
+                }
+            } else if self.drones[i].phase != Phase::Down {
+                let eye = [self.drone_eye(i)];
+                for k in 0..self.towers.len() {
+                    let t = &self.towers[k];
+                    if self.sees_drone(&eye, t.at, 0.0, false) {
+                        let seen = TowerSighting {
+                            control: t.control,
+                            holder: t.holder,
+                            time: self.time,
+                            seen: false,
+                            found: true,
+                        };
+                        self.finds[i].0[k] = Some(seen);
+                    }
+                }
+                if self.sees_drone(&eye, self.rules.base(other), 0.0, false) {
+                    self.finds[i].1[other.index()] = true;
+                }
+            }
+        }
     }
 
     /// Does an eye see a drone at `at`, at `alt`? A drone below the treetops is hidden by the
@@ -1299,7 +1373,17 @@ impl Game {
         for team in Team::BOTH {
             let eyes = self.eyes(team);
             let reach: Vec<(Vec2, f32)> = eyes.iter().map(|e| (e.at, self.seen_within(e))).collect();
-            let sees_tower = |at: Vec2| reach.iter().any(|&(p, r)| p.distance(at) <= r);
+            // A place on the ground among the trees (a tower, a base) is seen as a low drone is.
+            let ground_seen: Vec<bool> =
+                self.towers.iter().map(|t| self.rules.scouting && self.sees_drone(&eyes, t.at, 0.0, false)).collect();
+            let other = team.other();
+            let base_seen = self.rules.scouting && self.sees_drone(&eyes, self.rules.base(other), 0.0, false);
+            // With scouting, a tower is seen as a place on the ground; without, every tower within
+            // an eye's reach is.
+            let scouting = self.rules.scouting;
+            let sees_tower = |k: usize, at: Vec2| {
+                if scouting { ground_seen[k] } else { reach.iter().any(|&(p, r)| p.distance(at) <= r) }
+            };
             let time = self.time;
             let seen: Vec<bool> = self
                 .drones
@@ -1352,12 +1436,19 @@ impl Game {
                     s.seen = false;
                 }
             }
-            for (t, s) in self.towers.iter().zip(map.towers.iter_mut()) {
-                if sees_tower(t.at) {
-                    *s = TowerSighting { control: t.control, holder: t.holder, time, seen: true };
+            for (k, (t, s)) in self.towers.iter().zip(map.towers.iter_mut()).enumerate() {
+                if sees_tower(k, t.at) {
+                    *s = TowerSighting { control: t.control, holder: t.holder, time, seen: true, found: true };
                 } else {
                     s.seen = false;
                 }
+            }
+            // The enemy base, once seen, stays on the map.
+            if base_seen {
+                self.maps[team.index()].bases_found[other.index()] = true;
+            }
+            if self.rules.scouting {
+                self.remember_finds(team);
             }
         }
     }

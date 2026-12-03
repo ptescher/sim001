@@ -491,7 +491,9 @@ impl Commander {
             }
         }
         // The heavy, which counts double, goes to the spire, the tower most worth fighting for.
-        for t in (0..view.towers.len()).filter(|&t| view.towers[t].kind == Kind::Spire && !ours(t)) {
+        for t in
+            (0..view.towers.len()).filter(|&t| view.towers[t].found && view.towers[t].kind == Kind::Spire && !ours(t))
+        {
             if let Some(d) = view.drones.iter().find(|d| {
                 self.rules.class(d.k) == crate::Class::Heavy && up[d.k] && !away[d.k][t] && self.orders[d.k].is_none()
             }) && !on(&self.orders, t)
@@ -499,7 +501,8 @@ impl Commander {
                 self.orders[d.k] = Some(Order::Take(t));
             }
         }
-        let targets: Vec<usize> = (0..view.towers.len()).filter(|&t| !ours(t)).collect();
+        // Only the towers the team has found (scouting): it does not know where the others are.
+        let targets: Vec<usize> = (0..view.towers.len()).filter(|&t| view.towers[t].found && !ours(t)).collect();
         // Free drones and the towers nobody is sent to are matched greedily by the time the drone
         // takes to win the tower (the flight and the capture at its weight) per point the tower
         // scores: the quickest points first. A drone is not sent where its battery cannot cover
@@ -651,14 +654,14 @@ pub fn pilot_intent(rules: &Rules, view: &TeamView, k: usize) -> Option<Order> {
     if d.phase != Phase::Flying {
         return None;
     }
-    if let Some(t) = view.towers.iter().position(|t| d.at.distance(t.at) <= rules.circle_radius) {
+    if let Some(t) = view.towers.iter().position(|t| t.found && d.at.distance(t.at) <= rules.circle_radius) {
         return Some(Order::Take(t));
     }
     if d.vel.length() < PILOT_SLOW {
         return None;
     }
     let course = d.vel.normalize();
-    let places = view.towers.iter().enumerate().map(|(t, tw)| (Order::Take(t), tw.at));
+    let places = view.towers.iter().enumerate().filter(|(_, tw)| tw.found).map(|(t, tw)| (Order::Take(t), tw.at));
     let places = places.chain(std::iter::once((Order::Home, rules.base(view.team))));
     // How near the course passes each place in the cone; of two it passes as near (within half a
     // circle), the nearer place: the drone gets there first.

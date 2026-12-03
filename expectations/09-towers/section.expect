@@ -96,6 +96,9 @@ Vocabulary:
   State: the place is the valley of Towers | the Alpine Valley
     Set: start a game in the valley of Towers, or in the Alpine Valley
     Shows: the Alpine Valley: the map shows the airfield, the lake and the town of the Alpine Valley
+  State: the season is summer | winter
+    Set: start a game in the Alpine Valley in summer, or in winter
+    Shows: winter: the valley is under snow and the lake is frozen
   State: the ground on the airfield is open | wooded
     Shows: open: the map shows no trees on the airfield
   State: the ground on the lake is open | wooded
@@ -113,12 +116,23 @@ Vocabulary:
     Shows: on open ground: no tower and no base stands in the woods, on a house or in the lake
   State: the twin towers are as far from the bases, to within 5 % | not as far from the bases
     Shows: as far from the bases, to within 5 %: Blue's base is as far from each twin as Red's base is from the other, to within 5 %
-  State: the spire is as far from both bases, to within 5 % | nearer one base
-    Shows: as far from both bases, to within 5 %: the spire is as far from Blue's base as from Red's, to within 5 %
+  State: the spire's distances to the two bases are even, to within 5 % | uneven
+    Shows: even, to within 5 %: the spire is as far from Blue's base as from Red's, to within 5 %
   State: the new game is in other places | in the same places as the last
     Shows: in other places: the bases and the towers are not where they were in the game before
   State: the game drawn again from its seed is the same | different
     Shows: the same: a game drawn again from the same seed has its bases and its towers in the same places
+  State: the game drawn again in summer from its seed is the same | different
+    Shows: the same: the same seed draws the same bases and towers in winter as in summer
+  # Scouting in the Alpine Valley: what a team has found.
+  State: the towers on the Blue map are 0..11
+    Shows: the Blue map shows {value} towers
+  State: the Red base on the Blue map is found | unknown
+    Shows: found: the Blue map shows the Red base
+  State: the spire on the Blue map is held by Blue | held by Red | neutral | unknown
+    Shows: unknown: the Blue map does not show the spire
+  State: the spire is held by Blue | held by Red | neutral
+    Shows: held by Red: the spire is red
   State: the towers in the game are 5..11
     Shows: the map shows {value} towers
   State: the Blue west outpost is held by Blue | held by Red | neutral
@@ -140,7 +154,7 @@ Vocabulary:
     Shows: low behind the woods, 140 m from the first Blue drone: the Red scout flies 17 m high on open ground 140 m from the first Blue drone, with woods between them
     Shows: low across the meadow, 140 m from the first Blue drone: the Red scout flies 17 m high on open ground 140 m from the first Blue drone, with no trees between them
   # Where the first Blue drone is, and how it flies (the lanes, the forest and the lake).
-  State: the first Blue drone is at its base | at the Blue home tower | low in the mid lane | low in the west lane, on the shore of the lake | near the Red home tower | 150 m from the Red home tower | 170 m from the Red home tower | 190 m from the centre tower | 210 m from the centre tower | 110 m from the west tower | 130 m from the west tower | over its base | in the west circle | low on the airfield
+  State: the first Blue drone is at its base | at the Blue home tower | low in the mid lane | low in the west lane, on the shore of the lake | near the Red home tower | 150 m from the Red home tower | 170 m from the Red home tower | 190 m from the centre tower | 210 m from the centre tower | 110 m from the west tower | 130 m from the west tower | over its base | in the west circle | low on the airfield | low in the open, 120 m from the spire | low behind the woods, 120 m from the spire | high over the spire | high over the Red base
     Shows: 150 m from the Red home tower: the first Blue drone flies 50 m high, 150 m east of the Red home tower
     Shows: 170 m from the Red home tower: the first Blue drone flies 50 m high, 170 m east of the Red home tower
     Shows: 190 m from the centre tower: the first Blue drone flies 50 m high, 190 m east of the centre tower
@@ -202,6 +216,8 @@ Vocabulary:
     Say: watch the map of the Blue team for 10 seconds
   Event: a new game is drawn
     Say: start a new game in the Alpine Valley
+  Event: a new game in winter is drawn
+    Say: start a new game in the Alpine Valley in winter
   Event: the game runs for 25 seconds
     Say: wait 25 seconds
   Event: the game runs for 1 minute

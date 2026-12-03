@@ -1,0 +1,21 @@
+Feature: Summer and winter
+  A game in the Alpine Valley is played in summer or in winter. Winter changes how the valley
+  looks: snow on the ground and on the trees, a frozen lake, and the village lit up for the
+  holidays. It does not change the game. The woods, the meadows, the ski runs and the houses are
+  where they are in summer, and the trees hide a drone as they do in summer: nearly all of them
+  are spruce and fir, which keep their needles. A drone flies low over the frozen lake as it
+  does over the water.
+
+  Expectation: A game in winter is drawn as in summer
+    Given the place is the Alpine Valley
+    When a new game in winter is drawn
+    Then the season is winter
+    And the game drawn again in summer from its seed is the same
+    And the ground on the lake is open
+
+  Expectation: In winter a drone finds a tower as in summer
+    Given the place is the Alpine Valley
+    And the season is winter
+    And the first Blue drone is low in the open, 120 m from the spire
+    When the Blue team watches its map for 10 seconds
+    Then the spire on the Blue map is neutral

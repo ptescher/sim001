@@ -28,6 +28,16 @@ pub enum Place {
     Alpine,
 }
 
+/// The season of the Alpine Valley. It changes how the valley looks, not the game: the ground,
+/// the trees, the houses and the water are the same in both (`visualization_world`'s terrain does
+/// not ask the season), and nearly all the trees are conifers, which keep their needles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Season {
+    #[default]
+    Summer,
+    Winter,
+}
+
 /// A base needs this much open ground round it (m): a drone takes off straight up and climbs over
 /// the trees before it flies on the wing.
 pub const BASE_OPEN: f32 = 40.0;
