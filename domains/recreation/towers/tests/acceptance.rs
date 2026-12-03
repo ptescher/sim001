@@ -49,6 +49,8 @@ struct World {
     loadout: (String, Loadout),
     /// A person flies the second Blue drone.
     piloted: bool,
+    /// Where the bases and the towers were in the game before a new one was drawn.
+    last: Option<([Vec2; 2], Vec<Vec2>)>,
 }
 
 impl World {
@@ -68,6 +70,7 @@ impl World {
             proposed: "none".into(),
             loadout: ("today's squad".into(), Loadout::squad(&rules)),
             piloted: false,
+            last: None,
         }
     }
 
@@ -371,7 +374,12 @@ impl World {
         if place == self.game.rules.place {
             return;
         }
-        let rules = if place == Place::Alpine { Rules::alpine() } else { Rules::default() };
+        self.play(if place == Place::Alpine { Rules::alpine() } else { Rules::default() });
+    }
+
+    /// A new game with `rules`. The drones that other Givens put somewhere go to the same place in
+    /// the new game.
+    fn play(&mut self, rules: Rules) {
         self.game = Game::new(rules);
         self.blue = Commander::new(rules);
         self.advisor = Advisor::new(rules);
@@ -383,6 +391,25 @@ impl World {
             self.place_scout(&Value::from(name));
         }
         self.game.look();
+    }
+
+    /// A new game in the Alpine Valley, from the next seed.
+    fn draw_new(&mut self) {
+        self.play_in(Place::Alpine);
+        self.last = Some((self.game.map.bases, self.game.towers.iter().map(|t| t.at).collect()));
+        let rules = self.game.rules;
+        self.play(Rules { draw: rules.draw.wrapping_add(1), ..rules });
+    }
+
+    /// How far a base is from each tower other than the home towers: Blue's, Red's, its kind.
+    fn tower_distances(&self) -> Vec<(f32, f32, recreation_towers::Kind)> {
+        let [b, r] = self.game.map.bases;
+        self.game
+            .towers
+            .iter()
+            .filter(|t| !t.name.ends_with("home"))
+            .map(|t| (t.at.distance(b), t.at.distance(r), t.kind))
+            .collect()
     }
 
     /// Whether the place of the Alpine Valley with this name is open ground or wooded.
@@ -933,6 +960,7 @@ fn bindings() -> Bindings<World> {
             w.take_blue(west, true)
         })
         .on("the Blue team watches its map for 10 seconds", |w| w.run(10.0))
+        .on("a new game is drawn", |w| w.draw_new())
         .on("the first Blue drone is sent low to a meadow 600 m away, behind the woods", |w| {
             w.play_in(Place::Alpine);
             let to = w.meadow_behind_woods(600.0);
@@ -1029,6 +1057,52 @@ fn bindings() -> Bindings<World> {
             w.cover_at("the woods north-east of the airfield")
         })
         .observe("the towers in the game", |w| w.game.towers.len() as f64)
+        .observe("the distance between the bases", |w| {
+            let [b, r] = w.game.map.bases;
+            if b.distance(r) >= 1200.0 { "at least 1.2 km" } else { "under 1.2 km" }
+        })
+        .observe("every tower and base", |w| {
+            let g = w.ground();
+            let towers = w.game.towers.iter().map(|t| t.at);
+            if towers.chain(w.game.map.bases).all(|p| g.open(p)) {
+                "on open ground"
+            } else {
+                "not all on open ground"
+            }
+        })
+        .observe("the twin towers", |w| {
+            // Each tower but the spire has a twin of its kind: Blue's base is as far from it as
+            // Red's base is from the twin, and the other way round.
+            let near = |a: f32, b: f32| (a - b).abs() <= 0.05 * a.max(b);
+            let towers = w.tower_distances();
+            let twinned = |&(b, r, kind): &(f32, f32, recreation_towers::Kind)| {
+                towers.iter().any(|&(b2, r2, k2)| k2 == kind && (b2, r2) != (b, r) && near(b, r2) && near(r, b2))
+            };
+            let all = towers.iter().filter(|t| t.2 != recreation_towers::Kind::Spire).all(twinned);
+            if all && towers.len() > 1 { "as far from the bases, to within 5 %" } else { "not as far from the bases" }
+        })
+        .observe("the spire", |w| {
+            let spire = w.tower_distances().into_iter().find(|t| t.2 == recreation_towers::Kind::Spire);
+            match spire {
+                Some((b, r, _)) if (b - r).abs() <= 0.05 * b.max(r) => "as far from both bases, to within 5 %",
+                _ => "nearer one base",
+            }
+        })
+        .observe("the new game", |w| {
+            let (bases, towers) = w.last.clone().expect("a game before this one");
+            let near = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) <= 50.0);
+            let now: Vec<Vec2> = w.game.towers.iter().map(|t| t.at).collect();
+            if near(&bases, &w.game.map.bases) && near(&towers, &now) {
+                "in the same places as the last"
+            } else {
+                "in other places"
+            }
+        })
+        .observe("the game drawn again from its seed", |w| {
+            let again = Game::new(w.game.rules);
+            let at = |g: &Game| (g.map.bases, g.towers.iter().map(|t| (t.name.clone(), t.at)).collect::<Vec<_>>());
+            if at(&again) == at(&w.game) { "the same" } else { "different" }
+        })
         .observe("the Blue west outpost", |w| holder_name(w.tower("Blue west outpost").holder))
         .observe("the Blue drones in the Blue west outpost circle", |w| {
             w.count(Team::Blue, "Blue west outpost", Some(true))
@@ -1532,6 +1606,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "28-pilots.expect",
         // Not a v4 rule: the game in the Alpine Valley of the simulator.
         "alpine/01-ground.expect",
+        "alpine/02-draw.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

@@ -416,19 +416,18 @@ impl Map {
         }
     }
 
-    /// The map of a game on `ground`: the bases where the ground has them, and a home tower for each,
-    /// 90 m from its base towards the centre of the field, on open ground.
+    /// The map of a game on `ground`, drawn from the rules' seed: the bases and the towers where the
+    /// draw puts them, and a home tower for each base, 90 m from it towards the centre of the
+    /// field, on open ground.
     pub fn alpine(rules: &Rules, ground: Arc<Ground>) -> Map {
-        let bases = [rules.base(Team::Blue), rules.base(Team::Red)];
+        let draw = ground.draw(rules.draw);
+        let bases = draw.bases;
         let home = |b: Vec2| ground.nearest_open_by(b - b.normalize_or_zero() * HOME_FROM_BASE, 20.0);
-        let spec = |name: &str, at, holder| TowerSpec { name: name.to_string(), kind: Kind::Fort, at, holder };
-        let layout = Layout {
-            towers: vec![
-                spec("Blue home", home(bases[0]), Some(Team::Blue)),
-                spec("Red home", home(bases[1]), Some(Team::Red)),
-            ],
-            lanes: vec![],
-        };
+        let spec = |name: &str, kind, at, holder| TowerSpec { name: name.to_string(), kind, at, holder };
+        let mut towers = vec![spec("Blue home", Kind::Fort, home(bases[0]), Some(Team::Blue))];
+        towers.extend(draw.towers.iter().map(|t| spec(&t.name, t.kind, t.at, None)));
+        towers.push(spec("Red home", Kind::Fort, home(bases[1]), Some(Team::Red)));
+        let layout = Layout { towers, lanes: vec![] };
         Map {
             field_radius: rules.field_radius,
             towers: layout.towers.iter().map(|t| t.at).collect(),

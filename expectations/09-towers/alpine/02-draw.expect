@@ -1,0 +1,36 @@
+Feature: A new game draws new places
+  In the Alpine Valley the bases and the towers are not in the same places in every game. Each
+  new game draws them, at random, on the open ground of the floor of the valley. A game is drawn
+  from a number, its seed: the same seed draws the same game, so a game can be played again.
+
+  Each base is in a field big enough for a drone to take off and climb over the trees. The two
+  bases are at least 1.2 km apart. Each base has its home tower, 90 m from it towards the middle
+  of the valley.
+
+  A random game must still be fair, but it cannot be the same on both sides, as the valley of
+  Towers is. So the towers come in [[twin]]s. Blue's base is as far from one twin as Red's base
+  is from the other, to within 5 %. There are three pairs of twins: two depots, and two pairs of
+  outposts. The spire stands as far from both bases, to within 5 %. With the two home towers,
+  that makes nine towers.
+
+  Expectation: A new game in the Alpine Valley is drawn fair
+    Given the place is the Alpine Valley
+    When a new game is drawn
+    Then the towers in the game are 9
+    And the distance between the bases is at least 1.2 km
+    And every tower and base is on open ground
+    And the twin towers are as far from the bases, to within 5 %
+    And the spire is as far from both bases, to within 5 %
+
+  Expectation: A new game is in other places
+    A base can land in the same field as in the game before, now and then, but the game as a
+    whole is somewhere else.
+
+    Given the place is the Alpine Valley
+    When a new game is drawn
+    Then the new game is in other places
+
+  Expectation: The same seed draws the same game
+    Given the place is the Alpine Valley
+    When a new game is drawn
+    Then the game drawn again from its seed is the same

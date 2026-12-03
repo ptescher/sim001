@@ -106,6 +106,19 @@ Vocabulary:
     Shows: open: the map shows no trees on the ski runs
   State: the ground in the woods north-east of the airfield is wooded | open
     Shows: wooded: the map shows trees in the woods north-east of the airfield
+  # A new game in the Alpine Valley: its draw.
+  State: the distance between the bases is at least 1.2 km | under 1.2 km
+    Shows: at least 1.2 km: the two bases are at least 1.2 km apart on the map
+  State: every tower and base is on open ground | not all on open ground
+    Shows: on open ground: no tower and no base stands in the woods, on a house or in the lake
+  State: the twin towers are as far from the bases, to within 5 % | not as far from the bases
+    Shows: as far from the bases, to within 5 %: Blue's base is as far from each twin as Red's base is from the other, to within 5 %
+  State: the spire is as far from both bases, to within 5 % | nearer one base
+    Shows: as far from both bases, to within 5 %: the spire is as far from Blue's base as from Red's, to within 5 %
+  State: the new game is in other places | in the same places as the last
+    Shows: in other places: the bases and the towers are not where they were in the game before
+  State: the game drawn again from its seed is the same | different
+    Shows: the same: a game drawn again from the same seed has its bases and its towers in the same places
   State: the towers in the game are 5..11
     Shows: the map shows {value} towers
   State: the Blue west outpost is held by Blue | held by Red | neutral
@@ -187,6 +200,8 @@ Vocabulary:
     Say: wait 20 seconds
   Event: the Blue team watches its map for 10 seconds
     Say: watch the map of the Blue team for 10 seconds
+  Event: a new game is drawn
+    Say: start a new game in the Alpine Valley
   Event: the game runs for 25 seconds
     Say: wait 25 seconds
   Event: the game runs for 1 minute
