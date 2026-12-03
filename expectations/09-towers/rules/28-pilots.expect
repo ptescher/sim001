@@ -1,0 +1,57 @@
+Feature: The commander and a pilot
+  A person can fly a drone of a team that a computer commands. The person is the [[pilot]] of the
+  drone. The computer commander still gives the drone an order. The pilot sees it on the screen as
+  the [[mission]]: it is the objective of the pilot. But the commander does not count on the pilot
+  to fly it. A person can decide to do a different thing.
+
+  Each time that it decides, the commander looks where the drone flies. If the drone is in the
+  circle of a tower, the pilot takes that tower. If the drone flies toward a tower, within 30
+  degrees of its course, the pilot goes to that tower. If two towers are in front of the drone, the
+  pilot goes to the tower nearer to the course. This is what the commander thinks that the pilot
+  does. A drone on the ground, or slower than 5 m/s, shows nothing.
+
+  If the pilot flies to the objective, nothing changes. If the pilot flies to a different place for
+  5 seconds, the pilot has made a decision. The commander accepts it. The objective of the drone
+  becomes the place that the pilot flies to, and the commander plans the other drones around it.
+  If a different drone of the team went to that tower, the commander sends it to a different
+  tower. While the pilot keeps to the decision, the commander does not call the drone away. A
+  turn of less than 5 seconds does not change the objective: the pilot can look around.
+
+  Expectation: The commander gives the drone of a pilot an objective
+    The pilot gets an order at the start, as a drone that the computer flies does.
+
+    Given the flyer of the second Blue drone is a person
+    When the computer commander of Blue decides for the first time
+    Then the mission of the second Blue drone is a tower to take
+
+  Expectation: A pilot who flies to a different tower for 5 seconds gets it as the objective
+    The commander sees the decision of the pilot, and accepts it.
+
+    Given the flyer of the second Blue drone is a person
+    And the order of the second Blue drone is take the west tower
+    When the pilot of the second Blue drone flies toward the east tower for 6 seconds
+    Then the order of the second Blue drone is take the east tower
+    And the Blue drones sent to the east tower are 1
+
+  Expectation: A short turn does not change the objective
+    Given the flyer of the second Blue drone is a person
+    And the order of the second Blue drone is take the west tower
+    When the pilot of the second Blue drone turns toward the east tower for 3 seconds
+    Then the order of the second Blue drone is take the west tower
+
+  Expectation: A pilot who flies to the objective keeps it
+    Given the flyer of the second Blue drone is a person
+    And the order of the second Blue drone is take the west tower
+    When the pilot of the second Blue drone flies toward the west tower for 6 seconds
+    Then the order of the second Blue drone is take the west tower
+    And the Blue drones sent to the west tower are 1
+
+  Expectation: The commander does not call away a pilot who keeps to a decision
+    A tower that the team holds comes first for a drone that the computer flies. A pilot who has
+    made a decision keeps it: a different drone goes to defend the tower.
+
+    Given the flyer of the second Blue drone is a person
+    And the order of the second Blue drone is take the west tower
+    When the pilot of the second Blue drone flies toward the east tower, and the Red scout comes near the Blue home tower
+    Then the order of the second Blue drone is take the east tower
+    And the Blue drones sent to the Blue home tower are 1

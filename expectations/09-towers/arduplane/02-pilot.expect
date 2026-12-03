@@ -8,7 +8,13 @@ Feature: A person flies a drone
   The pilot gets a [[mission]] on the screen. The mission is the order of the commander and its
   queue. The pilot decides how to fly it. The game does not check that the pilot obeys. The pilot
   also gets what the drone itself knows: what its camera sees, its battery and the time since it
-  was last in contact. The pilot does not get the map of the team, and does not get the truth.
+  was last in contact. A computer commander watches where the pilot flies:
+  [[The commander and a pilot]] tells how.
+
+  While the radio reaches the drone, the pilot also gets the map of the team, as the ground station
+  sends it. The cockpit shows it in a corner: the towers as the team knows them, the drones of the
+  team, and the enemy drones that the team sees. Out of contact, the map is blank and reads NO
+  LINK. The pilot never gets the truth.
 
   The commander still sees a drone that a person flies. Its telemetry comes down like that of any
   other drone, so the map of the team shows where the drone is. The commander can go on giving
@@ -25,7 +31,7 @@ Feature: A person flies a drone
   The server's own tests check these rules with seat clients and no ArduPilot: the sticks reach the
   radio of the drone, the quad and a second pilot are refused, sticks that stop give the drone back,
   a seat that commands is told which drones are piloted, the mission follows an order in contact and
-  stays in a radio shadow, and a pilot gets no map and no truth
+  stays in a radio shadow, and a pilot gets the map of the team only in contact, and no truth
   (`cargo test --release -p recreation_towers_server --bins` and `-p recreation_towers_ground`).
   They are not expectations here: a state that no driver of the suite can show would make the
   suite's coverage plans unsupported. The expectations below are the game on ArduPlane SITL with a
@@ -52,3 +58,11 @@ Feature: A person flies a drone
   Expectation: When the pilot lets go, the drone flies its order in AGENT mode
     When two computer teams play a game of Towers while a person flies the second Blue drone
     Then the second Blue drone after the pilot let go is in AGENT mode with a plan
+
+  Expectation: The pilot sees the map of the team while the radio reaches the drone
+    The map comes with the mission. Out of contact, no map comes, and the corner of the cockpit is
+    blank.
+
+    When two computer teams play a game of Towers while a person flies the second Blue drone
+    Then the missions with the map of Blue that the pilot saw in contact are at least 1
+    And the missions with a map that the pilot saw out of contact are 0

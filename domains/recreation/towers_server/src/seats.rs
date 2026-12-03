@@ -110,13 +110,7 @@ impl Seats {
         // A seat that watches a team gets its whole map. One that commands, a person's or a computer's,
         // is the team's ground station and makes its own: it gets the umpire's word and what the team's
         // towers and base report.
-        let views = [game.view(Team::Blue), game.view(Team::Red)].map(|mut v| {
-            for d in &mut v.drones {
-                let i = game.drone(v.team, d.k);
-                (d.order, d.low) = world.told[i];
-            }
-            seat::encode(&ToSeat::View(v))
-        });
+        let views = Team::BOTH.map(|t| seat::encode(&ToSeat::View(world.team_view(t))));
         let umpire = seat::encode(&ToSeat::Umpire(game.umpire()));
         let sites = [Team::Blue, Team::Red].map(|t| seat::encode(&ToSeat::Sites(game.sites(t))));
         let mut truth = Truth::of(game);
@@ -517,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_seat_that_commands_learns_which_drones_are_piloted_and_a_pilots_seat_gets_no_map() {
+    fn a_seat_that_commands_learns_which_drones_are_piloted_and_a_pilots_seat_gets_no_truth() {
         let (seats, world, _) = server([false, false], 50);
         let commander = Client::join(seats.port(), Join::Compute(Team::Blue));
         let red = Client::join(seats.port(), Join::Compute(Team::Red));
@@ -531,7 +525,8 @@ mod tests {
         red.wait("the piloted drones", |m| m.iter().any(|m| *m == ToSeat::Piloted(vec![])));
         pilot.wait("its mission", |m| m.iter().any(|m| matches!(m, ToSeat::Mission(_))));
         spectator.wait("the truth", |m| m.iter().any(|m| matches!(m, ToSeat::Truth(_))));
-        // Welcome and Mission: no map of the team (View), no umpire, no sites, no truth, no orders.
+        // Welcome and Mission: no umpire, no sites, no truth, no orders. The map of the team comes in
+        // the mission, in contact only (`World::mission`), not as a watching seat's View.
         assert_eq!(pilot.kinds(), ["Mission", "Welcome"].into());
         let got = pilot.got.lock().unwrap();
         let Some(ToSeat::Welcome { air, .. }) = got.first() else { panic!("{got:?}") };

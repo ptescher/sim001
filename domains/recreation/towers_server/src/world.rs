@@ -755,6 +755,17 @@ impl World {
     }
 
     /// What drone `i`'s pilot is shown: the mission and what the drone itself knows.
+    /// The map of `team`, with the orders the team gave its drones: what a seat that watches the
+    /// team gets.
+    pub fn team_view(&self, team: Team) -> recreation_towers::TeamView {
+        let mut v = self.game.view(team);
+        for d in &mut v.drones {
+            let i = self.game.drone(team, d.k);
+            (d.order, d.low) = self.told[i];
+        }
+        v
+    }
+
     pub fn mission(&self, i: usize) -> Mission {
         let game = &self.game;
         let d = &game.drones[i];
@@ -771,6 +782,7 @@ impl World {
             time: game.time,
             time_left: game.time_left(),
             outcome: game.outcome,
+            map: self.in_reach(i).then(|| self.team_view(d.team)),
         }
     }
 
@@ -1156,6 +1168,23 @@ mod tests {
             .find(|&k| Rules::default().class(k) == recreation_towers::Class::Light)
             .expect("a light drone");
         shadowed_k(k)
+    }
+
+    #[test]
+    fn a_pilot_gets_the_map_of_the_team_in_contact_and_none_out_of_contact() {
+        let (mut w, i) = shadowed();
+        assert_eq!(w.mission(i).map, None, "out of contact: no map");
+        let j = w.game.drone(Team::Blue, 0);
+        w.command(j, Order::Take(1), false);
+        w.link_up();
+        let map = w.mission(j).map.expect("in contact: the map of the team");
+        assert_eq!(map, w.team_view(Team::Blue));
+        assert_eq!(map.team, Team::Blue);
+        // The map shows the orders the team gave, as a watching seat's does.
+        assert_eq!(map.drones[0].order, Some(Order::Take(1)));
+        w.game.drones[i].at = w.game.rules.base(Team::Blue);
+        w.game.look();
+        assert!(w.mission(i).map.is_some());
     }
 
     #[test]

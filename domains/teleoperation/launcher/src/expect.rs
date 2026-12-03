@@ -10,7 +10,7 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, Launcher, Target};
+use crate::app::{self, Launcher, Target, TowersSeat};
 use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
@@ -48,6 +48,7 @@ const STATES: &[&str] = &[
     "the ray tracing choice",
     "the red team",
     "the drone cameras choice",
+    "the Towers seat",
     "the launch button",
     "the log",
     "the place pictures",
@@ -59,6 +60,7 @@ const STATES: &[&str] = &[
     "the ray tracing of the started program",
     "the red team of the started game",
     "the drone cameras of the started game",
+    "the seat of the started game",
     "the controls file",
 ];
 
@@ -67,6 +69,7 @@ const ARRANGED: &[&str] = &[
     "the launch target",
     "the red team",
     "the drone cameras choice",
+    "the Towers seat",
     "the flight controller choice",
     "the place choice",
     "the ray tracing choice",
@@ -86,6 +89,7 @@ const SETTABLE: &[&str] = &[
     "the ray tracing choice",
     "the red team",
     "the drone cameras choice",
+    "the Towers seat",
 ];
 
 const EVENTS: &[&str] = &[
@@ -133,6 +137,7 @@ struct Seen {
     raytrace: bool,
     red_computer: bool,
     cameras: bool,
+    seat: TowersSeat,
     busy: bool,
     log_open: bool,
     /// The pictures under Place, by name.
@@ -152,6 +157,7 @@ impl Seen {
             raytrace: l.choices.raytrace,
             red_computer: l.choices.red_computer,
             cameras: l.choices.cameras,
+            seat: l.choices.seat,
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
@@ -178,6 +184,20 @@ impl Seen {
                 Target::Towers => "TOWERS",
             }),
             "the red team" => s(if self.red_computer { "COMPUTER" } else { "NOBODY" }),
+            "the towers seat" => s(match self.seat {
+                TowersSeat::Commander => "COMMANDER",
+                TowersSeat::Pilot => "PILOT",
+                TowersSeat::Spectator => "SPECTATOR",
+            }),
+            "the seat of the started game" => s(if self.has("--fly blue:2") {
+                "the pilot of the second Blue drone"
+            } else if self.has("--spectate") {
+                "a spectator"
+            } else if self.has("--serve") {
+                "the commander of Blue"
+            } else {
+                return Err(format!("the started program is not the Towers app: {}", self.command()));
+            }),
             "the drone cameras choice" => s(if self.cameras { "on" } else { "off" }),
             "the flight controller choice" => {
                 s(if self.flight_controller { "WITH ARDUPILOT" } else { "WITHOUT ARDUPILOT" })
@@ -332,6 +352,7 @@ impl LauncherDriver {
             }
             .to_string(),
             "the red team" => if want == "COMPUTER" { "red-computer" } else { "red-nobody" }.to_string(),
+            "the towers seat" => format!("seat-{}", want.to_lowercase()),
             "the drone cameras choice" => {
                 if self.seen()?.cameras == (want == "on") {
                     return Ok(());

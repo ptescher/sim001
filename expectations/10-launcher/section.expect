@@ -34,6 +34,9 @@ Vocabulary:
   State: the Red team is COMPUTER | NOBODY
     Set: click RED: {value}
     Shows: the RED: {value} button is lit green
+  State: the Towers seat is COMMANDER | PILOT | SPECTATOR
+    Set: click {value}
+    Shows: the {value} button is lit green
   State: the drone cameras choice is on | off
     Set: click DRONE CAMERAS until it is {value}
     Shows: on: the DRONE CAMERAS button is lit green
@@ -80,6 +83,10 @@ Vocabulary:
   State: the Red team of the started game is the computer | nobody
     Shows: the computer: the command in the first line of the log has `--serve`, and not `--red nobody`
     Shows: nobody: the command in the first line of the log has `--serve --red nobody`
+  State: the seat of the started game is the commander of Blue | the pilot of the second Blue drone | a spectator
+    Shows: the commander of Blue: the command in the first line of the log has `--serve`, and not `--fly` or `--spectate`
+    Shows: the pilot of the second Blue drone: the command in the first line of the log has `--fly blue:2`
+    Shows: a spectator: the command in the first line of the log has `--serve --spectate`
   State: the drone cameras of the started game are on | off
     Shows: on: the command in the first line of the log has `--serve`, and not `--no-cameras`
     Shows: off: the command in the first line of the log has `--no-cameras`
@@ -117,6 +124,7 @@ Vocabulary:
     Say: start the launcher. In the app bundle, open `SIM001.app`. From source, type `cargo run --release` in the top folder of the repository
     Given the launch target is GROUND STATION
     And the flight controller choice is WITH ARDUPILOT
+    And the Towers seat is COMMANDER
     And the place choice is ALPINE VALLEY
     And the place pictures are the places
     And the ray tracing choice is off

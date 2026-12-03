@@ -29,6 +29,8 @@ fn mission(time: f32, order: Order, in_contact: bool, course: f32) -> Mission {
         time,
         time_left: 600.0 - time,
         outcome: None,
+        // The server sends the map of the team only in contact.
+        map: in_contact.then(|| recreation_towers::Game::new(Rules::default()).view(Team::Blue)),
     }
 }
 
@@ -83,6 +85,8 @@ fn a_scripted_pilot_sends_sticks_at_20_hz_reads_the_mission_and_turns_with_its_b
     assert_eq!(flown.target.as_deref(), Some("take the east tower, 300 m at 90 degrees"));
     assert!(flown.dark >= 10, "{} missions in the dark", flown.dark);
     assert_eq!(flown.changed_in_the_dark, 0, "the mission did not change in the dark");
+    assert!(flown.maps_in_contact >= 10, "{} maps in contact", flown.maps_in_contact);
+    assert_eq!(flown.maps_in_the_dark, 0);
 }
 
 #[test]

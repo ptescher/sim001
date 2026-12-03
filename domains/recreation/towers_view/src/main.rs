@@ -22,7 +22,8 @@
 //! contact, and the mission with the tower's bearing and distance) and flies it by the sticks:
 //! a gamepad or a RadioMaster TX15 (a USB joystick), or the keyboard (W/S throttle, arrows roll and
 //! pitch, A/D yaw, space centres the sticks). It draws only what the drone's seat is told: the drone
-//! and the enemy drones its camera sees. See `cockpit.rs`. A winged drone only (not the fifth of
+//! and the enemy drones its camera sees, and, while the drone is in contact, the map of the team in a
+//! corner. See `cockpit.rs`. A winged drone only (not the fifth of
 //! a team, the light quad), and one pilot to a drone.
 //!
 //! `--export-map DIR` writes the top-down map of the valley (`terrain_map.png`, `terrain_height.bin`

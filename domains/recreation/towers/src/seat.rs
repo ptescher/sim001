@@ -109,6 +109,9 @@ pub struct Mission {
     pub time: f32,
     pub time_left: f32,
     pub outcome: Option<Outcome>,
+    /// The map of the team, as its ground station sends it: only while the drone is in contact.
+    #[serde(default)]
+    pub map: Option<TeamView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

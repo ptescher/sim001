@@ -57,6 +57,9 @@ pub struct Flown {
     /// Missions shown out of contact, and how many of those differed from the last one shown in contact.
     pub dark: usize,
     pub changed_in_the_dark: usize,
+    /// Missions that came with the map of the team, in contact and out of contact.
+    pub maps_in_contact: usize,
+    pub maps_in_the_dark: usize,
     /// The towers the mission is about, as the screen would say: name, then bearing and distance.
     pub target: Option<String>,
     /// The game's time at the last mission, and whether the game was over.
@@ -105,6 +108,13 @@ pub fn fly(addr: &str, team: Team, drone: usize, script: &Script, for_: Duration
             }
             flown.queue = m.queue.clone();
             flown.target = target_text(&m);
+            if m.map.is_some() {
+                if m.in_contact {
+                    flown.maps_in_contact += 1;
+                } else {
+                    flown.maps_in_the_dark += 1;
+                }
+            }
             if m.in_contact {
                 last_in_contact = Some(m.clone());
             } else if let Some(shown) = &last_in_contact {
@@ -171,6 +181,7 @@ mod tests {
             time: 0.0,
             time_left: 600.0,
             outcome: None,
+            map: None,
         }
     }
 

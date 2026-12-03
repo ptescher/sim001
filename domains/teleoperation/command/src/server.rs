@@ -165,6 +165,47 @@ fn start_view(logs: &Path, seat_port: Option<&String>) -> Result<(Child, ChildSt
     Ok((child, stdin))
 }
 
+/// `--fly`: the game server's arguments, with a computer commander on each team.
+pub fn fly_server_args(seat_port: Option<&String>, speedup: &str) -> Vec<String> {
+    let mut args: Vec<String> =
+        ["--blue", "computer", "--red", "computer", "--speedup", speedup].map(String::from).into();
+    if let Some(port) = seat_port {
+        args.extend(["--seat-port".to_string(), port.clone()]);
+    }
+    args
+}
+
+/// `--fly`: the cockpit's arguments. Its window is the pilot's screen, so it is not hidden.
+pub fn cockpit_args(fly: &str, seat_port: Option<&String>) -> Vec<String> {
+    let mut args = vec!["--fly".to_string(), fly.to_string()];
+    if let Some(port) = seat_port {
+        args.extend(["--server".to_string(), format!("127.0.0.1:{port}")]);
+    }
+    args
+}
+
+/// `--fly`: runs the cockpit until its window closes. The game stops with it (the caller drops
+/// the server). Its output goes to `logs/towers/cockpit.log`.
+pub fn fly(fly: &str, seat_port: Option<&String>) -> Result<(), String> {
+    let program = place().program("towers_view").0;
+    let logs = place().logs();
+    let log = std::fs::File::create(logs.join("cockpit.log")).map_err(|e| e.to_string())?;
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    let status = Command::new(&program)
+        .args(cockpit_args(fly, seat_port))
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(err))
+        .status()
+        .map_err(|e| format!("can't start {}: {e}", program.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        let log = std::fs::read_to_string(logs.join("cockpit.log")).unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(3).collect();
+        Err(format!("the cockpit exited ({status}): {}", tail.into_iter().rev().collect::<Vec<_>>().join(" / ")))
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop();
@@ -182,5 +223,27 @@ mod view_tests {
         let args = view_args(Some(&"5960".to_string()));
         assert!(args.iter().any(|a| a == "--hidden"), "{args:?}");
         assert!(args.windows(2).any(|w| w[0] == "--server" && w[1] == "127.0.0.1:5960"), "{args:?}");
+    }
+}
+
+#[cfg(test)]
+mod fly_tests {
+    use super::*;
+
+    #[test]
+    fn flying_a_drone_puts_a_computer_commander_on_each_team() {
+        let args = fly_server_args(Some(&"5960".to_string()), "1");
+        assert!(args.windows(2).any(|w| w[0] == "--blue" && w[1] == "computer"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--red" && w[1] == "computer"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--seat-port" && w[1] == "5960"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--speedup" && w[1] == "1"), "{args:?}");
+    }
+
+    #[test]
+    fn the_cockpit_takes_the_pilots_seat_on_the_apps_server_in_a_window_of_its_own() {
+        let args = cockpit_args("blue:2", Some(&"5960".to_string()));
+        assert!(args.windows(2).any(|w| w[0] == "--fly" && w[1] == "blue:2"), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "--server" && w[1] == "127.0.0.1:5960"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--hidden"), "the cockpit is the pilot's screen: {args:?}");
     }
 }

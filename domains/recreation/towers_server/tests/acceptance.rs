@@ -304,11 +304,13 @@ fn play_piloted(bin: &Path) -> Result<PilotGame, String> {
         lines[b..].iter().any(|l| l.contains("Blue2 AGENT plan") && !l.contains("plan -") && !l.contains("[PILOTED]"))
     });
     println!(
-        "pilot game: turned {:.0} degrees, {} orders seen, {} missions in the dark ({} changed), AGENT with a plan after hand-back: {}",
+        "pilot game: turned {:.0} degrees, {} orders seen, {} missions in the dark ({} changed), maps {} in contact and {} in the dark, AGENT with a plan after hand-back: {}",
         game.flown.turned,
         game.flown.orders.len(),
         game.flown.dark,
         game.flown.changed_in_the_dark,
+        game.flown.maps_in_contact,
+        game.flown.maps_in_the_dark,
         game.agent_after
     );
     game.log = lines;
@@ -331,6 +333,10 @@ fn observe_piloted(g: &PilotGame, subject: &str) -> Option<Value> {
         "the missions that changed on the pilot's screen out of contact" => {
             Value::from(g.flown.changed_in_the_dark as f64)
         }
+        "the missions with the map of Blue that the pilot saw in contact" => {
+            Value::from(g.flown.maps_in_contact as f64)
+        }
+        "the missions with a map that the pilot saw out of contact" => Value::from(g.flown.maps_in_the_dark as f64),
         "the second Blue drone after the pilot let go" => {
             Value::from(if g.agent_after { "in AGENT mode with a plan" } else { "not in AGENT mode" })
         }
@@ -374,6 +380,8 @@ const OBSERVED: &[&str] = &[
     "the looks of the Blue ground at the second Blue drone on its map while a person flies it",
     "the orders that the pilot of the second Blue drone saw as its mission",
     "the missions that changed on the pilot's screen out of contact",
+    "the missions with the map of Blue that the pilot saw in contact",
+    "the missions with a map that the pilot saw out of contact",
     "the second Blue drone after the pilot let go",
 ];
 
