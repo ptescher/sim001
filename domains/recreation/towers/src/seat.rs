@@ -154,6 +154,41 @@ pub struct Truth {
 }
 
 impl Truth {
+    /// The whole game as a map with no fog, from Blue's side: Blue's drones are its own, and every
+    /// Red drone and every tower is seen where and as it is. For a spectator's window.
+    pub fn open_view(&self, rules: &Rules) -> TeamView {
+        let mut g = Game::new(*rules);
+        (g.time, g.score, g.outcome) = (self.time, self.score, self.outcome);
+        g.towers = self.towers.clone();
+        g.drones = self.drones.clone();
+        if self.jammed.len() == g.drones.len() {
+            g.jammed = self.jammed.clone();
+        }
+        let mut v = g.view(Team::Blue);
+        // No fog: every tower as it is, every Red drone where it is.
+        for (tv, t) in v.towers.iter_mut().zip(&self.towers) {
+            (tv.control, tv.holder, tv.contested, tv.seen, tv.age) = (t.control, t.holder, t.contested, true, 0.0);
+        }
+        let n = rules.drones;
+        v.enemies = self
+            .drones
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.team == Team::Red)
+            .map(|(i, d)| crate::EnemyDrone {
+                k: i % n,
+                class: Some(d.class),
+                payload: Some(d.payload),
+                at: d.at,
+                alt: d.alt,
+                vel: d.vel,
+                seen: d.phase != crate::Phase::Down,
+                age: 0.0,
+            })
+            .collect();
+        v
+    }
+
     pub fn of(game: &Game) -> Truth {
         Truth {
             time: game.time,
@@ -216,6 +251,28 @@ pub fn decode<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spectators_view_shows_every_drone_and_tower_as_they_are() {
+        let mut g = Game::new(Rules::default());
+        let (blue, red) = (g.drone(Team::Blue, 0), g.drone(Team::Red, 2));
+        g.drones[blue].at = Vec2::new(-100.0, 20.0);
+        g.drones[blue].phase = crate::Phase::Flying;
+        g.drones[red].at = Vec2::new(300.0, -40.0);
+        g.drones[red].phase = crate::Phase::Flying;
+        (g.towers[2].holder, g.towers[2].control) = (Some(Team::Red), -1.0);
+        let truth = Truth::of(&g);
+        let v = truth.open_view(&g.rules);
+        assert_eq!(v.team, Team::Blue);
+        assert_eq!(v.drones.len(), g.rules.drones);
+        assert_eq!(v.drones[0].at, Vec2::new(-100.0, 20.0));
+        assert_eq!(v.enemies.len(), g.rules.drones, "every Red drone, seen");
+        let e = v.enemies.iter().find(|e| e.k == 2).unwrap();
+        assert!(e.seen && e.at == Vec2::new(300.0, -40.0));
+        assert!(v.towers.iter().all(|t| t.seen));
+        assert_eq!(v.towers[2].holder, Some(Team::Red));
+        assert_eq!(v.score, g.score);
+    }
 
     #[test]
     fn an_order_with_a_queue_survives_the_wire() {
