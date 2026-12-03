@@ -41,6 +41,10 @@ pub struct TowerView {
     pub seen: bool,
     /// Since the team last saw it (s).
     pub age: f32,
+    /// The team knows where it is (scouting): if not, the team knows of it only that it is there
+    /// to be found, and its name, place and holder are blank.
+    #[serde(default = "in_contact")]
+    pub found: bool,
 }
 
 /// One of the team's own drones.
@@ -135,6 +139,10 @@ pub struct TeamView {
     /// The forecast of the weather fronts (events): told to both teams at the start.
     #[serde(default)]
     pub fronts: Vec<crate::Front>,
+    /// Where the bases are, Blue's then Red's, as far as the team knows: its own always, the
+    /// enemy's once found (scouting).
+    #[serde(default)]
+    pub bases: [Option<Vec2>; 2],
 }
 
 /// The umpire's word: the clock, the scores and the outcome. The same for every seat. (In the
@@ -160,6 +168,9 @@ pub struct Sites {
     /// The team's drones (by their number in the team) that the enemy sees now: the game tells it.
     #[serde(default)]
     pub spotted: Vec<usize>,
+    /// Where the bases are, as far as the team knows (scouting): see [`TeamView::bases`].
+    #[serde(default)]
+    pub bases: [Option<Vec2>; 2],
 }
 
 impl Game {
@@ -172,7 +183,7 @@ impl Game {
     pub fn sites(&self, team: Team) -> Sites {
         let v = self.site_view(team);
         let spotted = v.drones.iter().filter(|d| d.spotted).map(|d| d.k).collect();
-        Sites { team, towers: v.towers, enemies: v.enemies, spotted }
+        Sites { team, towers: v.towers, enemies: v.enemies, spotted, bases: v.bases }
     }
 
     /// What `team` knows.
@@ -192,15 +203,34 @@ impl Game {
             .towers
             .iter()
             .zip(&map.towers)
-            .map(|(t, s)| TowerView {
-                name: t.name.clone(),
-                kind: t.kind,
-                at: t.at,
-                control: s.control,
-                holder: s.holder,
-                contested: s.seen && t.contested,
-                seen: s.seen,
-                age: self.time - s.time,
+            .map(|(t, s)| {
+                let view = TowerView {
+                    name: t.name.clone(),
+                    kind: t.kind,
+                    at: t.at,
+                    control: s.control,
+                    holder: s.holder,
+                    contested: s.seen && t.contested,
+                    seen: s.seen,
+                    age: self.time - s.time,
+                    found: true,
+                };
+                // A tower the team has not found: only that there is one.
+                if s.found {
+                    view
+                } else {
+                    TowerView {
+                        name: String::new(),
+                        kind: Kind::default(),
+                        at: Vec2::ZERO,
+                        control: 0.0,
+                        holder: None,
+                        contested: false,
+                        seen: false,
+                        age: self.time,
+                        found: false,
+                    }
+                }
             })
             .collect();
         let n = self.rules.drones;
@@ -265,6 +295,7 @@ impl Game {
             weather: self.weather,
             taskings: self.told_taskings(),
             fronts: self.fronts.iter().map(|f| crate::Front { from: f.told_from, until: f.told_until, ..*f }).collect(),
+            bases: Team::BOTH.map(|b| map.bases_found[b.index()].then(|| self.rules.base(b))),
         }
     }
 }
@@ -317,5 +348,85 @@ mod tests {
         let line = serde_json::to_string(&v).unwrap();
         assert!(!line.contains('\n'));
         assert_eq!(serde_json::from_str::<TeamView>(&line).unwrap(), v);
+    }
+}
+
+/// Scouting (expectations/09-towers/alpine/03-scouting.expect), in the Alpine Valley.
+#[cfg(all(test, feature = "place"))]
+mod scouting {
+    use crate::{Game, Kind, Phase, Rules, Team};
+
+    fn spire(g: &Game) -> usize {
+        g.towers.iter().position(|t| t.kind == Kind::Spire).unwrap()
+    }
+
+    #[test]
+    fn a_team_starts_with_its_own_base_and_home_tower_and_nothing_else() {
+        let g = Game::new(Rules::alpine());
+        let v = g.view(Team::Blue);
+        let found: Vec<&str> = v.towers.iter().filter(|t| t.found).map(|t| t.name.as_str()).collect();
+        assert_eq!(found, ["Blue home"]);
+        assert_eq!(v.bases, [Some(g.map.bases[0]), None]);
+        // What it has not found, it does not know: not where, not what, not who holds it.
+        let s = &v.towers[spire(&g)];
+        assert!(!s.found && s.name.is_empty() && s.at == glam::Vec2::ZERO && s.holder.is_none(), "{s:?}");
+        assert_eq!(v.towers.len(), g.towers.len(), "a tower keeps its number in the game");
+    }
+
+    #[test]
+    fn a_drone_high_over_a_tower_finds_it_and_the_team_keeps_it() {
+        let mut g = Game::new(Rules::alpine());
+        let (i, t) = (g.drone(Team::Blue, 0), spire(&g));
+        g.drones[i].at = g.towers[t].at;
+        g.drones[i].alt = 60.0;
+        g.drones[i].phase = Phase::Flying;
+        g.step(1.0);
+        assert!(g.view(Team::Blue).towers[t].found);
+        assert!(!g.view(Team::Red).towers[t].found, "only the team that saw it");
+        g.drones[i] = Game::new(Rules::alpine()).drones[i];
+        g.step(1.0);
+        let s = &g.view(Team::Blue).towers[t];
+        assert!(s.found && !s.seen && s.at == g.towers[t].at && s.name == "spire", "{s:?}");
+    }
+
+    #[test]
+    fn a_drone_over_the_enemy_base_finds_it_and_tells_once_out_of_the_radio_shadow() {
+        let mut g = Game::new(Rules::alpine());
+        let i = g.drone(Team::Blue, 0);
+        g.drones[i].at = g.map.bases[1];
+        g.drones[i].alt = 60.0;
+        g.drones[i].phase = Phase::Flying;
+        g.step(1.0);
+        assert!(!g.heard(i), "the Red home tower's radio shadow covers its base");
+        assert_eq!(g.view(Team::Blue).bases[1], None, "it cannot tell its team yet");
+        g.drones[i].at = g.map.towers[0];
+        g.step(1.0);
+        assert!(g.heard(i));
+        assert_eq!(g.view(Team::Blue).bases[1], Some(g.map.bases[1]), "back in contact, it tells");
+    }
+
+    #[test]
+    fn a_drone_tells_who_held_a_tower_when_it_saw_it() {
+        let mut g = Game::new(Rules::alpine());
+        let (i, t) = (g.drone(Team::Blue, 0), spire(&g));
+        g.towers[t].holder = Some(Team::Red);
+        g.towers[t].control = -1.0;
+        g.drones[i].at = g.towers[t].at;
+        g.drones[i].alt = 60.0;
+        g.drones[i].phase = Phase::Flying;
+        g.step(1.0);
+        assert!(!g.heard(i) && !g.view(Team::Blue).towers[t].found, "in the spire's radio shadow");
+        g.drones[i].at = g.map.towers[0];
+        g.step(1.0);
+        let s = &g.view(Team::Blue).towers[t];
+        assert!(s.found && !s.seen && s.holder == Some(Team::Red), "{s:?}");
+    }
+
+    #[test]
+    fn in_the_valley_of_towers_every_team_knows_every_tower_and_base() {
+        let g = Game::new(Rules::default());
+        let v = g.view(Team::Blue);
+        assert!(v.towers.iter().all(|t| t.found));
+        assert_eq!(v.bases, [Some(g.map.bases[0]), Some(g.map.bases[1])]);
     }
 }

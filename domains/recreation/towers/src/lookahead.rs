@@ -411,7 +411,8 @@ pub fn change_gains(
     let mut candidates: Vec<(usize, usize)> = vec![];
     for k in (0..orders.len()).filter(|&k| free[k] && !hold[k] && !(model.spare_capturing && capturing(k))) {
         for (t, &avoid) in away[k].iter().enumerate().take(towers) {
-            if orders[k] != Some(Order::Take(t)) && !avoid && lasts(k, t) {
+            // A tower the team has not found is no candidate: it does not know where it is.
+            if orders[k] != Some(Order::Take(t)) && !avoid && view.towers[t].found && lasts(k, t) {
                 candidates.push((k, t));
             }
         }

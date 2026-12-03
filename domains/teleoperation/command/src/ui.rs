@@ -364,7 +364,8 @@ impl CommanderView {
             (s.view.clone(), s.rules)
         };
         let (Some(view), Some(rules)) = (view, rules) else { return };
-        let tower = view.towers.iter().position(|t| t.at.distance(at) <= rules.circle_radius);
+        // Only a tower the team has found: the others are not on its map.
+        let tower = view.towers.iter().position(|t| t.found && t.at.distance(at) <= rules.circle_radius);
         let (order, to) = match tower {
             Some(t) => (Order::Take(t), view.towers[t].at),
             None => {

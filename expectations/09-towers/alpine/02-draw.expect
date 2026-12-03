@@ -20,7 +20,7 @@ Feature: A new game draws new places
     And the distance between the bases is at least 1.2 km
     And every tower and base is on open ground
     And the twin towers are as far from the bases, to within 5 %
-    And the spire is as far from both bases, to within 5 %
+    And the spire's distances to the two bases are even, to within 5 %
 
   Expectation: A new game is in other places
     A base can land in the same field as in the game before, now and then, but the game as a

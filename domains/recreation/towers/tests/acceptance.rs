@@ -8,7 +8,7 @@ use expectation_model::Value;
 use expectation_story::Status;
 use glam::Vec2;
 use recreation_towers::flight::{self, Plan};
-use recreation_towers::ground::Place;
+use recreation_towers::ground::{Place, Season};
 use recreation_towers::map::LaneName;
 use recreation_towers::{
     Advice, AdviceKind, Advisor, Airframe, Belief, Class, Commander, Game, Instruction, Link, LinkFilter, Loadout,
@@ -51,6 +51,10 @@ struct World {
     piloted: bool,
     /// Where the bases and the towers were in the game before a new one was drawn.
     last: Option<([Vec2; 2], Vec<Vec2>)>,
+    /// What the steps said of the spire on the Blue map, and of who holds it, in the spec's
+    /// words: a new game (another place, another season) gets them too.
+    spire_map: Option<String>,
+    spire_holder: Option<String>,
 }
 
 impl World {
@@ -71,6 +75,8 @@ impl World {
             loadout: ("today's squad".into(), Loadout::squad(&rules)),
             piloted: false,
             last: None,
+            spire_map: None,
+            spire_holder: None,
         }
     }
 
@@ -374,7 +380,12 @@ impl World {
         if place == self.game.rules.place {
             return;
         }
-        self.play(if place == Place::Alpine { Rules::alpine() } else { Rules::default() });
+        let season = self.game.rules.season;
+        self.play(if place == Place::Alpine {
+            Rules { season, ..Rules::alpine() }
+        } else {
+            Rules { season, ..Rules::default() }
+        });
     }
 
     /// A new game with `rules`. The drones that other Givens put somewhere go to the same place in
@@ -391,14 +402,22 @@ impl World {
             self.place_scout(&Value::from(name));
         }
         self.game.look();
+        if let Some(words) = self.spire_holder.clone() {
+            self.hold_spire(&words);
+        }
+        if let Some(words) = self.spire_map.clone() {
+            self.mark_spire(&words);
+        }
     }
 
-    /// A new game in the Alpine Valley, from the next seed.
-    fn draw_new(&mut self) {
+    /// A new game in the Alpine Valley in `season`, from the next seed. Every drone is at its
+    /// base, and each team knows what a team knows at the start.
+    fn draw_new(&mut self, season: Season) {
         self.play_in(Place::Alpine);
         self.last = Some((self.game.map.bases, self.game.towers.iter().map(|t| t.at).collect()));
+        (self.blue_place, self.scout_place, self.spire_map, self.spire_holder) = (None, None, None, None);
         let rules = self.game.rules;
-        self.play(Rules { draw: rules.draw.wrapping_add(1), ..rules });
+        self.play(Rules { draw: rules.draw.wrapping_add(1), season, ..rules });
     }
 
     /// How far a base is from each tower other than the home towers: Blue's, Red's, its kind.
@@ -410,6 +429,51 @@ impl World {
             .filter(|t| !t.name.ends_with("home"))
             .map(|t| (t.at.distance(b), t.at.distance(r), t.kind))
             .collect()
+    }
+
+    /// The spire: its number in the game.
+    fn spire(&self) -> usize {
+        self.game.towers.iter().position(|t| t.kind == recreation_towers::Kind::Spire).expect("a spire")
+    }
+
+    /// Who holds the spire, as the spec words it.
+    fn hold_spire(&mut self, words: &str) {
+        self.spire_holder = Some(words.to_string());
+        let t = self.spire();
+        let holder = match words {
+            "held by Blue" => Some(Team::Blue),
+            "held by Red" => Some(Team::Red),
+            _ => None,
+        };
+        self.game.towers[t].holder = holder;
+        self.game.towers[t].control = holder.map_or(0.0, |h| h.sign());
+    }
+
+    /// What the Blue map has of the spire, as the spec words it: unknown, or found and held as
+    /// it says, as the team saw it a moment ago.
+    fn mark_spire(&mut self, words: &str) {
+        self.spire_map = Some(words.to_string());
+        let t = self.spire();
+        let s = &mut self.game.maps[0].towers[t];
+        s.found = words != "unknown";
+        s.seen = false;
+        s.time = self.game.time;
+        s.holder = match words {
+            "held by Blue" => Some(Team::Blue),
+            "held by Red" => Some(Team::Red),
+            _ => None,
+        };
+        s.control = s.holder.map_or(0.0, |h| h.sign());
+    }
+
+    /// A point of open ground `d` m from the spire, from where a drone flying low sees it across
+    /// open ground (`seen`), or with woods between.
+    fn near_spire(&self, d: f32, seen: bool) -> Vec2 {
+        let (g, at) = (self.ground(), self.game.towers[self.spire()].at);
+        (0..360)
+            .map(|k| at + d * Vec2::from_angle((k as f32).to_radians()))
+            .find(|&p| g.open_distance(p) <= if seen { -20.0 } else { 0.0 } && g.line_open(p, at) == seen)
+            .expect("such a point round the spire")
     }
 
     /// Whether the place of the Alpine Valley with this name is open ground or wooded.
@@ -475,6 +539,22 @@ impl World {
             "low on the airfield" => {
                 self.play_in(Place::Alpine);
                 ("low on the airfield", self.airfield(), Some(LOW))
+            }
+            "low in the open, 120 m from the spire" => {
+                self.play_in(Place::Alpine);
+                ("low in the open, 120 m from the spire", self.near_spire(120.0, true), Some(LOW))
+            }
+            "low behind the woods, 120 m from the spire" => {
+                self.play_in(Place::Alpine);
+                ("low behind the woods, 120 m from the spire", self.near_spire(120.0, false), Some(LOW))
+            }
+            "high over the spire" => {
+                self.play_in(Place::Alpine);
+                ("high over the spire", self.game.towers[self.spire()].at, Some(ALT))
+            }
+            "high over the Red base" => {
+                self.play_in(Place::Alpine);
+                ("high over the Red base", self.game.map.bases[1], Some(ALT))
             }
             other => match away_from(m, other) {
                 Some((name, at)) => (name, at, Some(ALT)),
@@ -960,7 +1040,8 @@ fn bindings() -> Bindings<World> {
             w.take_blue(west, true)
         })
         .on("the Blue team watches its map for 10 seconds", |w| w.run(10.0))
-        .on("a new game is drawn", |w| w.draw_new())
+        .on("a new game is drawn", |w| w.draw_new(w.game.rules.season))
+        .on("a new game in winter is drawn", |w| w.draw_new(Season::Winter))
         .on("the first Blue drone is sent low to a meadow 600 m away, behind the woods", |w| {
             w.play_in(Place::Alpine);
             let to = w.meadow_behind_woods(600.0);
@@ -1081,11 +1162,11 @@ fn bindings() -> Bindings<World> {
             let all = towers.iter().filter(|t| t.2 != recreation_towers::Kind::Spire).all(twinned);
             if all && towers.len() > 1 { "as far from the bases, to within 5 %" } else { "not as far from the bases" }
         })
-        .observe("the spire", |w| {
+        .observe("the spire's distances to the two bases", |w| {
             let spire = w.tower_distances().into_iter().find(|t| t.2 == recreation_towers::Kind::Spire);
             match spire {
-                Some((b, r, _)) if (b - r).abs() <= 0.05 * b.max(r) => "as far from both bases, to within 5 %",
-                _ => "nearer one base",
+                Some((b, r, _)) if (b - r).abs() <= 0.05 * b.max(r) => "even, to within 5 %",
+                _ => "uneven",
             }
         })
         .observe("the new game", |w| {
@@ -1097,6 +1178,30 @@ fn bindings() -> Bindings<World> {
             } else {
                 "in other places"
             }
+        })
+        .observe("the season", |w| match w.game.rules.season {
+            Season::Summer => "summer",
+            Season::Winter => "winter",
+        })
+        .arrange("the season", |w, v| {
+            let season = if v.as_str() == Some("winter") { Season::Winter } else { Season::Summer };
+            if season != w.game.rules.season {
+                w.play(Rules { season, ..w.game.rules });
+            }
+        })
+        .observe("the towers on the Blue map", |w| w.game.maps[0].towers.iter().filter(|s| s.found).count() as f64)
+        .observe("the Red base on the Blue map", |w| if w.game.maps[0].bases_found[1] { "found" } else { "unknown" })
+        .observe("the spire on the Blue map", |w| {
+            let s = w.game.maps[0].towers[w.spire()];
+            if s.found { holder_name(s.holder) } else { "unknown" }
+        })
+        .arrange("the spire on the Blue map", |w, v| w.mark_spire(v.as_str().unwrap_or_default()))
+        .observe("the spire", |w| holder_name(w.game.towers[w.spire()].holder))
+        .arrange("the spire", |w, v| w.hold_spire(v.as_str().unwrap_or_default()))
+        .observe("the game drawn again in summer from its seed", |w| {
+            let again = Game::new(Rules { season: Season::Summer, ..w.game.rules });
+            let at = |g: &Game| (g.map.bases, g.towers.iter().map(|t| (t.name.clone(), t.at)).collect::<Vec<_>>());
+            if at(&again) == at(&w.game) { "the same" } else { "different" }
         })
         .observe("the game drawn again from its seed", |w| {
             let again = Game::new(w.game.rules);
@@ -1607,6 +1712,8 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         // Not a v4 rule: the game in the Alpine Valley of the simulator.
         "alpine/01-ground.expect",
         "alpine/02-draw.expect",
+        "alpine/03-scouting.expect",
+        "alpine/04-seasons.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

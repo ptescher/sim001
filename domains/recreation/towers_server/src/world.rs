@@ -501,6 +501,14 @@ impl World {
     /// The team gives drone `i` an order and a queue (cut to the most that a queue holds). The
     /// order and the queue replace the old ones.
     pub fn command_queue(&mut self, i: usize, order: Order, low: bool, queue: Vec<Queued>) {
+        // A team cannot send a drone to a tower it has not found (scouting): the order would show
+        // the drone the way.
+        let team = self.game.drones[i].team;
+        let unknown = |o: &Order| matches!(*o, Order::Take(t) if !self.game.maps[team.index()].towers.get(t).is_some_and(|s| s.found));
+        if unknown(&order) {
+            return;
+        }
+        let queue: Vec<Queued> = queue.into_iter().filter(|q| !unknown(&q.order)).collect();
         let queue = queue_of(None, queue);
         self.orders[i] = Some(order);
         self.lows[i] = low;
@@ -931,6 +939,18 @@ mod tests {
         w.pilots[i].as_mut().unwrap().pulse.get_or_insert(0.0);
         let r = w.on_the_wing(i, 0.1);
         assert_eq!((r.sticks.aileron, r.mode), (1.0, flying_slot(&w.params[i])));
+    }
+
+    #[test]
+    fn a_team_cannot_send_a_drone_to_a_tower_it_has_not_found() {
+        let mut w = World::new(Rules { scouting: true, ..Rules::default().without_batteries() }, 0.0);
+        let (i, west) = (w.game.drone(Team::Blue, 0), w.game.tower("west"));
+        let before = w.orders[i];
+        w.command(i, Order::Take(west), false);
+        assert_eq!(w.orders[i], before, "Blue has not found the west tower: the order is refused");
+        w.game.maps[Team::Blue.index()].towers[west].found = true;
+        w.command(i, Order::Take(west), false);
+        assert_eq!(w.orders[i], Some(Order::Take(west)));
     }
 
     #[test]

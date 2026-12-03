@@ -1,0 +1,74 @@
+Feature: Scouting
+  In the Alpine Valley a team does not know where the towers are. At the start its map has its
+  own base and its home tower, and nothing else of the field: not the other towers, and not the
+  enemy's base. The team has to find them.
+
+  A team finds a tower, or the enemy base, when one of its eyes sees it. Its eyes are its
+  drones, the towers it holds and its base. A tower stands on the ground among the trees, so an
+  eye sees it as it sees a drone that flies [[low]]: along a line of open ground, or from above
+  the trees when the eye is near. A drone flying high finds the towers it passes close to; a
+  drone flying low finds the ones it can see across the meadows.
+
+  A drone in a radio shadow still sees, but it cannot tell its team. It keeps what it found, and
+  tells the team once it is back in contact. The enemy's base is in the radio shadow of the
+  enemy's home tower, so a drone that finds it tells its team only when it has flown back out.
+
+  Once a team has found a tower, it stays on its map. Who holds it is as the team last saw it,
+  as with any tower. A team cannot send a drone to take a tower it has not found.
+
+  Expectation: At the start a team knows only its own base and its home tower
+    Given the place is the Alpine Valley
+    When a new game is drawn
+    Then the towers on the Blue map are 1
+    And the spire on the Blue map is unknown
+    And the Red base on the Blue map is unknown
+
+  Expectation: A drone that sees a tower across open ground finds it
+    Given the place is the Alpine Valley
+    And the first Blue drone is low in the open, 120 m from the spire
+    When the Blue team watches its map for 10 seconds
+    Then the spire on the Blue map is neutral
+    And the towers on the Blue map are 2
+
+  Expectation: The woods hide a tower from a drone that flies low
+    Given the place is the Alpine Valley
+    And the first Blue drone is low behind the woods, 120 m from the spire
+    And the spire on the Blue map is unknown
+    When the Blue team watches its map for 10 seconds
+    Then the spire on the Blue map is unknown
+
+  Expectation: A drone that flies high over a tower finds it
+    Given the place is the Alpine Valley
+    And the first Blue drone is high over the spire
+    When the Blue team watches its map for 10 seconds
+    Then the spire on the Blue map is neutral
+
+  Expectation: A team does not forget a tower it has found
+    The drone that found the spire has flown on, and the woods hide the spire from it. The spire
+    stays on the map.
+
+    Given the place is the Alpine Valley
+    And the spire on the Blue map is neutral
+    And the first Blue drone is low behind the woods, 120 m from the spire
+    When the Blue team watches its map for 10 seconds
+    Then the spire on the Blue map is neutral
+
+  Expectation: A team sees who holds a tower it has found only while it sees the tower
+    Given the place is the Alpine Valley
+    And the first Blue drone is low behind the woods, 120 m from the spire
+    And the spire on the Blue map is neutral
+    And the spire is held by Red
+    When the Blue team watches its map for 10 seconds
+    Then the spire on the Blue map is neutral
+
+  Expectation: A drone in a radio shadow cannot tell its team what it finds
+    Given the place is the Alpine Valley
+    And the first Blue drone is high over the Red base
+    When the Blue team watches its map for 10 seconds
+    Then the Red base on the Blue map is unknown
+
+  Expectation: A drone tells its team what it found once it is back in contact
+    Given the place is the Alpine Valley
+    And the first Blue drone is high over the Red base
+    When the first Blue drone flies out of the radio shadow
+    Then the Red base on the Blue map is found

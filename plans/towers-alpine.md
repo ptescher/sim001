@@ -1,11 +1,24 @@
 # Towers in the Alpine Valley
 
-Status: steps 1 (the place's map) and 2 (the draw) are built; steps 3 to 7 are not. The owner's
+Status: steps 1 (the place's map), 2 (the draw) and 3 (scouting) are built; steps 4 to 7 are
+not. The owner's
 choices are from 2026-12-03.
 
 Step 2 as built: a tower needs 60 m of dry open ground round it, a base 40 m and level ground;
 towers stand 300 m or more from each base and 250 m from each other, within 1.1 km of the centre.
 The twins are two depots and two pairs of outposts, and the middle tower is the spire.
+
+Step 3 as built:
+- A tower or a base is seen as a low drone is.
+- A drone in a radio shadow keeps what it finds and tells its team once back in contact. Without
+  this, the enemy base (inside its home tower's radio shadow) and the enemy's towers could never
+  be found.
+- A team's view keeps every tower at its number in the game, with `found`. A tower not found
+  has no name, place or holder.
+- The server refuses an order to take a tower the team has not found.
+- `Rules::season` is summer or winter. The ground is the same in both: the world's terrain does
+  not ask the season, and 99 % of the trees near the field are conifers.
+- Left for step 4: `Belief` still starts from the valley's layout and the enemy base.
 
 Towers today is played in a valley made for it (`recreation_towers::map`). That valley is
 point-symmetric, has five towers that stand in the same places every game, and has three lanes.

@@ -101,6 +101,7 @@ pub fn build(
         weather: Default::default(),
         taskings: vec![],
         fronts: vec![],
+        bases: sites.bases,
     };
     let n = rules.drones;
     for s in seen {
