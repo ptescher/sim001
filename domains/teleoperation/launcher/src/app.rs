@@ -66,6 +66,19 @@ pub struct Choices {
     pub red_computer: bool,
     /// Towers: the 3D view of the game, and the pictures from the drones' cameras.
     pub cameras: bool,
+    /// Towers: your seat.
+    pub seat: TowersSeat,
+}
+
+/// Towers: the seat you take in the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TowersSeat {
+    /// The commander app: you command Blue.
+    Commander,
+    /// The cockpit of the second Blue drone, in a game of two computer commanders.
+    Pilot,
+    /// The whole game of two computer commanders, with no fog.
+    Spectator,
 }
 
 /// The planes with a flight controller that the sim can fly, by `--aircraft` id and name.
@@ -91,6 +104,7 @@ impl Default for Choices {
             serial: vec![],
             red_computer: true,
             cameras: true,
+            seat: TowersSeat::Commander,
         }
     }
 }
@@ -148,8 +162,14 @@ impl Choices {
         a
     }
 
-    /// The commander app's: a game of your own, with Blue yours.
+    /// The commander app's: a game of your own, with Blue yours; or the cockpit of the second Blue
+    /// drone, or the whole game, in a game of two computer commanders.
     pub fn towers_args(&self) -> Vec<String> {
+        match self.seat {
+            TowersSeat::Pilot => return vec!["--fly".into(), "blue:2".into()],
+            TowersSeat::Spectator => return ["--serve", "--spectate", "--no-cameras"].map(String::from).into(),
+            TowersSeat::Commander => {}
+        }
         let mut a: Vec<String> = vec!["--serve".into()];
         if !self.red_computer {
             a.extend(["--red".into(), "nobody".into()]);
@@ -171,7 +191,11 @@ impl Choices {
     /// The title of what LAUNCH starts, for the log.
     pub fn title(&self) -> &'static str {
         match (self.target, self.flight_controller) {
-            (Target::Towers, _) => "Towers, you command Blue",
+            (Target::Towers, _) => match self.seat {
+                TowersSeat::Commander => "Towers, you command Blue",
+                TowersSeat::Pilot => "Towers, you fly Blue2",
+                TowersSeat::Spectator => "Towers, you watch the whole game",
+            },
             (Target::Sim, true) => match self.plane {
                 "t2-cruza" => "Simulator, T2 Cruza with ArduPilot",
                 "seeker3" => "Simulator, Seeker 3 with ArduPilot",
@@ -777,6 +801,24 @@ impl Launcher {
                     }))
                 })
                 .when(target == Target::Towers, |d| {
+                    let seat = self.choices.seat;
+                    d.child(row()
+                        .child(self.choice("seat-commander", "COMMANDER", seat == TowersSeat::Commander, cx, |t| {
+                            t.choices.seat = TowersSeat::Commander
+                        }))
+                        .child(self.choice("seat-pilot", "PILOT", seat == TowersSeat::Pilot, cx, |t| {
+                            t.choices.seat = TowersSeat::Pilot
+                        }))
+                        .child(self.choice("seat-spectator", "SPECTATOR", seat == TowersSeat::Spectator, cx, |t| {
+                            t.choices.seat = TowersSeat::Spectator
+                        })))
+                    .child(note(match seat {
+                        TowersSeat::Commander => "COMMANDER: you command Blue from the commander app.",
+                        TowersSeat::Pilot => "PILOT: you fly the second Blue drone from its cockpit (keys, a gamepad or the TX15), and the computer commands both teams. Your mission is the order of your commander; fly somewhere else for 5 s and it takes that as your decision. The map of your team is in a corner while the radio reaches you. The game stops when you close the cockpit.",
+                        TowersSeat::Spectator => "SPECTATOR: two computer commanders play, and you see the whole game, with no fog.",
+                    }))
+                })
+                .when(target == Target::Towers && self.choices.seat == TowersSeat::Commander, |d| {
                     d.child(row()
                         .child(self.choice("red-computer", "RED: COMPUTER", self.choices.red_computer, cx, |t| {
                             t.choices.red_computer = true
@@ -1050,6 +1092,25 @@ mod tests {
         assert_eq!(c.sim_args(), ["--aircraft", "seeker3"]);
         c.flight_controller = false;
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger"], "without ArduPilot it is the Ranger");
+    }
+
+    #[test]
+    fn the_towers_seat_picks_the_commander_app_the_cockpit_or_the_whole_game() {
+        let towers = |seat| Choices { target: Target::Towers, seat, ..Choices::default() };
+        assert_eq!(towers(TowersSeat::Commander).towers_args(), ["--serve"]);
+        assert_eq!(towers(TowersSeat::Pilot).towers_args(), ["--fly", "blue:2"]);
+        // The spectator's app draws the plain map (it has no battlefield): no 3D view to wait for.
+        assert_eq!(towers(TowersSeat::Spectator).towers_args(), ["--serve", "--spectate", "--no-cameras"]);
+        // RED and DRONE CAMERAS are the commander's: in the other seats the computer commands both
+        // teams, and the cockpit draws its own valley.
+        let practice = Choices { red_computer: false, cameras: false, ..towers(TowersSeat::Pilot) };
+        assert_eq!(practice.towers_args(), ["--fly", "blue:2"]);
+        let practice = Choices { red_computer: false, ..towers(TowersSeat::Spectator) };
+        assert_eq!(practice.towers_args(), ["--serve", "--spectate", "--no-cameras"]);
+        assert!(towers(TowersSeat::Commander).title().starts_with("Towers"));
+        assert_eq!(towers(TowersSeat::Pilot).title(), "Towers, you fly Blue2");
+        assert_eq!(towers(TowersSeat::Spectator).title(), "Towers, you watch the whole game");
+        assert_eq!(Choices::default().seat, TowersSeat::Commander);
     }
 
     #[test]
