@@ -8075,8 +8075,10 @@ dependencies = [
  "expectation_story",
  "glam",
  "illustration_theme",
+ "recreation_towers",
  "serde",
  "serde_json",
+ "visualization_world",
 ]
 
 [[package]]

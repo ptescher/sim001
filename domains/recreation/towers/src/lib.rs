@@ -21,6 +21,7 @@ mod commander;
 mod edge;
 mod filter;
 pub mod flight;
+pub mod ground;
 mod instruction;
 mod loadout;
 mod lookahead;
@@ -227,6 +228,9 @@ pub struct Rules {
     /// Where the towers stand.
     #[serde(default)]
     pub layout: map::LayoutKind,
+    /// Where the game is played: the valley of Towers, or the Alpine Valley.
+    #[serde(default)]
+    pub place: ground::Place,
     // The v4 rules (plans/towers-rules-v4.md): each is off at 0 or false, as in today's game.
     /// A drone on the ground at its base this long (s) gets a full battery; 0 for no swap (a drone
     /// on the ground there recharges at [`Rules::base_recharge`] as one over it does).
@@ -429,6 +433,7 @@ impl Default for Rules {
             drone_vision: 150.0,
             base_vision: 150.0,
             layout: map::LayoutKind::Valley,
+            place: ground::Place::Valley,
             swap_time: 0.0,
             finite_airframes: false,
             spare_time: 0.0,
@@ -552,7 +557,15 @@ impl Rules {
 
     /// Where a team's base is (north, east of the centre).
     pub fn base(&self, team: Team) -> Vec2 {
-        Vec2::new(-team.sign() * self.base_distance, 0.0)
+        match self.place {
+            ground::Place::Valley => Vec2::new(-team.sign() * self.base_distance, 0.0),
+            ground::Place::Alpine => ground::alpine().bases()[team.index()],
+        }
+    }
+
+    /// The rules of a game in the Alpine Valley: a field 2.4 km across.
+    pub fn alpine() -> Rules {
+        Rules { place: ground::Place::Alpine, field_radius: 1200.0, ..Rules::default() }
     }
 }
 

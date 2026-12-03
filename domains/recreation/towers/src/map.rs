@@ -19,8 +19,15 @@
 //! map is worked out from the rules alone, so that the referee, the server, the 3D view and the
 //! commander app all get the same map.
 
+use crate::ground::{Ground, Place};
 use crate::{Kind, Rules, Team};
 use glam::Vec2;
+use std::sync::Arc;
+
+/// On a place's ground: a home tower stands this far from its base, towards the centre of the field
+/// (m), and a point this far into the open ground is in a clearing (m).
+const HOME_FROM_BASE: f32 = 90.0;
+const CIRCLE_ROOM: f32 = 30.0;
 
 /// How wide a lane is, to each side of its middle (m).
 pub const LANE_HALF_WIDTH: f32 = 30.0;
@@ -179,7 +186,7 @@ impl Circle {
 }
 
 /// A tree of the forest.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TreeSpot {
     pub at: Vec2,
     pub height: f32,
@@ -288,13 +295,17 @@ pub struct Map {
     pub towers: Vec<Vec2>,
     pub layout: Layout,
     pub bases: [Vec2; 2],
-    /// The lakes: Blue's, by the west lane, and Red's, its image turned half round the centre.
-    pub lakes: [Lake; 2],
+    /// The lakes: Blue's, by the west lane, and Red's, its image turned half round the centre. A
+    /// place's water is on its ground.
+    pub lakes: Vec<Lake>,
     pub lanes: Vec<Lane>,
     /// The open ground apart from the lanes and the lake: round each tower and each base.
     pub clearings: Vec<Circle>,
     graph: Graph,
     mountains: Mountains,
+    /// The ground of a place that is not made for the game (the Alpine Valley): its open ground,
+    /// its trees and the ways across it, in place of the lanes and the forest.
+    pub ground: Option<Arc<Ground>>,
 }
 
 /// The mountains near the field, worked out on a grid the first time they are asked for.
@@ -323,6 +334,9 @@ struct Graph {
 
 impl Map {
     pub fn new(rules: &Rules) -> Map {
+        if rules.place == Place::Alpine {
+            return Map::alpine(rules, crate::ground::alpine());
+        }
         let layout = Layout::of(rules);
         let towers: Vec<Vec2> = layout.towers.iter().map(|t| t.at).collect();
         let bases = [rules.base(crate::Team::Blue), rules.base(crate::Team::Red)];
@@ -369,7 +383,7 @@ impl Map {
         let shape = Lake { at: Vec2::ZERO, radius: LAKE_RADIUS, turned: false };
         let lake = Lake { at: near + out * (shape.shore(-out) + 20.0), radius: LAKE_RADIUS, turned: false };
         // Red's lake: Blue's, turned half round the centre.
-        let lakes = [lake, Lake { at: -lake.at, turned: true, ..lake }];
+        let lakes = vec![lake, Lake { at: -lake.at, turned: true, ..lake }];
         let homes: Vec<usize> = [Team::Blue, Team::Red]
             .iter()
             .map(|&t| layout.towers.iter().position(|s| s.holder == Some(t)).expect("a home tower"))
@@ -398,6 +412,34 @@ impl Map {
             clearings,
             graph,
             mountains: Mountains::default(),
+            ground: None,
+        }
+    }
+
+    /// The map of a game on `ground`: the bases where the ground has them, and a home tower for each,
+    /// 90 m from its base towards the centre of the field, on open ground.
+    pub fn alpine(rules: &Rules, ground: Arc<Ground>) -> Map {
+        let bases = [rules.base(Team::Blue), rules.base(Team::Red)];
+        let home = |b: Vec2| ground.nearest_open_by(b - b.normalize_or_zero() * HOME_FROM_BASE, 20.0);
+        let spec = |name: &str, at, holder| TowerSpec { name: name.to_string(), kind: Kind::Fort, at, holder };
+        let layout = Layout {
+            towers: vec![
+                spec("Blue home", home(bases[0]), Some(Team::Blue)),
+                spec("Red home", home(bases[1]), Some(Team::Red)),
+            ],
+            lanes: vec![],
+        };
+        Map {
+            field_radius: rules.field_radius,
+            towers: layout.towers.iter().map(|t| t.at).collect(),
+            layout,
+            bases,
+            lakes: vec![],
+            lanes: vec![],
+            clearings: bases.iter().map(|&at| Circle { at, radius: crate::ground::BASE_OPEN }).collect(),
+            graph: Graph { nodes: vec![], edges: vec![] },
+            mountains: Mountains::default(),
+            ground: Some(ground),
         }
     }
 
@@ -409,6 +451,9 @@ impl Map {
     /// How far `p` is from the nearest open ground: below 0 on it (how far in), above 0 in the
     /// forest (m).
     pub fn open_distance(&self, p: Vec2) -> f32 {
+        if let Some(g) = &self.ground {
+            return g.open_distance(p);
+        }
         // The forest's edge is ragged along the lanes and round the clearings; the lake has a
         // shore of its own.
         let rag = ragged(p);
@@ -425,6 +470,9 @@ impl Map {
 
     /// Is `p` in a clearing or on a lake: open ground wide enough to circle in?
     pub fn in_clearing(&self, p: Vec2) -> bool {
+        if let Some(g) = &self.ground {
+            return g.open_distance(p) <= -CIRCLE_ROOM;
+        }
         let reach = ragged(p) + bulge(p);
         self.clearings.iter().any(|c| c.at.distance(p) <= c.radius + reach) || self.lakes.iter().any(|l| l.contains(p))
     }
@@ -441,12 +489,18 @@ impl Map {
     /// Is the line from `a` to `b` open ground all the way? A team sees a low drone only along
     /// such a line.
     pub fn line_open(&self, a: Vec2, b: Vec2) -> bool {
+        if let Some(g) = &self.ground {
+            return g.line_open(a, b);
+        }
         let n = ((a.distance(b) / 4.0).ceil() as usize).max(1);
         (0..=n).all(|i| self.open(a.lerp(b, i as f32 / n as f32)))
     }
 
     /// The clearing nearest `p`: its middle and its radius.
     pub fn nearest_clearing(&self, p: Vec2) -> Circle {
+        if let Some(g) = &self.ground {
+            return Circle { at: g.nearest_open_by(p, CIRCLE_ROOM), radius: CIRCLE_ROOM };
+        }
         self.clearings
             .iter()
             .copied()
@@ -457,6 +511,9 @@ impl Map {
 
     /// The open ground nearest `p`: `p` itself if it is open.
     pub fn nearest_open(&self, p: Vec2) -> Vec2 {
+        if let Some(g) = &self.ground {
+            return g.nearest_open(p);
+        }
         if self.open(p) {
             return p;
         }
@@ -484,6 +541,10 @@ impl Map {
     /// The way from `from` to `to` along the lanes (the shortest), from the lane nearest `from` to
     /// the lane nearest `to`. `None` if the lanes do not join them.
     pub fn path(&self, from: Vec2, to: Vec2) -> Option<Path> {
+        if let Some(g) = &self.ground {
+            // No lanes: the shortest way across the open ground.
+            return g.path(from, to).map(|points| Path { points, lane: None });
+        }
         let g = &self.graph;
         let (s, t) = (g.nearest(from), g.nearest(to));
         // Dijkstra on a few hundred nodes.
@@ -547,6 +608,11 @@ impl Map {
 
     /// How tall the mountains are at `p` (m): 0 on the field, and up to [`MOUNTAIN_HEIGHT`] at its edge.
     pub fn mountain_height(&self, p: Vec2) -> f32 {
+        // A place's hills are its ground's heights, which the drones do not fly over yet
+        // (plans/towers-alpine.md, step 6): the game flies over a flat ground there.
+        if self.ground.is_some() {
+            return 0.0;
+        }
         if p.length() >= MOUNTAIN_GRID - 2.0 * MOUNTAIN_CELL {
             return self.turned_mountains(p, f32::MAX);
         }
@@ -658,6 +724,9 @@ impl Map {
 
     /// The trees of the forest: the same every time, with none on open ground.
     pub fn trees(&self) -> Vec<TreeSpot> {
+        if let Some(g) = &self.ground {
+            return g.trees.clone();
+        }
         let reach = self.field_radius + FOREST_MARGIN + FOREST_THINS;
         let n = (reach / TREE_SPACING).ceil() as i32;
         let mut out = Vec::new();

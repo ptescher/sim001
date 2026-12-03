@@ -9,6 +9,7 @@ Feature: Taskings
     while the tasking runs).
 
     Given the taskings are on
+    And the place is the valley of Towers
     And the west tower is held by Blue
     And the towers held by Blue are 2
     And the tasking is on the west tower now

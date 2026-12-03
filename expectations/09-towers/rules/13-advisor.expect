@@ -61,6 +61,7 @@ Feature: The advisor
 
   Expectation: The advisor tells a team that is behind when the clock runs out
     Given the Red scout is at its base
+    And the place is the valley of Towers
     And the time left is 50 s
     And the score of Blue is 100 points
     And the score of Red is 200 points
@@ -70,6 +71,7 @@ Feature: The advisor
   Expectation: The advisor does not tell a team that is ahead when the clock runs out
     Overrides: The advisor tells a team that is behind when the clock runs out
     Given the Red scout is at its base
+    And the place is the valley of Towers
     And the time left is 50 s
     And the score of Blue is 200 points
     And the score of Red is 100 points

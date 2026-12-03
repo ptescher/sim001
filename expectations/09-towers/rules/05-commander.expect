@@ -53,6 +53,7 @@ Feature: The computer commander
 
   Expectation: A drone that is behind at a contested tower goes somewhere else
     Given the control of the west tower is -20 %
+    And the place is the valley of Towers
     And the order of the first Blue drone is take the west tower
     And the Blue drones in the west circle are 1
     And the Red drones in the west circle are 1

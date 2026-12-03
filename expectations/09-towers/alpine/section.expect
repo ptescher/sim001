@@ -1,0 +1,8 @@
+# Towers in the Alpine Valley of the simulator, run with no window by
+# domains/recreation/towers/tests/acceptance.rs, as the rules are: the real referee
+# (recreation_towers::Game) on the ground read from the valley's world.
+
+Section: Towers in the Alpine Valley
+  A game of Towers can also be played in the Alpine Valley, the valley of the simulator. The
+  rules are the same as in the valley of Towers. The ground is different: [[The Alpine Valley]]
+  tells you what is open ground there, and what the trees do.

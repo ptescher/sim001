@@ -55,6 +55,7 @@ Feature: Advice for the commander
     Blue holds it.
 
     Given the towers held by Blue are 2
+    And the place is the valley of Towers
     And the west tower is neutral
     And the Red home tower is held by Blue
     And the proposal in the hand of the Blue commander is the Red home tower for 48 points, from the map of 3 seconds before

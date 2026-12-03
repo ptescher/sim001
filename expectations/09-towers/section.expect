@@ -92,6 +92,20 @@ Vocabulary:
   State: the layout is the valley | the chain
     Set: start a game on the valley, or on the chain
     Shows: the chain: the map shows eleven towers
+  # The place: the valley of Towers, or the Alpine Valley of the simulator.
+  State: the place is the valley of Towers | the Alpine Valley
+    Set: start a game in the valley of Towers, or in the Alpine Valley
+    Shows: the Alpine Valley: the map shows the airfield, the lake and the town of the Alpine Valley
+  State: the ground on the airfield is open | wooded
+    Shows: open: the map shows no trees on the airfield
+  State: the ground on the lake is open | wooded
+    Shows: open: a low drone can fly over the lake
+  State: the ground on the railway is open | wooded
+    Shows: open: the map shows no trees along the railway
+  State: the ground on a ski run is open | wooded
+    Shows: open: the map shows no trees on the ski runs
+  State: the ground in the woods north-east of the airfield is wooded | open
+    Shows: wooded: the map shows trees in the woods north-east of the airfield
   State: the towers in the game are 5..11
     Shows: the map shows {value} towers
   State: the Blue west outpost is held by Blue | held by Red | neutral
@@ -100,7 +114,7 @@ Vocabulary:
   State: the Blue drones in the Blue west outpost circle are 0..1
     Set: send a Blue drone to the Blue west outpost until it circles it
   # What Blue knows: the map of the Blue team.
-  State: the Red scout is at its base | near a Blue drone | far from anything Blue | near the Blue home tower | low in the east lane, near the first Blue drone | high over the east lane, near the first Blue drone | low in the mid lane, ahead of the first Blue drone | low over the lake | 50 m from the first Blue drone | high between the Blue home tower and the centre tower | 5 m from the first Blue drone | low under the trees, 7 m below the first Blue drone
+  State: the Red scout is at its base | near a Blue drone | far from anything Blue | near the Blue home tower | low in the east lane, near the first Blue drone | high over the east lane, near the first Blue drone | low in the mid lane, ahead of the first Blue drone | low over the lake | 50 m from the first Blue drone | high between the Blue home tower and the centre tower | 5 m from the first Blue drone | low under the trees, 7 m below the first Blue drone | low behind the woods, 140 m from the first Blue drone | low across the meadow, 140 m from the first Blue drone
     Shows: 50 m from the first Blue drone: the Red scout flies 50 m high, 50 m east of the place where the first Blue drone is near the Red home tower
     Shows: at its base: the Red scout is on the ground at the Red base
     Shows: near a Blue drone: the Red scout flies 100 m from a Blue drone, over the middle of the field
@@ -110,8 +124,10 @@ Vocabulary:
     Shows: high over the east lane, near the first Blue drone: the Red scout flies 50 m high over the same place in the east lane
     Shows: low in the mid lane, ahead of the first Blue drone: the Red scout flies 17 m high in the mid lane, 120 m ahead of the first Blue drone
     Shows: low over the lake: the Red scout flies 17 m high over the middle of the lake
+    Shows: low behind the woods, 140 m from the first Blue drone: the Red scout flies 17 m high on open ground 140 m from the first Blue drone, with woods between them
+    Shows: low across the meadow, 140 m from the first Blue drone: the Red scout flies 17 m high on open ground 140 m from the first Blue drone, with no trees between them
   # Where the first Blue drone is, and how it flies (the lanes, the forest and the lake).
-  State: the first Blue drone is at its base | at the Blue home tower | low in the mid lane | low in the west lane, on the shore of the lake | near the Red home tower | 150 m from the Red home tower | 170 m from the Red home tower | 190 m from the centre tower | 210 m from the centre tower | 110 m from the west tower | 130 m from the west tower | over its base | in the west circle
+  State: the first Blue drone is at its base | at the Blue home tower | low in the mid lane | low in the west lane, on the shore of the lake | near the Red home tower | 150 m from the Red home tower | 170 m from the Red home tower | 190 m from the centre tower | 210 m from the centre tower | 110 m from the west tower | 130 m from the west tower | over its base | in the west circle | low on the airfield
     Shows: 150 m from the Red home tower: the first Blue drone flies 50 m high, 150 m east of the Red home tower
     Shows: 170 m from the Red home tower: the first Blue drone flies 50 m high, 170 m east of the Red home tower
     Shows: 190 m from the centre tower: the first Blue drone flies 50 m high, 190 m east of the centre tower
@@ -125,7 +141,9 @@ Vocabulary:
     Shows: at the Blue home tower: the first Blue drone circles the Blue home tower
     Shows: low in the mid lane: the first Blue drone flies 17 m high in the mid lane, 210 m from the Blue home tower
     Shows: low in the west lane, on the shore of the lake: the first Blue drone flies 17 m high in the west lane, where the lane goes along the lake
-  State: the way of the first Blue drone is straight over the forest | along the west lane | along the mid lane | along the east lane
+    Shows: low on the airfield: the first Blue drone flies 17 m high over the airfield of the Alpine Valley
+  State: the way of the first Blue drone is straight over the forest | along the west lane | along the mid lane | along the east lane | over open ground, round the woods
+    Shows: over open ground, round the woods: the map shows the way of the first Blue drone across meadows, roads and runs, and not through the woods
     Shows: straight over the forest: the map shows a straight line from the first Blue drone to where it goes
     Shows: along the west lane: the map shows the way of the first Blue drone along the west lane
     Shows: along the mid lane: the map shows the way of the first Blue drone along the mid lane
@@ -167,6 +185,8 @@ Vocabulary:
     Say: wait 45 seconds
   Event: the game runs for 20 seconds
     Say: wait 20 seconds
+  Event: the Blue team watches its map for 10 seconds
+    Say: watch the map of the Blue team for 10 seconds
   Event: the game runs for 25 seconds
     Say: wait 25 seconds
   Event: the game runs for 1 minute
@@ -179,6 +199,8 @@ Vocabulary:
     Say: order the first Blue drone to take the west tower, high
   Event: the first Blue drone is sent low to the west tower
     Say: order the first Blue drone to take the west tower, low
+  Event: the first Blue drone is sent low to a meadow 600 m away, behind the woods
+    Say: order the first Blue drone to fly low to a meadow 600 m from it, with woods between them
   Event: the first Blue drone is sent low to a point in the forest
     Say: order the first Blue drone to fly low to a point in the forest, 100 m east of the mid lane
 
@@ -603,6 +625,7 @@ Vocabulary:
   Phrase: a game of Towers is in play
     Say: wait until all the drones stand at their bases, and the clock shows 600 s
     Given the game of Towers is in play
+    And the place is the valley of Towers
     And the time left is 600 s
     And the score of Blue is 0 points
     And the score of Red is 0 points
