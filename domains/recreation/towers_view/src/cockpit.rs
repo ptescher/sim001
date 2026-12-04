@@ -96,9 +96,33 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
             }
         });
     }
-    app.insert_resource(Cockpit { seat, fly, sticks, keys: Sticks::CENTRED })
+    app.add_plugins(visualization_pads::PadsPlugin { debug: std::env::args().any(|a| a == "--debug-input") })
+        .insert_resource(Cockpit { seat, fly, sticks, keys: Sticks::CENTRED })
         .add_systems(Startup, (look_through_the_nose, hud, map_panel))
-        .add_systems(Update, (read_sticks, publish.before(EngineSet::Draw), show, show_map));
+        .add_systems(Update, (log_frames, read_sticks, publish.before(EngineSet::Draw), show, show_map));
+}
+
+/// Every five seconds, the mean frame time of the cockpit (in the log, with `RUST_LOG=info`).
+fn log_frames(time: Res<Time<Real>>, cockpit: Res<Cockpit>, mut acc: Local<(f32, u32, Option<f32>, u32)>) {
+    acc.0 += time.delta_secs();
+    acc.1 += 1;
+    // How often the drone's state changes: the picture can move no oftener than that.
+    let t = cockpit.seat.state().mission.as_ref().map(|m| m.time);
+    if t != acc.2 {
+        acc.3 += 1;
+        acc.2 = t;
+    }
+    if acc.0 >= 5.0 {
+        info!(
+            "cockpit: {:.1} ms a frame ({:.0} fps), the drone's state {:.0} times a second",
+            acc.0 / acc.1 as f32 * 1e3,
+            acc.1 as f32 / acc.0,
+            acc.3 as f32 / acc.0
+        );
+        acc.0 = 0.0;
+        acc.1 = 0;
+        acc.3 = 0;
+    }
 }
 
 /// The engine's FPV camera is a nose camera, on the plane in the first slot.
@@ -114,15 +138,21 @@ fn attitude(q: [f32; 4]) -> Quat {
 
 /// The scene: the drone itself in the first slot, and the enemy drones its camera sees in the slots
 /// of the other team's liveries. Nothing else: a pilot sees what the drone sees.
-fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>) {
+fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>, mut seen: Local<Option<(f32, std::time::Instant)>>) {
     scene.vehicles.fill(None);
     let Some(m) = cockpit.seat.state().mission.clone() else { return };
+    // The state comes about 25 times a second: between two, the drone goes on at its speed.
+    if seen.is_none_or(|(t, _)| t != m.time) {
+        *seen = Some((m.time, std::time::Instant::now()));
+    }
+    let age = seen.map_or(0.0, |(_, at)| at.elapsed().as_secs_f32()).min(0.15);
+    let ahead = Vec3::new(m.vel.y, 0.0, -m.vel.x) * age;
     // The game's heights are above the ground under the drone.
     let to_world = |at: glam::Vec2, alt: f32| {
         Vec3::new(at.y, visualization_engine::terrain::ground_height(at.y, -at.x) + alt, -at.x)
     };
     let own = Pose {
-        pos: to_world(m.obs.at, m.obs.alt),
+        pos: to_world(m.obs.at, m.obs.alt) + ahead,
         rot: attitude(m.attitude),
         spool: vec![0.6; 3],
         tilt: vec![0.0, 0.0, 0.0],
@@ -228,6 +258,7 @@ fn read_sticks(
     time: Res<Time>,
     keyboard: Res<ButtonInput<KeyCode>>,
     pads: Query<(&Gamepad, Option<&Name>)>,
+    gc: Res<visualization_pads::GcPads>,
     mut cockpit: ResMut<Cockpit>,
 ) {
     let dt = time.delta_secs().min(0.1);
@@ -244,7 +275,22 @@ fn read_sticks(
     let from_keys = step_keys(cockpit.keys, keys, dt);
     cockpit.keys = from_keys;
     let mut sticks = from_keys;
+    // On macOS the GameController framework reads the gamepads (a Switch Pro Controller's raw
+    // reports are misread by gilrs); gilrs is left with the radios.
+    if let Some(snap) = &gc.pad {
+        let axes =
+            Axes { left_x: snap.left.x, left_y: snap.left.y, right_x: snap.right.x, right_y: snap.right.y, other: 0.0 };
+        let from_pad = gamepad_sticks(axes, cockpit.keys.throttle, dt);
+        if moved(from_pad) {
+            sticks = from_pad;
+            cockpit.keys.throttle = from_pad.throttle;
+        }
+    }
     for (pad, name) in &pads {
+        let radio = name.is_some_and(|n| is_radio(n.as_str()));
+        if !radio && (gc.pad.is_some() || cfg!(target_os = "macos")) {
+            continue;
+        }
         let get = |axis: GamepadAxis| pad.get_unclamped(axis).unwrap_or(0.0);
         let axes = Axes {
             left_x: get(GamepadAxis::LeftStickX),

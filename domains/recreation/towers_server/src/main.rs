@@ -89,6 +89,8 @@ const GRACE: Duration = Duration::from_secs(1);
 const NO_PACKETS_AFTER: Duration = Duration::from_secs(60);
 /// The seats get the game four times a second.
 const SEND_EVERY: Duration = Duration::from_millis(250);
+/// A pilot's seat gets what its drone knows this often: the cockpit's picture moves with it.
+const SEND_PILOTS_EVERY: Duration = Duration::from_millis(33);
 
 struct Args {
     speedup: f32,
@@ -456,7 +458,7 @@ fn main() {
     // The report: every 2 s, or `TOWERS_REPORT` (s) if that is set.
     let report_every =
         Duration::from_secs_f32(std::env::var("TOWERS_REPORT").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0f32));
-    let (mut last_send, mut last_report) = (Instant::now(), Instant::now());
+    let (mut last_send, mut last_report, mut last_pilots) = (Instant::now(), Instant::now(), Instant::now());
     let mut next_decision = 0.0;
     loop {
         std::thread::sleep(Duration::from_millis(20));
@@ -500,6 +502,10 @@ fn main() {
             w.game.look();
             w.expire_pilots();
             seats.send(&w);
+        }
+        if last_pilots.elapsed() >= SEND_PILOTS_EVERY {
+            last_pilots = Instant::now();
+            seats.send_pilots(&world.lock().unwrap());
         }
         let mut w = world.lock().unwrap();
         if last_report.elapsed() >= report_every || w.game.outcome.is_some() {

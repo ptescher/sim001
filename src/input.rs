@@ -5,12 +5,12 @@
 //! with platform-specific names. The F2 wizard learns the mapping by watching the sticks
 //! move, and stores it in `controls.cfg`.
 
-use crate::gc_pad::{GcPads, PadSnapshot};
 use crate::sim::Sticks;
 use bevy::input::gamepad::{AxisSettings, GamepadAxis, GamepadButton, GamepadInput, GamepadSettings};
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use visualization_pads::{GcPads, PadSnapshot};
 
 pub const CONFIG_PATH: &str = "controls.cfg";
 
@@ -833,8 +833,12 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PilotInput::load())
-            .add_systems(PreUpdate, (configure_new_gamepads, crate::gc_pad::activate_app, crate::gc_pad::poll).chain())
-            .add_systems(Update, crate::gc_pad::log_focus)
+            .add_systems(
+                PreUpdate,
+                (configure_new_gamepads, visualization_pads::gc_pad::activate_app, visualization_pads::gc_pad::poll)
+                    .chain(),
+            )
+            .add_systems(Update, visualization_pads::gc_pad::log_focus)
             .add_systems(Update, read_input.in_set(crate::SimSet::Input));
     }
 }
