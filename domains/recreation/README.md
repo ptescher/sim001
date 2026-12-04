@@ -266,11 +266,12 @@ towers_pilot --team blue --drone 2 --after 5 --for 30    # a scripted pilot: a g
 The cockpit shows the drone's nose camera full screen (the engine's FPV view, drawn from the mission's
 own place and attitude and the enemies its camera sees: no other drone, and the truth is not read) with
 a HUD: speed, height, heading, battery, in contact or out (with the time), enemies in sight, and the
-mission (the order with the tower's name, bearing and distance; the queue). Keys: W/S throttle,
-Left/Right roll, Up/Down pitch (Up pushes the stick forward: nose down), A/D yaw, Space centres the
-sticks. A gamepad is read as mode 2 (right stick roll and pitch, left stick rudder and throttle); a
-joystick whose name looks like a radio (TX15, EdgeTX, ...) as AETR channels. The TX15 mapping is the sim's
-default axes and has not been tried on a radio here. The window is on screen only with `--fly`.
+mission (the order with the tower's name, bearing and distance; the queue). The sticks
+are read by the sim's own input layer (`visualization_pads::input`): the same keys (W/S pitch, A/D
+roll, Q/E yaw, Shift/Ctrl throttle), the same gamepad mapping (mode 2; the left stick moves the
+throttle, ZL cuts it, ZR opens it) and the same `controls.cfg` for a radio, which `towers_app` points
+the cockpit at (`SIM001_CONTROLS`, the file the launcher's sim uses). F2 in the cockpit sets up a
+radio as in the sim. The bottom line says what is flying the drone and where the throttle is. The window is on screen only with `--fly`.
 
 The rules are checked by the server's tests with seat clients and no ArduPilot
 (`cargo test --release -p recreation_towers_server --bins` and `-p recreation_towers_ground`); they are

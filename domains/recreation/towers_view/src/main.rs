@@ -20,8 +20,8 @@
 //! drone: the team, a colon, the drone's number from 1) instead of a spectator's, shows the nose
 //! camera of that drone full screen with a HUD (speed, height, battery, whether the drone is in
 //! contact, and the mission with the tower's bearing and distance) and flies it by the sticks:
-//! a gamepad or a RadioMaster TX15 (a USB joystick), or the keyboard (W/S throttle, arrows roll and
-//! pitch, A/D yaw, space centres the sticks). It draws only what the drone's seat is told: the drone
+//! the keys, a gamepad or a radio, read as the sim reads them (its keys and its controls.cfg,
+//! `SIM001_CONTROLS`; F2 sets up a radio). It draws only what the drone's seat is told: the drone
 //! and the enemy drones its camera sees, and, while the drone is in contact, the map of the team in a
 //! corner. See `cockpit.rs`. A winged drone only (not the fifth of
 //! a team, the light quad), and one pilot to a drone.

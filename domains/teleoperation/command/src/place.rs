@@ -47,6 +47,12 @@ impl Place {
         self.data.join("logs/towers")
     }
 
+    /// The sim's controls file (keys, radio and gamepad mapping): the launcher runs the sim in the
+    /// data folder, so the cockpit reads the same one (`SIM001_CONTROLS`).
+    pub fn controls(&self) -> PathBuf {
+        self.data.join("controls.cfg")
+    }
+
     /// The app's assets (the map's picture of the valley), at the same place in the bundle as in
     /// the checkout.
     pub fn assets(&self) -> PathBuf {
@@ -85,6 +91,7 @@ mod tests {
         let p = Place::new(Some(home.clone()), Some(bin.clone()), Some(data.clone()));
         assert_eq!(p.program("towers_server"), (bin.join(exe("towers_server")), false));
         assert_eq!(p.logs(), data.join("logs/towers"));
+        assert_eq!(p.controls(), data.join("controls.cfg"), "the sim's, which the launcher runs there");
         assert_eq!(p.assets(), home.join("domains/teleoperation/command/assets"));
     }
 
@@ -97,6 +104,7 @@ mod tests {
         let p = Place::new(Some(home.clone()), Some(agent), None);
         assert_eq!(p.program("towers_server"), (home.join("target/release").join(exe("towers_server")), true));
         assert_eq!(p.logs(), home.join("logs/towers"));
+        assert_eq!(p.controls(), home.join("controls.cfg"), "the sim's, which runs in the checkout");
         let none = Place::new(None, None, None);
         assert!(none.home.join("Cargo.toml").exists(), "the checkout: {}", none.home.display());
     }

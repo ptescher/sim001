@@ -36,18 +36,8 @@ impl FlightMode {
     }
 }
 
-/// Pilot stick positions, normalized.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sticks {
-    /// Right positive.
-    pub roll: f32,
-    /// Stick back (nose up) positive.
-    pub pitch: f32,
-    /// Right positive.
-    pub yaw: f32,
-    /// 0..1.
-    pub throttle: f32,
-}
+/// Pilot stick positions, normalized (shared with the Towers cockpit).
+pub use visualization_pads::input::Sticks;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindSettings {
