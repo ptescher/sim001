@@ -4,8 +4,9 @@ Feature: A new game draws new places
   from a number, its seed: the same seed draws the same game, so a game can be played again.
 
   Each base is in a field big enough for a drone to take off and climb over the trees. The two
-  bases are at least 1.2 km apart. Each base has its home tower, 90 m from it towards the middle
-  of the valley.
+  bases are at least 1.2 km apart. Each base has its home tower, about 90 m from it towards the
+  middle of the valley. Every tower stands in a meadow with 65 m of open ground round it, room
+  for the drones to circle it below the treetops.
 
   A random game must still be fair, but it cannot be the same on both sides, as the valley of
   Towers is. So the towers come in [[twin]]s. Blue's base is as far from one twin as Red's base

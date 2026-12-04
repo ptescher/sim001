@@ -214,21 +214,25 @@ fn run(seat: &Seat, host: &str, tally: Option<&Tally>) {
                 let (north, east) = cognition_plan::to_local(f.home.0, f.home.1, p.lat, p.lon);
                 let vel = Vec2::new(p.vel[0], p.vel[1]);
                 let age = p.heard.elapsed().as_secs_f32() * rate;
+                let reported = Vec2::new(north, east);
                 OwnReport {
                     // Where the drone has got to since it reported (it flies on): a plan from the
                     // report's place would put the drone's entry to a tower, and its lane, behind it.
-                    at: Vec2::new(north, east) + vel * age.min(DEAD_RECKONING),
-                    alt: p.alt,
+                    at: reported + vel * age.min(DEAD_RECKONING),
+                    // Its telemetry's height is above its home; the game's is above the ground.
+                    alt: crate::above_ground(&f.game, f.first + k, p.alt, reported),
                     vel,
                     age,
                 }
             });
             seen.extend(sightings.iter().map(|s| {
                 let (north, east) = cognition_plan::to_local(f.home.0, f.home.1, s.lat, s.lon);
+                let at = Vec2::new(north, east);
                 Seen {
                     enemy: s.enemy,
-                    at: Vec2::new(north, east),
-                    alt: s.alt_amsl - f.home.2,
+                    at,
+                    // Above SITL's home, the middle of the field; the game's is above the ground.
+                    alt: s.alt_amsl - f.home.2 - f.game.map.ground_height(at),
                     vel: Vec2::new(s.speed * s.heading.to_radians().cos(), s.speed * s.heading.to_radians().sin()),
                     age: s.heard.elapsed().as_secs_f32() * rate,
                 }

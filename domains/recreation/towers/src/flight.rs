@@ -45,6 +45,11 @@ pub fn low_height(team: Team, k: usize) -> f32 {
 
 /// How far ahead along its way a drone aims, so that it follows a lane (m).
 const LOOKAHEAD: f32 = 70.0;
+/// A drone below the treetops goes no further than this (m) to climb where there is room.
+const CLIMB_REACH: f32 = 100.0;
+/// A drone that cannot aim [`LOOKAHEAD`] m on without cutting into the trees aims this much nearer
+/// at a time (m).
+const AIM_STEP: f32 = 10.0;
 /// A drone this near the end of its way (m) has arrived: it is well inside the clearing, and turns
 /// there, not in the lane.
 const ARRIVED: f32 = 35.0;
@@ -137,12 +142,16 @@ pub fn leg(map: &Map, plan: &Plan, team: Team, k: usize, pos: Vec2, alt: f32) ->
         // A drone that is still below the treetops (it has just taken off, or it was flying low)
         // climbs before it goes: in the clearing it is in, or along the lane to the nearest one.
         if alt < CLEAR {
+            // In a place with no clearings, on a circle with room round it, if it is near.
+            if let Some(at) = map.room_to_climb(pos, radius).filter(|at| at.distance(pos) <= CLIMB_REACH) {
+                return circle(at, high);
+            }
             let clearing = map.nearest_clearing(pos);
             if map.in_clearing(pos) {
                 return circle(clearing.at, high);
             }
             return match map.path(map.nearest_open(pos), clearing.at) {
-                Some(path) => Leg { orbit: false, point: ahead(&path.points, pos, LOOKAHEAD), alt: high, radius: 0.0 },
+                Some(path) => Leg { orbit: false, point: aim(map, &path.points, pos), alt: high, radius: 0.0 },
                 None => circle(plan.target, high),
             };
         }
@@ -176,7 +185,20 @@ pub fn leg(map: &Map, plan: &Plan, team: Team, k: usize, pos: Vec2, alt: f32) ->
     if n >= 2 {
         way.push(way[n - 1] + (way[n - 1] - way[n - 2]).normalize_or_zero() * LOOKAHEAD);
     }
-    Leg { orbit: false, point: ahead(&way, pos, LOOKAHEAD), alt: low_height(team, k), radius: 0.0 }
+    Leg { orbit: false, point: aim(map, &way, pos), alt: low_height(team, k), radius: 0.0 }
+}
+
+/// The point a drone at `pos` aims at along its way: [`LOOKAHEAD`] m on, or nearer, where the
+/// straight line to it would cut a corner into the trees.
+fn aim(map: &Map, way: &[Vec2], pos: Vec2) -> Vec2 {
+    let mut d = LOOKAHEAD;
+    loop {
+        let p = ahead(way, pos, d);
+        if d <= AIM_STEP || map.line_clear(pos, p) {
+            return p;
+        }
+        d -= AIM_STEP;
+    }
 }
 
 /// The direction to the right of the way's last leg.
@@ -426,5 +448,87 @@ mod tests {
         }
         // Flown low, it circles low too.
         assert!(take(&m, base, west, true).circle_low);
+    }
+}
+
+#[cfg(all(test, feature = "place"))]
+mod alpine {
+    use super::*;
+    use crate::Rules;
+    use crate::ground::WAY_CLEAR;
+
+    /// A drone that flies straight at the point of its leg, 3 m at a time, from `from` to `to` low:
+    /// the least gap it keeps to the trees' crowns while it is low, or `None` with no low way.
+    fn least_gap(map: &Map, from: Vec2, to: Vec2) -> Option<(f32, Vec2)> {
+        let g = map.ground.as_ref().unwrap();
+        let plan = take(map, from, to, true);
+        if plan.path.is_empty() {
+            return None;
+        }
+        let (mut pos, mut worst) = (from, (f32::MAX, from));
+        for _ in 0..3000 {
+            let leg = leg(map, &plan, Team::Blue, 4, pos, low_height(Team::Blue, 4));
+            if leg.orbit {
+                break;
+            }
+            pos += (leg.point - pos).clamp_length_max(3.0);
+            let gap = g.tree_gap(pos);
+            if leg.alt < CLEAR && gap < worst.0 {
+                worst = (gap, pos);
+            }
+        }
+        Some(worst)
+    }
+
+    #[test]
+    fn a_light_quad_that_follows_its_low_way_keeps_clear_of_the_trees_round_its_corners() {
+        let map = Map::new(&Rules::alpine());
+        let g = map.ground.clone().unwrap();
+        // The way that took a light quad of Red's into a tree at the edge of the woods.
+        let (gap, at) = least_gap(&map, Vec2::new(-815.0, 395.0), Vec2::new(-325.0, 185.0)).unwrap();
+        assert!(gap >= WAY_CLEAR - 1.0, "{gap:.1} m from a tree at {at}");
+        let mut ways = 0;
+        for seed in 0..3 {
+            let d = g.draw(seed);
+            for base in d.bases {
+                for t in &d.towers {
+                    if let Some((gap, at)) = least_gap(&map, base, t.at) {
+                        ways += 1;
+                        assert!(gap >= WAY_CLEAR - 1.0, "{seed}: {base} to {}: {gap:.1} m from a tree at {at}", t.name);
+                    }
+                }
+            }
+        }
+        assert!(ways >= 10, "{ways} low ways");
+    }
+
+    #[test]
+    fn a_drone_below_the_treetops_in_a_small_clearing_climbs_where_there_is_room_for_its_circle() {
+        let map = Map::new(&Rules::alpine());
+        let g = map.ground.clone().unwrap();
+        let (mut small, mut room_near) = (0, 0);
+        for i in -60..60 {
+            for j in -60..60 {
+                let pos = Vec2::new(i as f32 * 20.0, j as f32 * 20.0);
+                let depth = -g.open_distance(pos);
+                if !(5.0..40.0).contains(&depth) {
+                    continue;
+                }
+                small += 1;
+                let leg = leg(&map, &plan(&map, pos, -pos, false), Team::Red, 2, pos, 18.0);
+                let room_at = map.room_to_climb(pos, orbit_radius(Team::Red)).unwrap();
+                if room_at.distance(pos) <= CLIMB_REACH {
+                    room_near += 1;
+                    assert!(leg.orbit && leg.point == room_at, "{pos}: it climbs at {room_at}, not {leg:?}");
+                    let room = -g.open_distance(leg.point);
+                    assert!(
+                        room >= leg.radius + crate::ground::CLIMB_ROOM,
+                        "{pos}: {room} m of room for {}",
+                        leg.radius
+                    );
+                }
+            }
+        }
+        assert!(room_near >= small / 10, "{room_near} of {small} small clearings have room near");
     }
 }

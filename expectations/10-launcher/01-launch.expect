@@ -14,8 +14,8 @@ Feature: Launching
   place has a picture. The Alpine Valley has a ski town with a chairlift up the slope behind it.
   ALPINE WINTER is the same valley on a December afternoon: snow, the sun behind the peaks, and
   the houses lit up for the holidays. The other places are real ones, from their map packs. A game
-  of Towers is played in a valley of its own, so TOWERS shows a picture of it, and there is no
-  place to pick.
+  of Towers is played in the valley made for it, THE VALLEY OF TOWERS, or in the Alpine Valley, in
+  summer or in winter ([[Towers in the Alpine Valley]]), so TOWERS shows a picture of each.
 
   [[Running and stopping a program]] tells you what LAUNCH does next.
 
@@ -110,10 +110,16 @@ Feature: Launching
     When the pilot launches
     Then the place of the started program is the Alpine Valley in winter
 
-  Expectation: TOWERS shows the valley of the game, with no place to pick
+  Expectation: TOWERS shows the places of the game
     Given the place pictures are the places
     When the launch target is TOWERS
-    Then the place pictures are the valley of Towers
+    Then the place pictures are the places of Towers
+
+  Expectation: ALPINE WINTER picks the Alpine Valley in winter for the game
+    Given the launch target is TOWERS
+    And the Towers place choice is THE VALLEY OF TOWERS
+    When the Towers place choice is ALPINE WINTER
+    Then the Towers place choice is ALPINE WINTER
 
   Expectation: RAY TRACING goes to the program
     Given the ray tracing choice is on
@@ -164,6 +170,18 @@ Feature: Launching
     When the pilot launches
     Then the program in the log is the Towers game
     And the seat of the started game is the pilot of the second Blue drone
+
+  Expectation: The place of the game goes to the Towers game
+    In the Alpine Valley the towers and both bases are somewhere new each game, and nobody knows
+    where until a drone finds them.
+
+    Given the launch target is TOWERS
+    And the Towers seat is PILOT
+    And the Towers place choice is ALPINE WINTER
+    When the pilot launches
+    Then the program in the log is the Towers game
+    And the seat of the started game is the pilot of the second Blue drone
+    And the place of the started game is the Alpine Valley in winter
 
   Expectation: SPECTATOR shows a game of two computer commanders with no fog
     Given the launch target is TOWERS

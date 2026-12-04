@@ -6,6 +6,13 @@ use simulation_physics::FlightState;
 
 /// `home` is the world position that SITL's origin (NED, 0 0 0) sits at: the pilot box, on the ground.
 pub fn sensor_json(s: &FlightState, wind: Vec3, rc: &[u16; 8], home: Vec3) -> String {
+    sensor_json_with_range(s, wind, rc, home, None)
+}
+
+/// The same, with a rangefinder that looks down: `range` is its reading (m), SITL's `rng_1` (an
+/// ArduPilot rangefinder of type 100, `RNGFND1_TYPE`). With none, the packet has no `rng_1` and
+/// ArduPilot's SITL rangefinder has no data.
+pub fn sensor_json_with_range(s: &FlightState, wind: Vec3, rc: &[u16; 8], home: Vec3, range: Option<f32>) -> String {
     // World (+X east, +Y up, -Z north) -> NED.
     let ned = |v: Vec3| [-v.z, v.x, -v.y];
     let pos = ned(s.pos - home);
@@ -32,7 +39,7 @@ pub fn sensor_json(s: &FlightState, wind: Vec3, rc: &[u16; 8], home: Vec3) -> St
         "\n{{\"timestamp\":{:.6},\"imu\":{{\"gyro\":[{:.6},{:.6},{:.6}],\"accel_body\":[{:.5},{:.5},{:.5}]}},\
 \"position\":[{:.4},{:.4},{:.4}],\"quaternion\":[{:.7},{:.7},{:.7},{:.7}],\"velocity\":[{:.5},{:.5},{:.5}],\
 \"airspeed\":{:.4},\"velocity_wind\":[{:.4},{:.4},{:.4}],\"battery\":{{\"voltage\":{:.3},\"current\":{:.3}}},\
-\"rc\":{{{}}}}}\n",
+{}\"rc\":{{{}}}}}\n",
         s.time,
         gyro[0],
         gyro[1],
@@ -56,6 +63,7 @@ pub fn sensor_json(s: &FlightState, wind: Vec3, rc: &[u16; 8], home: Vec3) -> St
         wind[2],
         s.voltage,
         s.current,
+        range.map_or(String::new(), |r| format!("\"rng_1\":{r:.3},")),
         rc_json
     )
 }
@@ -72,6 +80,16 @@ mod tests {
         let json = sensor_json(&s, Vec3::ZERO, &[1500, 1500, 1000, 1500, 1100, 1500, 1500, 1165], s.pos);
         assert!(json.contains("\"position\":[-0.0000,0.0000,-0.0000]"), "{json}");
         assert!(json.contains("\"rc_8\":1165") && json.contains("\"rc_5\":1100"), "{json}");
+        assert!(json.starts_with('\n') && json.ends_with("}\n"));
+        assert!(!json.contains("rng_1"), "no rangefinder: {json}");
+    }
+
+    #[test]
+    fn a_rangefinder_reads_the_height_above_the_ground() {
+        let p = (simulation_aircraft::find("t1s-ranger").unwrap().params)();
+        let s = FlightState::new(&p, &Start { pos: Vec3::new(0.0, 30.0, 0.0), heading: 0.0 });
+        let json = sensor_json_with_range(&s, Vec3::ZERO, &[1500; 8], Vec3::ZERO, Some(17.25));
+        assert!(json.contains("\"rng_1\":17.250"), "{json}");
         assert!(json.starts_with('\n') && json.ends_with("}\n"));
     }
 }

@@ -25,7 +25,8 @@ use glam::Vec2;
 use std::sync::Arc;
 
 /// On a place's ground: a home tower stands this far from its base, towards the centre of the field
-/// (m), and a point this far into the open ground is in a clearing (m).
+/// (m), or at the nearest open ground with room round it, and a point this far into the open
+/// ground is in a clearing (m).
 const HOME_FROM_BASE: f32 = 90.0;
 const CIRCLE_ROOM: f32 = 30.0;
 
@@ -191,6 +192,14 @@ pub struct TreeSpot {
     pub at: Vec2,
     pub height: f32,
     pub conifer: bool,
+}
+
+impl TreeSpot {
+    /// How far the tree's trunk and crown reach out from where it stands (m), as the 3D view grows
+    /// them (`visualization_world::terrain::obstacles`).
+    pub fn crown(&self) -> f32 {
+        self.height * if self.conifer { 0.18 } else { 0.26 }
+    }
 }
 
 /// A way along the lanes: where to fly, and which lane it is.
@@ -422,7 +431,9 @@ impl Map {
     pub fn alpine(rules: &Rules, ground: Arc<Ground>) -> Map {
         let draw = ground.draw(rules.draw);
         let bases = draw.bases;
-        let home = |b: Vec2| ground.nearest_open_by(b - b.normalize_or_zero() * HOME_FROM_BASE, 20.0);
+        // With room for a drone's circle round it, as a drawn tower has.
+        let home =
+            |b: Vec2| ground.nearest_open_by(b - b.normalize_or_zero() * HOME_FROM_BASE, crate::ground::TOWER_OPEN);
         let spec = |name: &str, kind, at, holder| TowerSpec { name: name.to_string(), kind, at, holder };
         let mut towers = vec![spec("Blue home", Kind::Fort, home(bases[0]), Some(Team::Blue))];
         towers.extend(draw.towers.iter().map(|t| spec(&t.name, t.kind, t.at, None)));
@@ -485,6 +496,12 @@ impl Map {
             .fold(f32::MAX, f32::min)
     }
 
+    /// Does the line from `a` to `b` keep a low drone clear of the trees? In the valley of Towers
+    /// any line along a lane does; elsewhere it keeps [`crate::ground::WAY_CLEAR`] from them.
+    pub fn line_clear(&self, a: Vec2, b: Vec2) -> bool {
+        self.ground.as_ref().is_none_or(|g| g.line_clear(a, b))
+    }
+
     /// Is the line from `a` to `b` open ground all the way? A team sees a low drone only along
     /// such a line.
     pub fn line_open(&self, a: Vec2, b: Vec2) -> bool {
@@ -493,6 +510,20 @@ impl Map {
         }
         let n = ((a.distance(b) / 4.0).ceil() as usize).max(1);
         (0..=n).all(|i| self.open(a.lerp(b, i as f32 / n as f32)))
+    }
+
+    /// How far the open ground reaches round `p` (m), in a place with no clearings. `None` in the
+    /// valley of Towers, whose clearings are made for the drones' circles.
+    pub fn room(&self, p: Vec2) -> Option<f32> {
+        self.ground.as_ref().map(|g| -g.open_distance(p))
+    }
+
+    /// Where a drone at `p` below the treetops climbs on a circle of `radius`, in a place with no
+    /// clearings: the nearest open ground with room for the circle ([`crate::ground::CLIMB_ROOM`]).
+    /// `None` in the valley of Towers, whose clearings have the room.
+    pub fn room_to_climb(&self, p: Vec2, radius: f32) -> Option<Vec2> {
+        let g = self.ground.as_ref()?;
+        Some(g.nearest_open_by(p, radius + crate::ground::CLIMB_ROOM))
     }
 
     /// The clearing nearest `p`: its middle and its radius.
@@ -603,6 +634,13 @@ impl Map {
             points.push(*pts.last().unwrap());
         }
         Some(Path { points, lane })
+    }
+
+    /// The height of the ground at `p` above the middle of the field (m): the heights of a place
+    /// (the Alpine Valley), and 0 on the flat floor of the valley of Towers. The game's heights
+    /// are above the ground; ArduPilot's are above its home, the ground at its base.
+    pub fn ground_height(&self, p: Vec2) -> f32 {
+        self.ground.as_ref().map_or(0.0, |g| g.height(p))
     }
 
     /// How tall the mountains are at `p` (m): 0 on the field, and up to [`MOUNTAIN_HEIGHT`] at its edge.
@@ -908,6 +946,27 @@ fn hash(ix: i32, iz: i32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ground_of_the_valley_of_towers_is_flat() {
+        let m = Map::new(&crate::Rules::default());
+        for p in [Vec2::ZERO, Vec2::new(-520.0, 20.0), Vec2::new(300.0, -400.0)] {
+            assert_eq!(m.ground_height(p), 0.0);
+        }
+    }
+
+    #[cfg(feature = "place")]
+    #[test]
+    fn the_ground_of_the_alpine_valley_is_its_heights() {
+        let m = Map::new(&crate::Rules::alpine());
+        let g = m.ground.clone().unwrap();
+        let heights: Vec<f32> = m.bases.iter().map(|&b| m.ground_height(b)).collect();
+        assert_eq!(heights, m.bases.iter().map(|&b| g.height(b)).collect::<Vec<_>>());
+        // The floor of the valley is not flat.
+        let spread = (0..40).map(|k| m.ground_height(Vec2::from_angle(k as f32 * 0.157) * 900.0));
+        let (lo, hi) = spread.fold((f32::MAX, f32::MIN), |(lo, hi), h| (lo.min(h), hi.max(h)));
+        assert!(hi - lo > 5.0, "the ground 900 m out is {lo} to {hi} m");
+    }
 
     fn map() -> Map {
         Map::new(&Rules::default())

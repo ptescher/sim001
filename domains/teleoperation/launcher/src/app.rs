@@ -68,6 +68,8 @@ pub struct Choices {
     pub cameras: bool,
     /// Towers: your seat.
     pub seat: TowersSeat,
+    /// Towers: where the game is played.
+    pub towers_place: TowersPlace,
 }
 
 /// Towers: the seat you take in the game.
@@ -79,6 +81,48 @@ pub enum TowersSeat {
     Pilot,
     /// The whole game of two computer commanders, with no fog.
     Spectator,
+}
+
+/// Towers: where the game is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TowersPlace {
+    /// The valley made for the game.
+    Valley,
+    /// The Alpine Valley, in summer.
+    Alpine,
+    /// The Alpine Valley, in winter.
+    AlpineWinter,
+}
+
+impl TowersPlace {
+    pub const ALL: [TowersPlace; 3] = [TowersPlace::Valley, TowersPlace::Alpine, TowersPlace::AlpineWinter];
+
+    /// Its name under Place.
+    pub fn name(self) -> &'static str {
+        match self {
+            TowersPlace::Valley => "THE VALLEY OF TOWERS",
+            TowersPlace::Alpine => "ALPINE VALLEY",
+            TowersPlace::AlpineWinter => "ALPINE WINTER",
+        }
+    }
+
+    /// Its picture's id under Place.
+    pub fn id(self) -> &'static str {
+        match self {
+            TowersPlace::Valley => "place-towers",
+            TowersPlace::Alpine => "towers-alpine",
+            TowersPlace::AlpineWinter => "towers-winter",
+        }
+    }
+
+    /// The commander app's `--place` (none for the valley of Towers, the app's own default).
+    fn arg(self) -> Option<&'static str> {
+        match self {
+            TowersPlace::Valley => None,
+            TowersPlace::Alpine => Some("alpine"),
+            TowersPlace::AlpineWinter => Some("alpine-winter"),
+        }
+    }
 }
 
 /// The planes with a flight controller that the sim can fly, by `--aircraft` id and name.
@@ -105,6 +149,7 @@ impl Default for Choices {
             red_computer: true,
             cameras: true,
             seat: TowersSeat::Commander,
+            towers_place: TowersPlace::Valley,
         }
     }
 }
@@ -163,19 +208,24 @@ impl Choices {
     }
 
     /// The commander app's: a game of your own, with Blue yours; or the cockpit of the second Blue
-    /// drone, or the whole game, in a game of two computer commanders.
+    /// drone, or the whole game, in a game of two computer commanders. Then where it is played.
     pub fn towers_args(&self) -> Vec<String> {
-        match self.seat {
-            TowersSeat::Pilot => return vec!["--fly".into(), "blue:2".into()],
-            TowersSeat::Spectator => return ["--serve", "--spectate", "--no-cameras"].map(String::from).into(),
-            TowersSeat::Commander => {}
-        }
-        let mut a: Vec<String> = vec!["--serve".into()];
-        if !self.red_computer {
-            a.extend(["--red".into(), "nobody".into()]);
-        }
-        if !self.cameras {
-            a.push("--no-cameras".into());
+        let mut a: Vec<String> = match self.seat {
+            TowersSeat::Pilot => vec!["--fly".into(), "blue:2".into()],
+            TowersSeat::Spectator => ["--serve", "--spectate", "--no-cameras"].map(String::from).into(),
+            TowersSeat::Commander => {
+                let mut a: Vec<String> = vec!["--serve".into()];
+                if !self.red_computer {
+                    a.extend(["--red".into(), "nobody".into()]);
+                }
+                if !self.cameras {
+                    a.push("--no-cameras".into());
+                }
+                a
+            }
+        };
+        if let Some(place) = self.towers_place.arg() {
+            a.extend(["--place".into(), place.into()]);
         }
         a
     }
@@ -236,11 +286,11 @@ pub struct PlaceTile {
 }
 
 /// The pictures under Place: the Alpine Valley in summer and in winter and each real place (`maps`), or,
-/// for TOWERS, the game's own valley.
+/// for TOWERS, the places the game is played in.
 pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
     let tile = |name: &str, id: &str| PlaceTile { name: name.into(), id: id.into() };
     if target == Target::Towers {
-        return vec![tile("THE VALLEY OF TOWERS", "place-towers")];
+        return TowersPlace::ALL.iter().map(|p| tile(p.name(), p.id())).collect();
     }
     let mut t = vec![tile("ALPINE VALLEY", "map-none"), tile("ALPINE WINTER", "scene-winter")];
     t.extend(maps.iter().map(|m| PlaceTile { name: m.to_uppercase(), id: format!("map-{m}") }));
@@ -258,6 +308,8 @@ fn picture(id: &str) -> Option<Arc<Image>> {
             ("map-cypress", jpeg(include_bytes!("../assets/places/cypress.jpg"))),
             ("map-berkeley", jpeg(include_bytes!("../assets/places/berkeley.jpg"))),
             ("place-towers", jpeg(include_bytes!("../assets/places/towers.jpg"))),
+            ("towers-alpine", jpeg(include_bytes!("../assets/places/valley.jpg"))),
+            ("towers-winter", jpeg(include_bytes!("../assets/places/winter.jpg"))),
         ])
     });
     all.get(id).cloned()
@@ -694,12 +746,13 @@ impl Launcher {
             )
     }
 
-    /// The pictures under Place. TOWERS's one picture, its valley, is not a choice.
+    /// The pictures under Place: for TOWERS, the places of the game.
     fn place_pictures(&self, cx: &mut Context<Self>) -> Div {
         let mut tiles = row().items_start();
+        let towers = self.choices.target == Target::Towers;
         for t in self.place_tiles() {
             let on = match t.id.as_str() {
-                "place-towers" => true,
+                _ if towers => self.choices.towers_place.id() == t.id,
                 "map-none" => self.choices.map.is_none() && self.choices.scene == "valley",
                 "scene-winter" => self.choices.map.is_none() && self.choices.scene == "winter",
                 id => self.choices.map.as_deref() == id.strip_prefix("map-"),
@@ -707,8 +760,12 @@ impl Launcher {
             let id = t.id.clone();
             tiles = tiles.child(tile(&t.id, &t.name, on).on_click(cx.listener(move |this, _, _, cx| {
                 let c = &mut this.choices;
+                if let Some(p) = TowersPlace::ALL.into_iter().find(|p| p.id() == id) {
+                    c.towers_place = p;
+                    cx.notify();
+                    return;
+                }
                 match id.as_str() {
-                    "place-towers" => {}
                     "map-none" => (c.map, c.scene) = (None, "valley"),
                     "scene-winter" => (c.map, c.scene) = (None, "winter"),
                     m => c.map = m.strip_prefix("map-").map(str::to_string),
@@ -725,7 +782,7 @@ impl Launcher {
         let target = self.choices.target;
         let explain = match (target, fc) {
             (Target::Towers, _) => {
-                "Two teams of five drones fight for five radio towers in a valley with a forest. You command Blue from the map: click a drone, then a tower, and LOW sends it along the lanes under the trees. Starts a game server with ten ArduPlane drones. From source, it needs the AGENT build of ArduPlane; the app has it."
+                "Two teams of five drones fight for radio towers. In THE VALLEY OF TOWERS there are five, known from the start; in the Alpine Valley, summer or winter, there are nine, and they and both bases are somewhere new each game, found by scouting. You command Blue from the map: click a drone, then a tower, and LOW sends it under the treetops. Starts a game server with ten ArduPlane drones. From source, it needs the AGENT build of ArduPlane; the app has it."
             }
             (Target::Sim, true) => {
                 "The T1-S VTOL. The sim starts its own ArduPilot (native build or Docker); fly it with your radio."
@@ -1114,15 +1171,32 @@ mod tests {
     }
 
     #[test]
-    fn towers_shows_its_valley_and_the_others_every_place() {
+    fn towers_shows_its_places_and_the_others_every_place() {
         let maps = vec!["berkeley".to_string(), "cypress".to_string()];
         let names = |t| place_tiles(t, &maps).into_iter().map(|p| p.name).collect::<Vec<_>>();
         let every = ["ALPINE VALLEY", "ALPINE WINTER", "BERKELEY", "CYPRESS"];
         assert_eq!(names(Target::Station), every);
         assert_eq!(names(Target::Sim), every);
-        assert_eq!(names(Target::Towers), ["THE VALLEY OF TOWERS"]);
+        assert_eq!(names(Target::Towers), ["THE VALLEY OF TOWERS", "ALPINE VALLEY", "ALPINE WINTER"]);
         let ids: Vec<String> = place_tiles(Target::Sim, &maps).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["map-none", "scene-winter", "map-berkeley", "map-cypress"]);
+        let ids: Vec<String> = place_tiles(Target::Towers, &maps).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["place-towers", "towers-alpine", "towers-winter"]);
+        assert!(ids.iter().all(|id| picture(id).is_some()), "each place of Towers has its picture");
+    }
+
+    #[test]
+    fn the_place_of_towers_goes_to_the_game_in_every_seat() {
+        let towers = |seat, towers_place| Choices { target: Target::Towers, seat, towers_place, ..Choices::default() };
+        assert_eq!(Choices::default().towers_place, TowersPlace::Valley);
+        let winter = TowersPlace::AlpineWinter;
+        assert_eq!(towers(TowersSeat::Pilot, winter).towers_args(), ["--fly", "blue:2", "--place", "alpine-winter"]);
+        assert_eq!(towers(TowersSeat::Commander, TowersPlace::Alpine).towers_args(), ["--serve", "--place", "alpine"]);
+        assert_eq!(
+            towers(TowersSeat::Spectator, winter).towers_args(),
+            ["--serve", "--spectate", "--no-cameras", "--place", "alpine-winter"]
+        );
+        assert_eq!(towers(TowersSeat::Pilot, TowersPlace::Valley).towers_args(), ["--fly", "blue:2"]);
     }
 
     #[test]

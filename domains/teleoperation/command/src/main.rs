@@ -7,6 +7,7 @@
 //!   cargo run --release -- --serve --no-cameras      the same, with no 3D view and no pictures from the drones
 //!   cargo run --release -- --serve --spectate        watch two computer commanders play, with no fog
 //!   cargo run --release -- --fly blue:2              fly the second Blue drone in a game of two computer commanders
+//!   cargo run --release -- --fly blue:2 --place alpine-winter   the same, in the Alpine Valley in winter
 
 mod bench;
 mod cameras;
@@ -40,6 +41,10 @@ towers_app [options]
   --spectate         watch the whole game, with no fog (with --serve, both teams are computer commanders)
   --fly TEAM:N       fly drone N of TEAM (blue:2 is the second Blue drone, a winged one) from its cockpit, in a
                      game of its own where a computer commands each team; the game stops when the cockpit closes
+  --place PLACE      with --serve or --fly: where the game is played: valley (the valley of Towers, the
+                     default), alpine or alpine-winter (the Alpine Valley in summer or in winter, where
+                     the towers and both bases are somewhere new each game, found by scouting)
+  --draw N           with --place alpine...: the game drawn from N, the same each time (default: a new one)
   --red X, --blue X  with --serve: who commands the other team: computer (default) or nobody
   --speedup N        with --serve: how fast the drones' time runs (default 1)
   --no-cameras       no 3D battlefield and no pictures from the drones' cameras (with --serve, no 3D view)
@@ -57,15 +62,15 @@ towers_app [options]
 
 /// `--fly`: starts a game of two computer commanders on a free port, flies drone `fly` from the
 /// cockpit, and stops the game when the cockpit closes. Returns the exit code.
-fn fly_game(fly: &str, speedup: &str) -> i32 {
+fn fly_game(fly: &str, speedup: &str, rules: &recreation_towers::Rules) -> i32 {
     if let Err(e) = server::build(true) {
         eprintln!("{e}");
         return 2;
     }
     let port = server::free_port(PORT).to_string();
-    let args = server::fly_server_args(Some(&port), speedup);
+    let args = server::fly_server_args(Some(&port), speedup, &server::place_args(rules));
     // No hidden 3D view: nobody watches the drones' cameras, and the cockpit draws its own valley.
-    let server = match server::Server::start(&args, false) {
+    let server = match server::Server::start(&args, false, rules) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
@@ -73,7 +78,7 @@ fn fly_game(fly: &str, speedup: &str) -> i32 {
         }
     };
     println!("game server started ({}); its log is logs/towers/server.log", args.join(" "));
-    let code = match server::fly(fly, Some(&port)) {
+    let code = match server::fly(fly, Some(&port), rules) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
@@ -98,9 +103,20 @@ fn main() {
         Join::Command(team)
     };
     let expect = flag("--expect");
+    // Where the game is played, and which game there it is.
+    let draw = arg("--draw").map(|d| {
+        d.parse().unwrap_or_else(|_| {
+            eprintln!("--draw {d}: a number");
+            std::process::exit(2);
+        })
+    });
+    let rules = server::game_rules(arg("--place").as_deref(), draw).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
     // A pilot's game: a computer commands each team, and the cockpit is the only window.
     if let Some(fly) = arg("--fly") {
-        std::process::exit(fly_game(&fly, arg("--speedup").as_deref().unwrap_or("1")));
+        std::process::exit(fly_game(&fly, arg("--speedup").as_deref().unwrap_or("1"), &rules));
     }
     if expect && arg("--platform").is_some_and(|p| p == "field") {
         let suite = args
@@ -135,6 +151,7 @@ fn main() {
     if let Some(port) = own_port {
         server_args.extend(["--seat-port".to_string(), port.to_string()]);
     }
+    server_args.extend(server::place_args(&rules));
     if expect {
         // The tests play a practice game: nothing of Red's gets in the way of what they check.
         server_args[3] = "nobody".into();
@@ -144,11 +161,11 @@ fn main() {
             eprintln!("{e}");
             std::process::exit(2);
         }
-        if cameras_on && let Err(e) = server::ensure_map(&ground::assets_dir()) {
+        if cameras_on && let Err(e) = server::ensure_map(&rules) {
             // The map still works, on the plain ground.
             eprintln!("{e}");
         }
-        match server::Server::start(&server_args, cameras_on) {
+        match server::Server::start(&server_args, cameras_on, &rules) {
             Ok(s) => Arc::new(Mutex::new(Some(s))),
             Err(e) => {
                 eprintln!("{e}");
@@ -204,11 +221,12 @@ fn main() {
             server: server.clone().unwrap(),
             server_args: server_args.clone(),
             cameras: cameras_on,
+            rules,
         }
     });
 
     // The picture of the valley under the map, if it has been exported.
-    let ground = ground::Ground::load(&ground::assets_dir()).map(Arc::new);
+    let ground = ground::Ground::load(&server::map_dir(&rules)).map(Arc::new);
     let stop = server.clone();
     Application::new().run(move |cx: &mut App| {
         // The server (and its drones) stop with the app.

@@ -124,6 +124,28 @@ pub fn bank_limit(class: recreation_towers::Class) -> Option<f32> {
 
 /// The heavy drone's bank limit (degrees).
 pub const HEAVY_BANK: f32 = 45.0;
+/// The heavy drone's cruise speed (m/s, `t2-cruza.parm`).
+pub const HEAVY_CRUISE: f32 = 20.0;
+
+/// How far out a drone of `class` flies a circle it is told to fly `radius` m out: the executor
+/// flies at least a turn radius at its cruise speed and 85 % of its bank limit, and a tenth more.
+pub fn flown_radius(class: recreation_towers::Class, radius: f32) -> f32 {
+    match bank_limit(class) {
+        Some(bank) => radius.max(1.1 * HEAVY_CRUISE * HEAVY_CRUISE / (9.80665 * (0.85 * bank).to_radians().tan())),
+        None => radius,
+    }
+}
+
+/// A drone of `class` circles low only where the open ground reaches this much further than its
+/// circle (m): a tree's crown reaches up to 8 m into the open ground, and a plane strays a few
+/// metres off its circle. The heavy strays further: on SITL, told to circle 57 m out, it flew 81 m
+/// out on one side of a meadow 72 m round.
+fn circle_room(class: recreation_towers::Class) -> f32 {
+    match class {
+        recreation_towers::Class::Heavy => 35.0,
+        _ => 13.0,
+    }
+}
 
 /// A drone this high (m) that flies high is up over the trees.
 const UP_THERE: f32 = 42.0;
@@ -367,11 +389,15 @@ impl Ground {
                     None => (Order::Home, w.game.rules.link_timeout),
                 };
                 plan.ttl = plan_ttl(&w.game.rules, after);
-                sends.plans.push((k, plan));
                 d.standing_id = d.standing_id.wrapping_add(1).max(1);
                 let mut standing =
                     standing_for(w.game, i, order, then, &plan, (self.home.0, self.home.1), d.standing_id);
                 standing.ttl = after;
+                // The drone flies heights above its home; the game's are above the ground.
+                let home = (self.home.0, self.home.1);
+                let (plan, standing) =
+                    (to_home_heights(w.game, i, plan, home), to_home_heights(w.game, i, standing, home));
+                sends.plans.push((k, plan));
                 if !same_standing(d.standing.as_ref(), &standing) {
                     sends.standings.push((k, standing));
                 } else {
@@ -388,7 +414,8 @@ impl Ground {
                 .enumerate()
                 .map(|(j, d)| Craft {
                     id: j as u8 + 1,
-                    pos: Vec3::new(d.at.x, d.at.y, -d.alt),
+                    // Above the middle of the field (SITL's home), not the ground.
+                    pos: Vec3::new(d.at.x, d.at.y, -(d.alt + w.game.map.ground_height(d.at))),
                     vel: Vec3::new(d.vel.x, d.vel.y, 0.0),
                     flying: d.phase == Phase::Flying,
                 })
@@ -486,9 +513,14 @@ pub fn leg_for(game: &Game, i: usize, order: Order, low: bool) -> flight::Leg {
         let alt = if low { flight::low_height(team, k) } else { flight::orbit_height(team, k) };
         flight::Leg { orbit: false, point: d.at, alt, radius: 0.0 }
     } else {
+        // A drone whose circle is wider than the meadow round the tower (a heavy one in a small
+        // meadow of the Alpine Valley) circles it over the trees.
+        let room = game.map.room(target);
+        let fits = room.is_none_or(|r| r >= flown_radius(d.class, flight::orbit_radius(team)) + circle_room(d.class));
         let plan = match order {
-            // A drone sent to take a tower circles it low, however it gets there.
-            Order::Take(_) => flight::take(&game.map, d.at, target, low),
+            // A drone sent to take a tower circles it low, however it gets there, if it fits.
+            Order::Take(_) if fits => flight::take(&game.map, d.at, target, low),
+            Order::Take(_) => flight::plan(&game.map, d.at, target, false),
             _ => flight::plan(&game.map, d.at, target, low),
         };
         let leg = flight::leg(&game.map, &plan, team, k, d.at, d.alt);
@@ -527,6 +559,35 @@ pub fn standing_for(
     plan_for(game, i, then, false, home, id)
 }
 
+/// The height of the ground at drone `i`'s home (its spot at its base, where ArduPilot
+/// set its home), m above the middle of the field.
+fn home_ground(game: &Game, i: usize) -> f32 {
+    let d = &game.drones[i];
+    game.map.ground_height(recreation_towers::base_spot(&game.rules, d.team, i % game.rules.drones))
+}
+
+/// The height above drone `i`'s home that flies it `alt` above the ground, on its way to `point`:
+/// above the higher ground of where it is and where it goes, so that it climbs before a rise and
+/// comes down after it. The game's heights are above the ground; ArduPilot's above its home. In the
+/// valley of Towers the ground is flat, and the two are the same.
+pub fn above_home(game: &Game, i: usize, alt: f32, point: glam::Vec2) -> f32 {
+    let m = &game.map;
+    alt + m.ground_height(point).max(m.ground_height(game.drones[i].at)) - home_ground(game, i)
+}
+
+/// `plan`, worked out in the game's heights above the ground, in the heights ArduPilot flies:
+/// above drone `i`'s home ([`above_home`] at the plan's point; `home` is SITL's).
+pub fn to_home_heights(game: &Game, i: usize, plan: WirePlan, home: (f64, f64)) -> WirePlan {
+    let (north, east) = cognition_plan::to_local(home.0, home.1, plan.lat, plan.lon);
+    WirePlan { alt: above_home(game, i, plan.alt, glam::Vec2::new(north, east)), ..plan }
+}
+
+/// How high above the ground at `at` drone `i` is, at `alt` above its home: a height in its
+/// telemetry, in the game's terms.
+pub fn above_ground(game: &Game, i: usize, alt: f32, at: glam::Vec2) -> f32 {
+    alt + home_ground(game, i) - game.map.ground_height(at)
+}
+
 /// The plan for drone `i` (its index in the game) to carry out `order`, flown `low` or high, with
 /// home at (`lat`, `lon`).
 pub fn plan_for(game: &Game, i: usize, order: Order, low: bool, home: (f64, f64), id: u16) -> WirePlan {
@@ -545,6 +606,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn in_a_small_meadow_a_heavy_drone_takes_a_tower_over_the_trees_and_the_others_low() {
+        use recreation_towers::{Class, Rules, Team};
+        let mut game = Game::new(Rules { draw: 3, ..Rules::alpine() });
+        let g = game.map.ground.clone().unwrap();
+        let (heavy, standard) = (game.drone(Team::Red, 3), game.drone(Team::Red, 0));
+        assert_eq!((game.drones[heavy].class, game.drones[standard].class), (Class::Heavy, Class::Standard));
+        let drawn = || 0..game.towers.len();
+        // A meadow 70 to 92 m round: on SITL a heavy circling 57 m out in a meadow 72 m round
+        // strayed 81 m out, into the trees.
+        let small = drawn()
+            .find(|&t| (70.0..92.0).contains(&-g.open_distance(game.towers[t].at)))
+            .expect("a meadow just big enough for the circle on paper");
+        // Both low beside the tower, on the way to it.
+        for i in [heavy, standard] {
+            game.drones[i].at = game.towers[small].at + glam::Vec2::new(30.0, 0.0);
+            game.drones[i].alt = 18.0;
+            game.drones[i].phase = Phase::Flying;
+        }
+        let leg = leg_for(&game, heavy, Order::Take(small), true);
+        assert!(leg.alt >= game.rules.treetop, "the heavy flies over the trees: {leg:?}");
+        let leg = leg_for(&game, standard, Order::Take(small), true);
+        assert!(leg.alt < game.rules.treetop, "the standard flies low: {leg:?}");
+        // In a meadow with room for its wide circle, the heavy takes it low.
+        let big = drawn().find(|&t| -g.open_distance(game.towers[t].at) >= 95.0);
+        if let Some(big) = big {
+            game.drones[heavy].at = game.towers[big].at + glam::Vec2::new(30.0, 0.0);
+            assert!(leg_for(&game, heavy, Order::Take(big), true).alt < game.rules.treetop);
+        }
+    }
+
+    #[test]
+    fn a_plan_goes_to_the_drone_in_heights_above_its_home() {
+        let game = Game::new(recreation_towers::Rules { draw: 3, ..recreation_towers::Rules::alpine() });
+        let home = (47.0, 8.0);
+        let tower = game.towers.iter().position(|t| t.holder.is_none()).unwrap();
+        let plan = plan_for(&game, 0, Order::Take(tower), false, home, 1);
+        let sent = to_home_heights(&game, 0, plan, home);
+        let (north, east) = cognition_plan::to_local(home.0, home.1, plan.lat, plan.lon);
+        assert!((sent.alt - above_home(&game, 0, plan.alt, glam::Vec2::new(north, east))).abs() < 1e-3);
+        assert_eq!(WirePlan { alt: plan.alt, ..sent }, plan, "only the height changes");
+    }
+
+    #[test]
+    fn in_the_valley_of_towers_a_height_above_the_ground_is_a_height_above_home() {
+        let game = Game::new(recreation_towers::Rules::default());
+        let p = glam::Vec2::new(100.0, 50.0);
+        assert_eq!(above_home(&game, 0, 18.0, p), 18.0);
+        assert_eq!(above_ground(&game, 0, 18.0, p), 18.0);
+    }
+
+    #[test]
+    fn in_the_alpine_valley_a_drone_flies_its_height_above_the_higher_ground_of_where_it_is_and_where_it_goes() {
+        let game = Game::new(recreation_towers::Rules { draw: 3, ..recreation_towers::Rules::alpine() });
+        let m = &game.map;
+        let d = &game.drones[0];
+        let home = m.ground_height(recreation_towers::base_spot(&game.rules, d.team, 0));
+        let here = m.ground_height(d.at);
+        let by_ground = |hi: bool| {
+            let towers = game.towers.iter().map(|t| t.at);
+            let pick = |a: &glam::Vec2, b: &glam::Vec2| m.ground_height(*a).total_cmp(&m.ground_height(*b));
+            if hi { towers.max_by(pick) } else { towers.min_by(pick) }.unwrap()
+        };
+        let (up, down) = (by_ground(true), by_ground(false));
+        assert!(m.ground_height(up) > here && m.ground_height(down) < here, "a draw with hills both ways");
+        // Up the valley: above the ground where it goes; down it: above the ground where it is.
+        assert_eq!(above_home(&game, 0, 18.0, up), 18.0 + m.ground_height(up) - home);
+        assert_eq!(above_home(&game, 0, 18.0, down), 18.0 + here - home);
+        // A report of its height above home, at a place, is that much above the ground there.
+        assert_eq!(above_ground(&game, 0, 30.0, up), 30.0 + home - m.ground_height(up));
+    }
+
+    #[test]
     fn a_plan_is_good_for_the_rest_of_the_game_so_a_drone_in_a_shadow_keeps_its_orbit() {
         let rules = recreation_towers::Rules::default();
         // The plans go out every second, and the drone is in an enemy tower's shadow for a minute
@@ -557,7 +690,6 @@ mod tests {
     }
 
     /// `AIRSPEED_CRUISE` of `ardupilot/t2-cruza.parm` (m/s).
-    const HEAVY_CRUISE: f32 = 20.0;
 
     #[test]
     fn the_heavy_drone_cruises_at_the_speed_the_tests_assume() {
@@ -579,7 +711,7 @@ mod tests {
         assert!(HEAVY_CRUISE / stall >= 1.25, "{stall} m/s in a bank of {HEAVY_BANK} degrees");
         // The executor flies at least a turn radius of the cruise speed at 85 % of the bank, and a
         // tenth more: wider than the rings, but inside the circle of a tower.
-        let flown = 1.1 * HEAVY_CRUISE * HEAVY_CRUISE / (9.80665 * (0.85 * HEAVY_BANK).to_radians().tan());
+        let flown = flown_radius(Class::Heavy, 0.0);
         assert!(flown > flight::orbit_radius(Team::Red), "{flown} m");
         assert!(flown < recreation_towers::Rules::default().circle_radius, "{flown} m");
     }

@@ -185,7 +185,7 @@ diff --git a/ArduPlane/mode_agent.cpp b/ArduPlane/mode_agent.cpp
 index 1f37dfc..4e9a1dd 100644
 --- a/ArduPlane/mode_agent.cpp
 +++ b/ArduPlane/mode_agent.cpp
-@@ -1,52 +1,601 @@
+@@ -1,52 +1,607 @@
  #include "mode.h"
  #include "Plane.h"
 +#include <GCS_MAVLink/GCS.h>
@@ -696,9 +696,15 @@ index 1f37dfc..4e9a1dd 100644
 +        tas = vel.length();
 +    }
 +    s.airspeed = tas;
-+    // height above the ground: height above home. The T1-S flies over a flat field, and
-+    // the sim's ground is flat; terrain data or a rangefinder would go here.
++    // height above the ground: the downward rangefinder's reading when it has a good one (a
++    // Towers drone over the hills of the Alpine Valley); else height above home (the T1-S over
++    // a flat field, where the sim's ground is flat and the plane has no rangefinder).
 +    s.agl = -pos.z;
++#if AP_RANGEFINDER_ENABLED
++    if (plane.rangefinder.status_orient(ROTATION_PITCH_270) == RangeFinder::Status::Good) {
++        s.agl = plane.rangefinder.distance_orient(ROTATION_PITCH_270);
++    }
++#endif
 +    s.dt = dt;
 +    s.time = (now_ms - entered_ms) * 0.001f;
 +}
@@ -807,7 +813,7 @@ index 1f37dfc..4e9a1dd 100644
  }
  
  void ModeAgent::run()
-@@ -54,5 +603,10 @@ void ModeAgent::run()
+@@ -54,5 +609,10 @@ void ModeAgent::run()
      // Run base class function and then output throttle
      Mode::run();
  

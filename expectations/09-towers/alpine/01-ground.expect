@@ -7,7 +7,10 @@ Feature: The Alpine Valley
   flies [[low]] keeps to the open ground: the meadows, the airfield, the roads and the farm
   tracks, the railway, the ski runs and the lake. It does not fly through the woods or the
   houses. A team sees a low drone only along a line with no trees on it. There are no lanes: a
-  low drone finds its way across the open ground.
+  low drone finds its way across the open ground, and keeps 5 m from the trees, round the
+  corners too. Where the gaps between the woods are narrower than that, or the open ground
+  leads only far round (more than twice as far as the straight line, and 400 m more), a drone
+  sent low flies over the trees instead.
 
   Expectation: The open ground of the Alpine Valley is its own
     The game reads the open ground from the valley itself, so that the referee, the server and
@@ -39,3 +42,10 @@ Feature: The Alpine Valley
     And the first Blue drone is low on the airfield
     When the first Blue drone is sent low to a meadow 600 m away, behind the woods
     Then the way of the first Blue drone is over open ground, round the woods
+    And the gap between the way of the first Blue drone and the trees is at least 5 m
+
+  Expectation: In the Alpine Valley a drone sent low flies over the woods where the open ground leads only far round
+    Given the place is the Alpine Valley
+    And the first Blue drone is low on the airfield
+    When the first Blue drone is sent low to a meadow that the open ground reaches only far round
+    Then the way of the first Blue drone is straight over the forest

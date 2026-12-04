@@ -753,7 +753,7 @@ impl Render for CommanderView {
                         .border_color(c(edge))
                         .rounded(px(CONTROL_RADIUS))
                         .text_color(c(WHITE))
-                        .child(t.name.to_uppercase()),
+                        .child(crate::field::chip_name(t)),
                 );
             }
         }

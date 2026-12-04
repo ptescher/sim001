@@ -6,7 +6,9 @@
 # drone into them while it keeps clear of other drones; for a drone that flies low it is 8 m again
 # (AGENT_FLOOR, by PARAM_SET).
 # ArduPilot's home is where the drone starts (its base), and the fence is round its home: the
-# server's parameter file for each drone moves the centre to the middle of the field.
+# server's parameter file for each drone moves the centre to the middle of the field, and sets the
+# fence's radius and the ceiling for the field of the game's place. In the Alpine Valley it also
+# gives the drone a rangefinder that looks down (`towers_server`'s `envelope`).
 AGENT_FENCE_N 0
 AGENT_FENCE_E 0
 AGENT_FENCE_R 620

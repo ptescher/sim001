@@ -1,5 +1,6 @@
-//! The ground of the valley for the flight model: flat, with the mountains round the edge of the
-//! field (`recreation_towers::Map::mountain_height`). A drone that flies into them crashes.
+//! The ground for the flight model. In the valley of Towers it is flat, with the mountains round the
+//! edge of the field (`recreation_towers::Map::mountain_height`); in a place (the Alpine Valley)
+//! it is the place's ground (`Map::ground_height`). A drone that flies into it crashes.
 
 use crate::world::to_field;
 use glam::Vec3;
@@ -10,7 +11,8 @@ pub struct Valley(pub Map);
 
 impl Valley {
     fn at(&self, x: f32, z: f32) -> f32 {
-        self.0.mountain_height(to_field(Vec3::new(x, 0.0, z)).0)
+        let p = to_field(Vec3::new(x, 0.0, z)).0;
+        if self.0.ground.is_some() { self.0.ground_height(p) } else { self.0.mountain_height(p) }
     }
 }
 

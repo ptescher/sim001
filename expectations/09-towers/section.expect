@@ -182,6 +182,8 @@ Vocabulary:
     Shows: straight over the forest: the map shows a straight line from the first Blue drone to where it goes
     Shows: along the west lane: the map shows the way of the first Blue drone along the west lane
     Shows: along the mid lane: the map shows the way of the first Blue drone along the mid lane
+  State: the gap between the way of the first Blue drone and the trees is 0..100 m
+    Shows: the map shows the way of the first Blue drone {value} or more from the crowns of the trees
   State: the orbit of the first Blue drone is high | low
     Shows: high: at the end of its way, the first Blue drone circles 55 m to 75 m high, above the trees
     Shows: low: at the end of its way, the first Blue drone circles below the treetops
@@ -239,7 +241,9 @@ Vocabulary:
   Event: the first Blue drone is sent low to the west tower
     Say: order the first Blue drone to take the west tower, low
   Event: the first Blue drone is sent low to a meadow 600 m away, behind the woods
-    Say: order the first Blue drone to fly low to a meadow 600 m from it, with woods between them
+    Say: order the first Blue drone to fly low to a meadow 600 m from it, with woods between them and open ground round them
+  Event: the first Blue drone is sent low to a meadow that the open ground reaches only far round
+    Say: order the first Blue drone to fly low to a meadow 600 m from it, with woods between them that the open ground goes round only far out of the way
   Event: the first Blue drone is sent low to a point in the forest
     Say: order the first Blue drone to fly low to a point in the forest, 100 m east of the mid lane
 
@@ -623,6 +627,8 @@ Vocabulary:
     Shows: 10: the report of the server says `RESULT in_agent=10`. All ten drones flew the game in AGENT mode
   State: the commands that the drones refused are 0..100000
     Shows: 0: the report of the server says `RESULT refused=0`. The drones accepted every plan and every mode change
+  State: the lowest height above the ground of a drone on the wing is 0..200 m
+    Shows: the report of the server says `RESULT lowest_wing_agl=` and the height
   State: the drones that crashed are 0..100
     Shows: 0: the report of the server says `RESULT crashes=0`
   State: the towers that the two teams took are 0..200
@@ -662,6 +668,8 @@ Vocabulary:
     Shows: 0: the scripted pilot says that no map came while its drone was out of contact
   State: the second Blue drone after the pilot let go is not in AGENT mode | in AGENT mode with a plan
     Shows: in AGENT mode with a plan: the report of the server says AGENT and a plan for B2 after the pilot let go
+  Event: two computer teams play a game of Towers in the Alpine Valley
+    Say: start the server with `--place alpine`, and wait for the end of the game. The server flies the drones with a computer commander for each team
   Event: two computer teams play a game of Towers while a person flies the second Blue drone
     Say: wait for the end of the game. The server flies the drones with a computer commander for each team. A scripted pilot takes the second Blue drone after 40 s of play and lets go 25 s later
 

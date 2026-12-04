@@ -39,6 +39,8 @@ pub struct Config {
     pub server_args: Vec<String>,
     /// The games have the 3D view, with the cameras of the drones.
     pub cameras: bool,
+    /// Where the games are played.
+    pub rules: recreation_towers::Rules,
 }
 
 type Job = Box<dyn FnOnce(&mut App, WindowHandle<CommanderView>) + Send>;
@@ -273,6 +275,7 @@ struct AppDriver {
     server: Arc<Mutex<Option<Server>>>,
     server_args: Vec<String>,
     cameras: bool,
+    rules: recreation_towers::Rules,
     /// The game has been used: the next test needs a fresh one.
     used: bool,
     /// The game server died: no test can run, so the run stops.
@@ -660,7 +663,7 @@ impl Driver for AppDriver {
             self.call(|v, _, _| v.seat.hang_up())?;
             let mut s = self.server.lock().unwrap();
             s.take();
-            *s = Some(Server::start(&self.server_args, self.cameras)?);
+            *s = Some(Server::start(&self.server_args, self.cameras, &self.rules)?);
             drop(s);
             self.call(|v, _, _| {
                 v.seat.reconnect();
@@ -1134,7 +1137,7 @@ impl Driver for AppDriver {
 
 /// Loads the suite, then runs the section's tests on a thread of their own and quits.
 pub fn start(cx: &mut App, app: WindowHandle<CommanderView>, config: Config) {
-    let Config { suite, only, docs, server, server_args, cameras } = config;
+    let Config { suite, only, docs, server, server_args, cameras, rules } = config;
     let mut acceptance = match Acceptance::load_for(&suite, "sim") {
         Ok(a) => a.with_coverage(),
         Err(e) => {
@@ -1164,6 +1167,7 @@ pub fn start(cx: &mut App, app: WindowHandle<CommanderView>, config: Config) {
             tx,
             server: server.clone(),
             server_args,
+            rules,
             cameras,
             used: false,
             dead: Cell::new(false),

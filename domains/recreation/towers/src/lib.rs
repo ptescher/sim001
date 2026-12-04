@@ -589,13 +589,47 @@ impl Rules {
             scouting: true,
             win_score: 2400.0,
             duration: 900.0,
-            light_battery: 1.5 * d.light_battery,
-            standard_battery: 1.5 * d.standard_battery,
-            heavy_battery: 1.5 * d.heavy_battery,
+            light_battery: ALPINE_BATTERIES * d.light_battery,
+            standard_battery: ALPINE_BATTERIES * d.standard_battery,
+            heavy_battery: ALPINE_BATTERIES * d.heavy_battery,
             ..d
         }
     }
+
+    /// The rules of a game played at `place`, as the programs' `--place` names it: `valley` (the
+    /// valley of Towers), `alpine` or `alpine-winter` (the Alpine Valley in summer or in winter, from
+    /// draw `draw`).
+    pub fn at_place(place: &str, draw: u64) -> Result<Rules, String> {
+        let alpine = |season| Rules { season, draw, ..Rules::alpine() };
+        match place {
+            "valley" => Ok(Rules::default()),
+            "alpine" => Ok(alpine(ground::Season::Summer)),
+            "alpine-winter" => Ok(alpine(ground::Season::Winter)),
+            other => Err(format!("--place {other}: valley, alpine or alpine-winter")),
+        }
+    }
+
+    /// The place's name, as [`Rules::at_place`] reads it.
+    pub fn place_name(&self) -> &'static str {
+        match (self.place, self.season) {
+            (ground::Place::Valley, _) => "valley",
+            (ground::Place::Alpine, ground::Season::Summer) => "alpine",
+            (ground::Place::Alpine, ground::Season::Winter) => "alpine-winter",
+        }
+    }
+
+    /// How much bigger a drone's battery is in this place than in the valley of Towers: the
+    /// server's planes and ArduPilot carry that much more too, even with the game's batteries off.
+    pub fn battery_scale(&self) -> f32 {
+        match self.place {
+            ground::Place::Valley => 1.0,
+            ground::Place::Alpine => ALPINE_BATTERIES,
+        }
+    }
 }
+
+/// In the Alpine Valley a battery lasts this many times as long.
+pub const ALPINE_BATTERIES: f32 = 1.5;
 
 /// Where drone `k` of `team` stands at its base: in a line across the field, 10 m apart, Red's line
 /// Blue's turned half round the centre (so that Blue's first drone and Red's first stand on
@@ -1591,6 +1625,24 @@ pub(crate) fn link_lost(silent: f32, timeout: f32) -> bool {
 /// Whether a time summed in many small float steps has reached `limit`: a hair under counts.
 pub(crate) fn reached(elapsed: f32, limit: f32) -> bool {
     elapsed >= limit * (1.0 - 1e-4)
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn the_programs_name_the_place_of_a_game_alike() {
+        assert_eq!(Rules::at_place("valley", 7), Ok(Rules::default()));
+        let alpine = Rules::at_place("alpine", 7).unwrap();
+        assert_eq!((alpine.place, alpine.season, alpine.draw), (ground::Place::Alpine, ground::Season::Summer, 7));
+        let winter = Rules::at_place("alpine-winter", 7).unwrap();
+        assert_eq!((winter.place, winter.season), (ground::Place::Alpine, ground::Season::Winter));
+        assert_eq!(winter.place_name(), "alpine-winter");
+        assert_eq!(alpine.place_name(), "alpine");
+        assert_eq!(Rules::default().place_name(), "valley");
+        assert!(Rules::at_place("moon", 1).is_err());
+    }
 }
 
 #[cfg(test)]

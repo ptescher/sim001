@@ -147,6 +147,23 @@ pub fn hover_sticks(
 }
 
 /// The plane that a drone of `class` flies.
+/// How high a plane at `spot` climbs in a hover before the wing takes over (m above the ground):
+/// 10 m over the tallest tree within 120 m of it, which it would meet while the wing takes over.
+/// 0 where the plane's own take-off height is enough (the valley of Towers, with its clearings).
+pub fn takeoff_over(map: &recreation_towers::Map, spot: Vec2) -> f32 {
+    if map.ground.is_none() {
+        return 0.0;
+    }
+    let here = map.ground_height(spot);
+    let tallest = map
+        .trees()
+        .iter()
+        .filter(|t| t.at.distance(spot) <= 120.0)
+        .map(|t| t.height + map.ground_height(t.at) - here)
+        .fold(0.0, f32::max);
+    if tallest > 0.0 { tallest + 10.0 } else { 0.0 }
+}
+
 pub fn aircraft(class: recreation_towers::Class) -> AircraftParams {
     (simulation_aircraft::find(class.aircraft()).expect("a plane for every class").params)()
 }
@@ -220,6 +237,9 @@ pub struct World {
     pub away: Vec<Option<f32>>,
     /// The fastest each drone has flown over the ground (m/s).
     pub top_speed: Vec<f32>,
+    /// The lowest a drone on the wing has flown over the ground, out in the field (m): not a
+    /// light drone, which has no wing, and not over its base, where a drone takes off.
+    pub lowest_wing: f32,
     /// Physics packets from each drone's SITL.
     pub packets: Vec<u64>,
     /// The game time at which each drone's sensor next reports (s), and the sequence of its frames.
@@ -231,16 +251,32 @@ impl World {
     pub fn new(rules: Rules, go: f64) -> World {
         let game = Game::new(rules);
         let n = game.drones.len();
-        let forest = Forest::new(&game.map.trees());
+        let forest = Forest::new(&game.map);
         let terrain = Valley(game.map.clone());
-        let params: Vec<AircraftParams> = game.drones.iter().map(|d| aircraft(d.class)).collect();
+        // A bigger place has bigger batteries (Rules::battery_scale).
+        let params: Vec<AircraftParams> = game
+            .drones
+            .iter()
+            .map(|d| {
+                let mut p = aircraft(d.class);
+                p.battery_capacity_mah *= rules.battery_scale();
+                p
+            })
+            .collect();
         let lows: Vec<bool> = game.drones.iter().map(|d| d.class == Class::Light).collect();
         let planes = (0..n).map(|i| FlightState::new(&params[i], &World::start_of(&game, i))).collect();
+        let preflight = (0..n)
+            .map(|i| {
+                let d = &game.drones[i];
+                let spot = recreation_towers::base_spot(&game.rules, d.team, i % game.rules.drones);
+                Preflight::over(takeoff_over(&game.map, spot))
+            })
+            .collect();
         World {
             game,
             params,
             planes,
-            preflight: vec![Preflight::default(); n],
+            preflight,
             down_for: vec![0.0; n],
             orders: vec![Some(Order::Home); n],
             told: lows.iter().map(|&low| (Some(Order::Home), low)).collect(),
@@ -264,6 +300,7 @@ impl World {
             taken: [0; 2],
             away: vec![None; n],
             top_speed: vec![0.0; n],
+            lowest_wing: f32::MAX,
             packets: vec![0; n],
             next_sense: vec![0.0; n],
             sense_seq: vec![0; n],
@@ -283,7 +320,22 @@ impl World {
 
     fn start_of(game: &Game, i: usize) -> Start {
         let d = &game.drones[i];
-        base_start(&game.rules, d.team, i % game.rules.drones)
+        let start = base_start(&game.rules, d.team, i % game.rules.drones);
+        // On the ground of its base: in the Alpine Valley, not at the height of the middle.
+        let at = to_field(start.pos).0;
+        Start { pos: to_world(at, game.map.ground_height(at)), ..start }
+    }
+
+    /// The height of the ground under drone `i` (m, above the middle of the field).
+    fn ground_under(&self, i: usize) -> f32 {
+        self.game.map.ground_height(to_field(self.planes[i].pos).0)
+    }
+
+    /// What drone `i`'s rangefinder reads, looking down: its height above the ground (m). Its
+    /// AGENT mode takes the height above the ground from it, which is not the height above its
+    /// home where the ground is not flat.
+    pub fn rangefinder(&self, i: usize) -> f32 {
+        self.planes[i].pos.y - self.ground_under(i)
     }
 
     /// The drones' own time (drone 0's, s).
@@ -532,7 +584,8 @@ impl World {
                 let d = &self.game.drones[j];
                 let craft = cognition_agent::Craft {
                     id: j as u8 + 1,
-                    pos: Vec3::new(d.at.x, d.at.y, -d.alt),
+                    // Above SITL's home, the middle of the field: the game's height is above the ground.
+                    pos: Vec3::new(d.at.x, d.at.y, -(d.alt + self.game.map.ground_height(d.at))),
                     vel: Vec3::new(d.vel.x, d.vel.y, 0.0),
                     flying: true,
                 };
@@ -600,7 +653,7 @@ impl World {
                 self.dump_crash(i);
                 // What it was doing, and who was near: to tell a mid-air from a tree, a drone in a
                 // shadow from one in contact.
-                let here = glam::Vec3::new(at.x, at.y, alt);
+                let here = glam::Vec3::new(at.x, at.y, alt - self.game.map.ground_height(at));
                 let near = (0..self.game.drones.len())
                     .filter(|&j| j != i && self.game.drones[j].phase == Referee::Flying)
                     .map(|j| {
@@ -640,7 +693,7 @@ impl World {
             self.preflight[i].reset();
             return off;
         }
-        let agl = s.pos.y;
+        let agl = s.pos.y - self.game.map.ground_height(to_field(s.pos).0);
         match self.preflight[i].radio(p, s, agl, dt) {
             Some(radio) => {
                 // A pilot who has the drone before it is on the wing needs no switch to get it out
@@ -671,6 +724,8 @@ impl World {
                 let (at, alt) = to_field(s.pos);
                 let heading = simulation_physics::euler(s.rot).2;
                 let top = if self.lows[i] { LANE_SPEED } else { HOVER_SPEED };
+                // The leg's height is above the ground, and so is the one it is flown at.
+                let alt = alt - self.game.map.ground_height(at);
                 hover_sticks(at, vel_to_field(s.vel), top, alt, s.vel.y, heading, leg.point, leg.alt)
             } else {
                 Controls { throttle: 0.5, ..Default::default() }
@@ -798,9 +853,11 @@ impl World {
     fn sync(&mut self, i: usize) {
         let s = &self.planes[i];
         let (at, alt) = to_field(s.pos);
+        let ground = self.game.map.ground_height(at);
         let d = &mut self.game.drones[i];
         d.at = at;
-        d.alt = alt;
+        // The game's heights are above the ground.
+        d.alt = alt - ground;
         d.vel = vel_to_field(s.vel);
         let vel = d.vel;
         if self.game.time > 0.0 {
@@ -810,6 +867,10 @@ impl World {
             let (start, _) = to_field(World::start_of(&self.game, i).pos);
             if self.away[i].is_none() && at.distance(start) > AWAY {
                 self.away[i] = Some(self.game.time);
+            }
+            let winged = self.game.drones[i].class != Class::Light;
+            if winged && airborne(&self.planes[i]) && at.distance(start) > AWAY {
+                self.lowest_wing = self.lowest_wing.min(self.game.drones[i].alt);
             }
         }
         let d = &mut self.game.drones[i];
@@ -892,9 +953,90 @@ mod tests {
     use cognition_plan::Primitive;
     use recreation_towers::flight;
     use recreation_towers_ground::plan_for;
+    use simulation_physics::Terrain;
 
     fn world() -> World {
         World::new(Rules::default().without_batteries(), 0.0)
+    }
+
+    fn alpine() -> World {
+        World::new(Rules { draw: 3, ..Rules::alpine() }.without_batteries(), 0.0)
+    }
+
+    #[test]
+    fn a_plane_takes_off_over_the_tallest_trees_round_its_base_spot() {
+        let valley = Rules::default();
+        assert_eq!(
+            takeoff_over(&recreation_towers::Map::new(&valley), recreation_towers::base_spot(&valley, Team::Blue, 0)),
+            0.0
+        );
+        let alpine = Rules { draw: 3, ..Rules::alpine() };
+        let map = recreation_towers::Map::new(&alpine);
+        for team in [Team::Blue, Team::Red] {
+            let spot = recreation_towers::base_spot(&alpine, team, 1);
+            let over = takeoff_over(&map, spot);
+            let tallest = map
+                .trees()
+                .iter()
+                .filter(|t| t.at.distance(spot) <= 120.0)
+                .map(|t| t.height + map.ground_height(t.at) - map.ground_height(spot))
+                .fold(0.0, f32::max);
+            assert!(tallest > 15.0 && over >= tallest + 10.0, "{team:?}: {over} m over trees {tallest} m tall");
+        }
+    }
+
+    #[test]
+    fn in_the_alpine_valley_a_drone_s_battery_is_half_as_big_again() {
+        let (valley, alpine) = (world(), alpine());
+        for i in 0..valley.params.len() {
+            let mah = aircraft(valley.game.drones[i].class).battery_capacity_mah;
+            assert_eq!(valley.params[i].battery_capacity_mah, mah);
+            assert_eq!(alpine.params[i].battery_capacity_mah, 1.5 * mah);
+        }
+    }
+
+    #[test]
+    fn in_the_alpine_valley_a_drone_starts_on_the_ground_of_its_base() {
+        let w = alpine();
+        let homes: Vec<f32> = w.planes.iter().map(|p| w.game.map.ground_height(to_field(p.pos).0)).collect();
+        assert!(homes.iter().any(|h| h.abs() > 1.0), "the bases are not at the height of the middle: {homes:?}");
+        for (i, p) in w.planes.iter().enumerate() {
+            assert!((p.pos.y - homes[i]).abs() < 0.5, "drone {i} at {} on ground {}", p.pos.y, homes[i]);
+            assert!(w.terrain.height(p.pos.x, p.pos.z) == homes[i], "the flight model's ground is the place's");
+        }
+    }
+
+    #[test]
+    fn the_lowest_height_above_the_ground_of_a_drone_on_the_wing_counts_only_away_from_its_base() {
+        let mut w = alpine();
+        w.game.time = 10.0;
+        let (start, _) = to_field(w.planes[0].pos);
+        assert_eq!(w.lowest_wing, f32::MAX, "nothing flown yet");
+        // Out in the field, 12 m over the ground.
+        let out = start + (Vec2::ZERO - start).normalize() * 300.0;
+        w.planes[0].pos = to_world(out, w.game.map.ground_height(out) + 12.0);
+        (w.planes[0].on_ground, w.planes[0].phase) = (false, Phase::Flying);
+        w.sync(0);
+        assert!((w.lowest_wing - 12.0).abs() < 1e-3, "{}", w.lowest_wing);
+        // A light drone has no wing; and over its base, a drone takes off and comes home.
+        let light = w.of_class(Class::Light).next().unwrap();
+        w.planes[light].pos = to_world(out, w.game.map.ground_height(out) + 3.0);
+        (w.planes[light].on_ground, w.planes[light].phase) = (false, Phase::Flying);
+        w.sync(light);
+        w.planes[0].pos = to_world(start, w.game.map.ground_height(start) + 2.0);
+        w.sync(0);
+        assert!((w.lowest_wing - 12.0).abs() < 1e-3, "{}", w.lowest_wing);
+    }
+
+    #[test]
+    fn in_the_alpine_valley_the_referee_and_the_rangefinder_have_a_drone_s_height_above_the_ground() {
+        let mut w = alpine();
+        let (at, _) = to_field(w.planes[0].pos);
+        let ground = w.game.map.ground_height(at);
+        w.planes[0].pos.y = ground + 30.0;
+        w.sync(0);
+        assert!((w.game.drones[0].alt - 30.0).abs() < 1e-3, "{}", w.game.drones[0].alt);
+        assert!((w.rangefinder(0) - 30.0).abs() < 1e-3);
     }
 
     #[test]

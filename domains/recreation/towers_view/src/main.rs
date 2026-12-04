@@ -1,9 +1,9 @@
 //! towers_view: the 3D view of a game of Towers, and the camera of each drone.
 //!
 //!   cargo run --release -p recreation_towers_view -- [--server ADDR] [--feed-port N] [--feed-size WxH]
-//!                                                    [--stop-with-stdin] [--hidden]
-//!   cargo run --release -p recreation_towers_view -- --fly blue:2 [--server ADDR]
-//!   cargo run --release -p recreation_towers_view -- --export-map DIR
+//!                                                    [--stop-with-stdin] [--hidden] [--place PLACE]
+//!   cargo run --release -p recreation_towers_view -- --fly blue:2 [--server ADDR] [--place PLACE]
+//!   cargo run --release -p recreation_towers_view -- --export-map DIR [--place PLACE]
 //!   cargo run --release -p recreation_towers_view -- --capture DIR --at NAME=x,agl,z,tx,tagl,tz[,fov] ...
 //!
 //! The view takes the seat of a spectator on the game server (default 127.0.0.1:5955), draws the
@@ -25,6 +25,11 @@
 //! and the enemy drones its camera sees, and, while the drone is in contact, the map of the team in a
 //! corner. See `cockpit.rs`. A winged drone only (not the fifth of
 //! a team, the light quad), and one pilot to a drone.
+//!
+//! `--place` is where the game is played, as the game server's `--place` says: `valley` (the
+//! default, the valley of Towers), `alpine` or `alpine-winter` (the Alpine Valley of the simulator,
+//! in summer or in winter, with its town, its woods and its hills). The game's heights are above
+//! the ground, and the view puts each drone that high over the ground under it.
 //!
 //! `--export-map DIR` writes the top-down map of the valley (`terrain_map.png`, `terrain_height.bin`
 //! and `terrain_map.txt`, as `sim001 --export-map` writes the sim's) and exits. It is the ground of
@@ -62,7 +67,12 @@ fn main() {
         .and_then(|(w, h)| Some(UVec2::new(w?, h?)))
         .unwrap_or(UVec2::new(320, 240));
 
-    if let Err(e) = valley::set(&recreation_towers::Rules::default()) {
+    let rules =
+        recreation_towers::Rules::at_place(arg("--place").as_deref().unwrap_or("valley"), 1).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2);
+        });
+    if let Err(e) = set_place(&rules) {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -129,6 +139,18 @@ fn main() {
     app.run();
 }
 
+/// Tells the world where the game is played, before it is built: the valley of Towers, or the
+/// Alpine Valley as the simulator has it, in its season.
+fn set_place(rules: &recreation_towers::Rules) -> Result<(), String> {
+    use recreation_towers::ground::{Place, Season};
+    use visualization_engine::environment::{Environment, set_environment};
+    match (rules.place, rules.season) {
+        (Place::Valley, _) => valley::set(rules),
+        (Place::Alpine, Season::Summer) => Ok(()),
+        (Place::Alpine, Season::Winter) => set_environment(Environment::named("winter").expect("the winter scene")),
+    }
+}
+
 /// With `--hidden` nobody sees the view's own camera: it draws a tiny picture of the sky
 /// (`camera::RenderScale::parked`), and the GPU is free for the pictures the app shows.
 fn park_if_hidden(app: &mut App, hidden: bool) {
@@ -170,8 +192,9 @@ fn spawn_spectator(addr: String, game: Arc<Mutex<Option<Truth>>>) {
     });
 }
 
-/// Where drone `i` is in the view's world (x east, y up, z south), and how it sits.
-pub fn pose_of(t: &Truth, i: usize) -> Option<Pose> {
+/// Where drone `i` is in the view's world (x east, y up, z south), and how it sits: its height
+/// over `ground` (x, z), the ground's height under it.
+pub fn pose_of(t: &Truth, i: usize, ground: &dyn Fn(f32, f32) -> f32) -> Option<Pose> {
     let d = t.drones.get(i)?;
     if d.at.length() > 5_000.0 {
         return None;
@@ -187,7 +210,7 @@ pub fn pose_of(t: &Truth, i: usize) -> Option<Pose> {
         _ => (vec![spool; 3], vec![tilt, tilt, 0.0]),
     };
     Some(Pose {
-        pos: Vec3::new(d.at.y, d.alt, -d.at.x),
+        pos: Vec3::new(d.at.y, ground(d.at.y, -d.at.x) + d.alt, -d.at.x),
         rot,
         spool,
         tilt,
@@ -199,7 +222,23 @@ pub fn pose_of(t: &Truth, i: usize) -> Option<Pose> {
 fn publish(game: Res<Game>, mut scene: ResMut<Scene>) {
     let truth = game.0.lock().unwrap();
     for i in 0..scene.vehicles.len() {
-        scene.vehicles[i] = truth.as_ref().and_then(|t| pose_of(t, i));
+        scene.vehicles[i] = truth.as_ref().and_then(|t| pose_of(t, i, &visualization_engine::terrain::ground_height));
+    }
+}
+
+#[cfg(test)]
+mod pose_tests {
+    use super::*;
+
+    #[test]
+    fn a_drone_flies_its_height_over_the_ground_under_it() {
+        let mut g = recreation_towers::Game::new(recreation_towers::Rules::default());
+        let k = g.drone(recreation_towers::Team::Blue, 1);
+        (g.drones[k].at, g.drones[k].alt) = (glam::Vec2::new(100.0, 50.0), 20.0);
+        let truth = Truth::of(&g);
+        let hill = |x: f32, z: f32| if (x, z) == (50.0, -100.0) { 30.0 } else { 0.0 };
+        let pose = pose_of(&truth, k, &hill).unwrap();
+        assert_eq!(pose.pos, Vec3::new(50.0, 50.0, -100.0), "east, 20 m over a ground 30 m up, north");
     }
 }
 
