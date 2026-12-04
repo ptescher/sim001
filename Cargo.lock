@@ -8129,6 +8129,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_pads",
  "visualization_world",
 ]
 
@@ -8864,7 +8865,6 @@ dependencies = [
  "expectation_harness",
  "expectation_model",
  "expectation_story",
- "hidapi",
  "image",
  "libc",
  "objc2 0.6.5",
@@ -8881,6 +8881,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_pads",
 ]
 
 [[package]]
@@ -10387,6 +10388,18 @@ dependencies = [
 [[package]]
 name = "visualization_mappack"
 version = "0.1.0"
+
+[[package]]
+name = "visualization_pads"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "hidapi",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-game-controller",
+]
 
 [[package]]
 name = "visualization_telemetry"

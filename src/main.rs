@@ -41,7 +41,6 @@ mod ardupilot;
 mod feed;
 mod flight_computer;
 mod games;
-mod gc_pad;
 mod hud;
 mod input;
 mod pad_overlay;
@@ -55,7 +54,6 @@ mod selftest;
 mod sim;
 mod sitl;
 #[cfg(target_os = "macos")]
-mod switch_hid;
 mod test_radio;
 
 use bevy::prelude::*;
@@ -264,7 +262,7 @@ fn main() {
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()
         .init_resource::<radio_overlay::RadioOverlayState>()
-        .insert_resource(gc_pad::GcPads::new(flag("--debug-input")))
+        .insert_resource(visualization_pads::GcPads::new(flag("--debug-input")))
         .configure_sets(Update, (SimSet::Input, SimSet::Logic, EngineSet::Draw, SimSet::Visual).chain())
         .add_plugins(input::InputPlugin)
         .add_systems(Update, (quit_on_cmd_q, toggle_fullscreen))

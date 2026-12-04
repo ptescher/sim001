@@ -96,9 +96,20 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
             }
         });
     }
-    app.insert_resource(Cockpit { seat, fly, sticks, keys: Sticks::CENTRED })
+    app.add_plugins(visualization_pads::PadsPlugin { debug: std::env::args().any(|a| a == "--debug-input") })
+        .insert_resource(Cockpit { seat, fly, sticks, keys: Sticks::CENTRED })
         .add_systems(Startup, (look_through_the_nose, hud, map_panel))
-        .add_systems(Update, (read_sticks, publish.before(EngineSet::Draw), show, show_map));
+        .add_systems(Update, (log_frames, read_sticks, publish.before(EngineSet::Draw), show, show_map));
+}
+
+/// Every five seconds, the mean frame time of the cockpit (in the log, with `RUST_LOG=info`).
+fn log_frames(time: Res<Time<Real>>, mut acc: Local<(f32, u32)>) {
+    acc.0 += time.delta_secs();
+    acc.1 += 1;
+    if acc.0 >= 5.0 {
+        info!("cockpit: {:.1} ms a frame ({:.0} fps)", acc.0 / acc.1 as f32 * 1e3, acc.1 as f32 / acc.0);
+        *acc = (0.0, 0);
+    }
 }
 
 /// The engine's FPV camera is a nose camera, on the plane in the first slot.
@@ -228,6 +239,7 @@ fn read_sticks(
     time: Res<Time>,
     keyboard: Res<ButtonInput<KeyCode>>,
     pads: Query<(&Gamepad, Option<&Name>)>,
+    gc: Res<visualization_pads::GcPads>,
     mut cockpit: ResMut<Cockpit>,
 ) {
     let dt = time.delta_secs().min(0.1);
@@ -244,7 +256,22 @@ fn read_sticks(
     let from_keys = step_keys(cockpit.keys, keys, dt);
     cockpit.keys = from_keys;
     let mut sticks = from_keys;
+    // On macOS the GameController framework reads the gamepads (a Switch Pro Controller's raw
+    // reports are misread by gilrs); gilrs is left with the radios.
+    if let Some(snap) = &gc.pad {
+        let axes =
+            Axes { left_x: snap.left.x, left_y: snap.left.y, right_x: snap.right.x, right_y: snap.right.y, other: 0.0 };
+        let from_pad = gamepad_sticks(axes, cockpit.keys.throttle, dt);
+        if moved(from_pad) {
+            sticks = from_pad;
+            cockpit.keys.throttle = from_pad.throttle;
+        }
+    }
     for (pad, name) in &pads {
+        let radio = name.is_some_and(|n| is_radio(n.as_str()));
+        if !radio && (gc.pad.is_some() || cfg!(target_os = "macos")) {
+            continue;
+        }
         let get = |axis: GamepadAxis| pad.get_unclamped(axis).unwrap_or(0.0);
         let axes = Axes {
             left_x: get(GamepadAxis::LeftStickX),

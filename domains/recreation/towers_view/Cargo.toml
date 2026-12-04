@@ -17,6 +17,7 @@ visualization_engine = { path = "../../visualization/engine" }
 # The battlefield of each team, for its commander app.
 visualization_battlefield = { path = "../../visualization/battlefield" }
 visualization_world = { path = "../../visualization/world" }
+visualization_pads = { path = "../../visualization/pads" }
 # The sensor feed protocol: the camera of each drone is sent the way the sim's sensor camera is.
 teleoperation_shared = { path = "../../teleoperation/shared" }
 bevy.workspace = true

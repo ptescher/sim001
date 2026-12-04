@@ -1,0 +1,15 @@
+[package]
+name = "visualization_pads"
+version = "0.1.0"
+edition = "2024"
+description = "Visualization domain: gamepads (GameController and raw-HID Switch Pro on macOS) read into one resource, shared by the sim and the Towers cockpit"
+
+[dependencies]
+bevy.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = "2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = "0.3"
+objc2-game-controller = { version = "0.3.2", features = ["GCController", "GCExtendedGamepad", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCPhysicalInputProfile", "GCDevice"] }
