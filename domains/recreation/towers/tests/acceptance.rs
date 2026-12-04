@@ -1184,6 +1184,16 @@ fn bindings() -> Bindings<World> {
             let all = towers.iter().filter(|t| t.2 != recreation_towers::Kind::Spire).all(twinned);
             if all && towers.len() > 1 { "as far from the bases, to within 5 %" } else { "not as far from the bases" }
         })
+        .observe("the ground for towers on each side of the line halfway between the bases", |w| {
+            let [b, r] = w.game.map.bases;
+            let ground = w.game.map.ground.clone().expect("a place with ground");
+            let side = |own: Vec2, other: Vec2| {
+                let near = |p: &&Vec2| p.distance(own) < p.distance(other) && p.distance(own) >= 300.0;
+                ground.room_for_towers().iter().filter(near).count() as f32
+            };
+            let (nb, nr) = (side(b, r), side(r, b));
+            if (nb - nr).abs() <= 0.05 * nb.max(nr) { "even, to within 5 %" } else { "uneven" }
+        })
         .observe("the spire's distances to the two bases", |w| {
             let spire = w.tower_distances().into_iter().find(|t| t.2 == recreation_towers::Kind::Spire);
             match spire {
@@ -1201,6 +1211,7 @@ fn bindings() -> Bindings<World> {
                 "in other places"
             }
         })
+        .observe("the score that wins", |w| w.game.rules.win_score as f64)
         .observe("the season", |w| match w.game.rules.season {
             Season::Summer => "summer",
             Season::Winter => "winter",
@@ -1250,9 +1261,11 @@ fn bindings() -> Bindings<World> {
         .observe("the batteries", |w| if w.game.rules.standard_battery > 0.0 { "on" } else { "off" })
         .arrange("the batteries", |w, v| {
             let on = v.as_str() == Some("on");
+            // The batteries of the place's rules.
+            let place = if w.game.rules.place == Place::Alpine { Rules::alpine() } else { Rules::default() };
             let r = &mut w.game.rules;
             (r.light_battery, r.standard_battery, r.heavy_battery) =
-                if on { (150.0, 240.0, 300.0) } else { (0.0, 0.0, 0.0) };
+                if on { (place.light_battery, place.standard_battery, place.heavy_battery) } else { (0.0, 0.0, 0.0) };
             w.game.fill_batteries();
             // The commander plays by the same rules.
             w.blue = Commander::new(w.game.rules);
@@ -1737,6 +1750,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "alpine/03-scouting.expect",
         "alpine/04-seasons.expect",
         "alpine/05-search.expect",
+        "alpine/06-scale.expect",
     ];
     let a = suite();
     let report = a.run(&mut bindings(), &RunOptions::default());

@@ -22,9 +22,20 @@ Feature: A new game draws new places
     And the twin towers are as far from the bases, to within 5 %
     And the spire's distances to the two bases are even, to within 5 %
 
+  Expectation: The line halfway between the bases splits the ground for towers in two
+    A team searches the open ground where a tower can stand, and the ground nearer its own base
+    first. So the line halfway between the two bases cuts that ground in two halves of the same
+    size, to within 5 % (leaving out the ground within 300 m of each base, where no tower
+    stands). In 2000 games drawn without this rule, a team with more of that ground on its side
+    took longer to find its towers, and won two games in five.
+
+    Given the place is the Alpine Valley
+    When a new game is drawn
+    Then the ground for towers on each side of the line halfway between the bases is even, to within 5 %
+
   Expectation: A new game is in other places
-    A base can land in the same field as in the game before, now and then, but the game as a
-    whole is somewhere else.
+    A base can land in the same field as in the game before, about one game in four: few
+    pairs of fields split the ground for towers fairly. The game as a whole is somewhere else.
 
     Given the place is the Alpine Valley
     When a new game is drawn

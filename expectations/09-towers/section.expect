@@ -44,7 +44,7 @@ Vocabulary:
     Shows: won by Blue: the game stops, and it says BLUE WINS
     Shows: won by Red: the game stops, and it says RED WINS
     Shows: a draw: the game stops, and it says DRAW
-  State: the time left is 0..600 s
+  State: the time left is 0..900 s
     Set: wait until the clock shows {value}
     Shows: the clock shows {value} left
   State: the score of Blue is 0..1000 points
@@ -96,6 +96,8 @@ Vocabulary:
   State: the place is the valley of Towers | the Alpine Valley
     Set: start a game in the valley of Towers, or in the Alpine Valley
     Shows: the Alpine Valley: the map shows the airfield, the lake and the town of the Alpine Valley
+  State: the score that wins is 0..3000 points
+    Shows: the scoreboard shows the score that wins, {value}
   State: the season is summer | winter
     Set: start a game in the Alpine Valley in summer, or in winter
     Shows: winter: the valley is under snow and the lake is frozen
@@ -112,6 +114,8 @@ Vocabulary:
   # A new game in the Alpine Valley: its draw.
   State: the distance between the bases is at least 1.2 km | under 1.2 km
     Shows: at least 1.2 km: the two bases are at least 1.2 km apart on the map
+  State: the ground for towers on each side of the line halfway between the bases is even, to within 5 % | uneven
+    Shows: even, to within 5 %: as much of the open ground with room for a tower is nearer Blue's base as is nearer Red's, to within 5 %
   State: every tower and base is on open ground | not all on open ground
     Shows: on open ground: no tower and no base stands in the woods, on a house or in the lake
   State: the twin towers are as far from the bases, to within 5 % | not as far from the bases
@@ -267,7 +271,7 @@ Vocabulary:
   State: the batteries are off | on
     Set: {value}
     Shows: on: the card of each drone shows its battery in seconds, and a drone with an empty battery goes down
-  State: the battery of the first Blue drone is 0..300 s
+  State: the battery of the first Blue drone is 0..450 s
     Shows: the card of B1 shows BAT {value} s
   State: the enemy drones on board the first Blue drone are 0..4
     Shows: the camera of B1 shows {value} enemy drones. The commander sees them only when B1 is in contact
@@ -275,7 +279,7 @@ Vocabulary:
     Shows: held by Red: the camera of B1 shows the west tower red, when B1 is within 150 m of it
   State: the time out of contact on board the first Blue drone is 0..600 s
     Shows: B1 counts {value} s since the last contact
-  State: the battery of the first Blue drone on the Blue map is 0..300 s
+  State: the battery of the first Blue drone on the Blue map is 0..450 s
     Shows: the Blue map shows the battery that B1 last reported, {value} s, with its age
   State: the condition of the first Blue drone is flying | down | on the ground
     Shows: down: B1 is out of the game, and the card of B1 shows DOWN

@@ -127,7 +127,18 @@ fn run(words: Vec<String>) -> Result<(), String> {
     // The place is laid over the rules: its ground, its field and scouting.
     let alpine = |season| {
         let a = Rules::alpine();
-        Rules { place: a.place, field_radius: a.field_radius, scouting: a.scouting, season, ..rules }
+        Rules {
+            place: a.place,
+            field_radius: a.field_radius,
+            scouting: a.scouting,
+            win_score: a.win_score,
+            duration: a.duration,
+            light_battery: a.light_battery,
+            standard_battery: a.standard_battery,
+            heavy_battery: a.heavy_battery,
+            season,
+            ..rules
+        }
     };
     let rules = match arg("--place").as_deref() {
         None | Some("valley") => rules,
