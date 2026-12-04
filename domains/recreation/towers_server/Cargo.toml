@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 sim001_cli.workspace = true
-recreation_towers = { path = "../towers" }
+recreation_towers = { path = "../towers", features = ["place"] }
 recreation_games = { path = "../games" }
 recreation_towers_ground = { path = "../towers_ground" }
 communication_radio = { path = "../../communication/radio" }

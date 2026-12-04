@@ -515,12 +515,14 @@ impl World {
     }
 
     /// A meadow about `d` m from the first Blue drone, with woods between them.
-    fn meadow_behind_woods(&self, d: f32) -> Vec2 {
+    /// A meadow `d` m from the first Blue drone, with woods between them, that the open ground
+    /// leads to by a low way (`led`), or does not.
+    fn meadow_behind_woods(&self, d: f32, led: bool) -> Vec2 {
         let g = self.ground();
         let from = self.game.drones[self.game.drone(Team::Blue, 0)].at;
         (0..360)
             .map(|k| from + d * Vec2::from_angle((k as f32).to_radians()))
-            .find(|&p| g.open_distance(p) <= -30.0 && !g.line_open(from, p))
+            .find(|&p| g.open_distance(p) <= -30.0 && !g.line_open(from, p) && g.path(from, p).is_some() == led)
             .expect("a meadow behind the woods")
     }
 
@@ -1066,13 +1068,31 @@ fn bindings() -> Bindings<World> {
         .on("a new game in winter is drawn", |w| w.draw_new(Season::Winter))
         .on("the first Blue drone is sent low to a meadow 600 m away, behind the woods", |w| {
             w.play_in(Place::Alpine);
-            let to = w.meadow_behind_woods(600.0);
+            let to = w.meadow_behind_woods(600.0, true);
+            w.send_blue(to, true)
+        })
+        .on("the first Blue drone is sent low to a meadow that the open ground reaches only far round", |w| {
+            w.play_in(Place::Alpine);
+            let to = w.meadow_behind_woods(600.0, false);
             w.send_blue(to, true)
         })
         .on("the first Blue drone is sent low to a point in the forest", |w| {
             w.send_blue(Vec2::new(-100.0, 100.0), true)
         })
         .observe("the way of the first Blue drone", |w| w.way())
+        .observe("the gap between the way of the first Blue drone and the trees", |w| {
+            let g = w.ground();
+            let path = &w.plan.as_ref().expect("a way").path;
+            let gap = path
+                .windows(2)
+                .flat_map(|s| {
+                    let n = (s[0].distance(s[1]).ceil() as usize).max(1);
+                    (0..=n).map(move |k| s[0].lerp(s[1], k as f32 / n as f32))
+                })
+                .map(|p| g.tree_gap(p))
+                .fold(f32::MAX, f32::min);
+            gap as f64
+        })
         .observe("the orbit of the first Blue drone", |w| {
             if w.plan.as_ref().is_some_and(|p| p.circle_low) { "low" } else { "high" }
         })

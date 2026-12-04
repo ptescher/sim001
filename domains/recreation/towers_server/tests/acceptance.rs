@@ -27,10 +27,14 @@ use std::time::{Duration, Instant};
 
 const EVENT: &str = "two computer teams play a game of Towers";
 const PILOT_EVENT: &str = "two computer teams play a game of Towers while a person flies the second Blue drone";
+const ALPINE_EVENT: &str = "two computer teams play a game of Towers in the Alpine Valley";
 /// The seat port the test's server listens on.
 const PORT: u16 = 5955;
 /// A whole game takes about a minute and a half at ten times real time.
 const PATIENCE: Duration = Duration::from_secs(400);
+/// A game in the Alpine Valley lasts 900 s, and ten drones run its time only about twice as fast as
+/// the wall clock's: up to about 470 s, and the server's start.
+const ALPINE_SECS: u64 = 700;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -109,9 +113,11 @@ fn take_seat(join: Join, got: Arc<Mutex<Vec<ToSeat>>>) -> Result<(), String> {
     Ok(())
 }
 
-fn play(bin: &Path) -> Result<Played, String> {
+fn play(bin: &Path, place: &[&str]) -> Result<Played, String> {
+    let secs = if place.is_empty() { 350 } else { ALPINE_SECS };
     let mut child = Command::new(env!("CARGO_BIN_EXE_towers_server"))
-        .args(["--speedup", "10", "--timeout", "350", "--seat-port", &PORT.to_string()])
+        .args(["--speedup", "10", "--timeout", &secs.to_string(), "--seat-port", &PORT.to_string()])
+        .args(place)
         .env("SIM001_BIN", bin)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -129,7 +135,7 @@ fn play(bin: &Path) -> Result<Played, String> {
     let blue = Arc::new(Mutex::new(vec![]));
     let all = Arc::new(Mutex::new(vec![]));
     let seated = take_seat(Join::Watch(Team::Blue), blue.clone()).and_then(|_| take_seat(Join::Spectate, all.clone()));
-    let end = Instant::now() + PATIENCE;
+    let end = Instant::now() + PATIENCE.max(Duration::from_secs(secs + 50));
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
@@ -375,6 +381,7 @@ const OBSERVED: &[&str] = &[
     "the seconds that the first light drone took to leave its base",
     "the top speed of the light drones",
     "the light drones that fly low",
+    "the lowest height above the ground of a drone on the wing",
     "the looks at the second Blue drone in AGENT mode while a person flies it",
     "the turn of the second Blue drone under its pilot",
     "the looks of the Blue ground at the second Blue drone on its map while a person flies it",
@@ -426,10 +433,14 @@ impl Driver for Server {
             }
             return self.piloted.clone().and_then(Result::err).map_or(Ok(()), Err);
         }
-        if !event.text.eq_ignore_ascii_case(EVENT) {
+        let place: &[&str] = if event.text.eq_ignore_ascii_case(ALPINE_EVENT) {
+            &["--place", "alpine"]
+        } else if event.text.eq_ignore_ascii_case(EVENT) {
+            &[]
+        } else {
             return Err(format!("the game server can't make {} happen", event.text));
-        }
-        let played = play(&self.bin);
+        };
+        let played = play(&self.bin, place);
         let failed = played.as_ref().err().cloned();
         self.played = Some(played);
         failed.map_or(Ok(()), Err)
@@ -461,6 +472,7 @@ impl Driver for Server {
             "the seconds that the first light drone took to leave its base" => result("light_away")?,
             "the top speed of the light drones" => result("light_top_speed")?,
             "the light drones that fly low" => result("light_low")?,
+            "the lowest height above the ground of a drone on the wing" => result("lowest_wing_agl")?,
             s => return Err(format!("can't observe {s}")),
         };
         Ok(Value::from(n))
@@ -492,7 +504,7 @@ impl Driver for Server {
         match need {
             Need::Arrange(v) => START.iter().any(|(s, _)| is(v, s)),
             Need::Set(_) => false,
-            Need::Perform(e) => e.text.eq_ignore_ascii_case(EVENT) || e.text.eq_ignore_ascii_case(PILOT_EVENT),
+            Need::Perform(e) => [EVENT, PILOT_EVENT, ALPINE_EVENT].iter().any(|x| e.text.eq_ignore_ascii_case(x)),
             Need::Observe(v) => OBSERVED.iter().any(|s| is(v, s)) || START.iter().any(|(s, _)| is(v, s)),
         }
     }
@@ -501,7 +513,13 @@ impl Driver for Server {
 #[test]
 fn the_server_plays_a_game_with_arduplane() {
     let dir = root().join("expectations");
-    let a = Acceptance::load_for(&dir, "sim").unwrap_or_else(|e| panic!("{e}")).with_coverage();
+    let mut a = Acceptance::load_for(&dir, "sim").unwrap_or_else(|e| panic!("{e}")).with_coverage();
+    // SIM001_EXPECT_ONLY=TEXT runs only the tests whose title has TEXT in it (any case): a game
+    // takes minutes.
+    let only = std::env::var("SIM001_EXPECT_ONLY").ok();
+    if let Some(only) = &only {
+        a.plans.retain(|p| p.title.to_lowercase().contains(&only.to_lowercase()));
+    }
     let section = a.suite.sections.iter().find(|s| s.slug == "towers").expect("a towers section").id;
     let ours = a.suite.subtree(section);
     let mut driver = Server { bin: agent_dir(), played: None, piloted: None };
@@ -549,5 +567,7 @@ fn the_server_plays_a_game_with_arduplane() {
     let passed: Vec<_> = ran.iter().filter(|(_, r)| r.status == Status::Passed).map(|(p, _)| p.title.clone()).collect();
     let failed: Vec<_> = ran.iter().filter(|(_, r)| r.status == Status::Failed).map(|(p, _)| p.title.clone()).collect();
     assert!(failed.is_empty(), "failed: {failed:?}\n{}", report.failures(&a.suite, &a.plans));
-    assert!(passed.iter().any(|t| t.contains("Watching two computer teams play")), "passed: {passed:?}");
+    if only.is_none() {
+        assert!(passed.iter().any(|t| t.contains("Watching two computer teams play")), "passed: {passed:?}");
+    }
 }

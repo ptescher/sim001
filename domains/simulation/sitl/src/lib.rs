@@ -13,7 +13,7 @@ pub mod service;
 
 pub use lockstep::{Lockstep, Step, dt_for};
 pub use ports::Ports;
-pub use sensors::sensor_json;
+pub use sensors::{sensor_json, sensor_json_with_range};
 
 const MAGIC_16: u16 = 18458;
 const MAGIC_32: u16 = 29569;

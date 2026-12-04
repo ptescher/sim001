@@ -38,20 +38,30 @@ pub enum Season {
     Winter,
 }
 
+/// A drone below the treetops climbs on a circle whose middle has this much more open ground round
+/// it than the circle's radius (m): a plane flies a circle up to 10 m wider than it is told, and a
+/// tree's crown reaches up to 8 m into the open ground.
+pub const CLIMB_ROOM: f32 = 18.0;
+
 /// A base needs this much open ground round it (m): a drone takes off straight up and climbs over
 /// the trees before it flies on the wing.
 pub const BASE_OPEN: f32 = 40.0;
 
 /// A tower needs this much dry open ground round it (m): a drone circles it low, 40 to 50 m from
 /// it, clear of the trees.
-pub const TOWER_OPEN: f32 = 60.0;
+pub const TOWER_OPEN: f32 = 65.0;
 
 /// The draw puts the bases at least this far apart (m).
 pub const BASES_APART: f32 = 1200.0;
 
 /// Twins are as far from the bases to within this much (a fraction of the longer distance), and
-/// so is the spire from both, and the halves of the ground for towers.
+/// so are the halves of the ground for towers.
 pub const TWIN_TOLERANCE: f32 = 0.05;
+
+/// The spire is as far from both bases to within this much (a fraction of the longer distance):
+/// less than twins, as it has no twin to even it out, and a team nearer it won more often (2000
+/// games with the spire within 5 %: 46 % in the quarter of draws worst for Blue, 56 % in the best).
+pub const SPIRE_TOLERANCE: f32 = 0.015;
 
 /// The draw puts every tower at least this far from each base (m), and the towers at least
 /// [`APART`] from each other.
@@ -158,6 +168,12 @@ pub struct Ground {
     /// The same for the dry open ground: the water is not dry.
     #[serde(skip)]
     dry: OnceLock<Vec<f32>>,
+    /// The trees by the cell they stand in (each cell's start in the list, and the list), and the
+    /// steps from each cell that keep clear of them. Worked out the first time a way is asked for.
+    #[serde(skip)]
+    tree_cells: OnceLock<(Vec<u32>, Vec<u32>)>,
+    #[serde(skip)]
+    steps: OnceLock<Vec<u8>>,
     /// Where the draw may put a base, and a tower. Worked out the first time a game is drawn.
     #[serde(skip)]
     spots: OnceLock<(Vec<Vec2>, Vec<Vec2>)>,
@@ -206,6 +222,8 @@ impl Ground {
             places,
             depth: OnceLock::new(),
             dry: OnceLock::new(),
+            tree_cells: OnceLock::new(),
+            steps: OnceLock::new(),
             spots: OnceLock::new(),
             draws: Draws::default(),
         }
@@ -338,45 +356,73 @@ impl Ground {
         p
     }
 
-    /// The shortest way across the open ground from `from` to `to`, as its corners (the ends
-    /// included). `None` if no open ground joins them. Ends that are not on open ground start and
-    /// end at the open ground nearest them.
+    /// The shortest way across the open ground from `from` to `to` that keeps [`WAY_CLEAR`] from
+    /// the trees' crowns (but for its first and last few metres), as its corners (the ends
+    /// included). Ends that are not on open ground start and end at the open ground nearest them.
+    /// `None` if there is no such way, or if it winds far round (see [`DETOUR`]): a low drone
+    /// flies over the trees instead.
     pub fn path(&self, from: Vec2, to: Vec2) -> Option<Vec<Vec2>> {
         let (a, b) = (self.nearest_open(from), self.nearest_open(to));
-        let (s, t) = (self.index(a)?, self.index(b)?);
+        let way = self.path_by(a, b, true)?;
+        let length: f32 = way.windows(2).map(|w| w[0].distance(w[1])).sum();
+        (length <= a.distance(b) * DETOUR + DETOUR_SLACK).then_some(way)
+    }
+
+    /// The shortest way from `a` to `b` across the open cells, by steps (and lines) that keep
+    /// [`WAY_CLEAR`] from the trees if `clear`. `None` if there is none, or if no cell with such a
+    /// step is near an end.
+    fn path_by(&self, a: Vec2, b: Vec2, clear: bool) -> Option<Vec<Vec2>> {
         let n = self.n;
+        let steps = self.steps.get_or_init(|| self.clear_steps());
+        let open = |k: usize| self.cover[k].open();
+        // A step from cell `u` by STEPS[d] to `v`.
+        let step_ok = |u: usize, d: usize, v: usize| {
+            if clear {
+                steps[u] & (1 << d) != 0
+            } else {
+                let (di, dj) = STEPS[d];
+                let (i, j) = (u / n, u % n);
+                // A diagonal step needs both cells beside it open: no squeezing between two trees.
+                open(v)
+                    && (di == 0
+                        || dj == 0
+                        || (open(i * n + (j as i32 + dj) as usize) && open((i as i32 + di) as usize * n + j)))
+            }
+        };
+        let usable =
+            |p: Vec2| self.index(p).is_some_and(|(i, j)| if clear { steps[i * n + j] != 0 } else { open(i * n + j) });
+        let (sa, sb) = (self.nearest(a, |_, q| usable(q)), self.nearest(b, |_, q| usable(q)));
+        if !usable(sa) || !usable(sb) || sa.distance(a) > NEAR_THE_END || sb.distance(b) > NEAR_THE_END {
+            return None;
+        }
+        let (s, t) = (self.index(sa)?, self.index(sb)?);
         let key = |(i, j): (usize, usize)| i * n + j;
         // A* on the cells, with the straight distance as the estimate.
         let mut cost = vec![f32::INFINITY; n * n];
         let mut prev = vec![usize::MAX; n * n];
-        let mut open = std::collections::BinaryHeap::new();
+        let mut queue = std::collections::BinaryHeap::new();
         cost[key(s)] = 0.0;
         let estimate = |k: usize| self.centre(k / n, k % n).distance(self.centre(t.0, t.1));
-        open.push(Node(estimate(key(s)), key(s)));
-        while let Some(Node(_, u)) = open.pop() {
+        queue.push(Node(estimate(key(s)), key(s)));
+        while let Some(Node(_, u)) = queue.pop() {
             if u == key(t) {
                 break;
             }
             let (i, j) = (u / n, u % n);
-            for (di, dj) in STEPS {
+            for (d, (di, dj)) in STEPS.into_iter().enumerate() {
                 let (ni, nj) = (i as i32 + di, j as i32 + dj);
                 if ni < 0 || nj < 0 || ni as usize >= n || nj as usize >= n {
                     continue;
                 }
                 let v = ni as usize * n + nj as usize;
-                // A diagonal step needs both cells beside it open: no squeezing between two trees.
-                if !self.cover[v].open()
-                    || (di != 0
-                        && dj != 0
-                        && !(self.cover[i * n + nj as usize].open() && self.cover[ni as usize * n + j].open()))
-                {
+                if !step_ok(u, d, v) {
                     continue;
                 }
                 let c = cost[u] + self.cell * ((di * di + dj * dj) as f32).sqrt();
                 if c < cost[v] {
                     cost[v] = c;
                     prev[v] = u;
-                    open.push(Node(c + estimate(v), v));
+                    queue.push(Node(c + estimate(v), v));
                 }
             }
         }
@@ -389,15 +435,18 @@ impl Ground {
         }
         cells.reverse();
         let mut pts: Vec<Vec2> = cells.iter().map(|&k| self.centre(k / n, k % n)).collect();
-        pts[0] = a;
-        *pts.last_mut().unwrap() = b;
-        // Pull the string tight: keep a corner only where the line past it is not open.
+        // The ends: from the open ground at `a` to the middle of the first cell, and back to `b`.
+        pts.insert(0, a);
+        pts.push(b);
+        // Pull the string tight: keep a corner only where the line past it is not open (or not
+        // clear of the trees).
+        let line_ok = |p: Vec2, q: Vec2| if clear { self.line_clear(p, q) } else { self.line_open(p, q) };
         let mut way = vec![pts[0]];
         let mut at = 0;
         while at < pts.len() - 1 {
             let mut next = at + 1;
             for k in (at + 2..pts.len()).rev() {
-                if self.line_open(pts[at], pts[k]) {
+                if line_ok(pts[at], pts[k]) {
                     next = k;
                     break;
                 }
@@ -405,7 +454,86 @@ impl Ground {
             way.push(pts[next]);
             at = next;
         }
+        way.dedup();
         Some(way)
+    }
+
+    /// How far `p` is from the nearest tree's crown (m): exact below [`CLEAR_REACH`].
+    pub fn tree_gap(&self, p: Vec2) -> f32 {
+        let (starts, ids) = self.tree_cells.get_or_init(|| self.trees_by_cell());
+        let Some((ci, cj)) = self.index(p) else { return CLEAR_REACH };
+        let r = (CLEAR_REACH / self.cell).ceil() as usize;
+        let mut gap = CLEAR_REACH;
+        for i in ci.saturating_sub(r)..=(ci + r).min(self.n - 1) {
+            for j in cj.saturating_sub(r)..=(cj + r).min(self.n - 1) {
+                let k = i * self.n + j;
+                for &t in &ids[starts[k] as usize..starts[k + 1] as usize] {
+                    let t = &self.trees[t as usize];
+                    gap = gap.min(t.at.distance(p) - t.crown());
+                }
+            }
+        }
+        gap
+    }
+
+    /// Does the line from `a` to `b` keep [`WAY_CLEAR`] from the trees, on open ground?
+    pub fn line_clear(&self, a: Vec2, b: Vec2) -> bool {
+        let m = ((a.distance(b) / CLEAR_STEP).ceil() as usize).max(1);
+        (0..=m).all(|k| {
+            let q = a.lerp(b, k as f32 / m as f32);
+            self.open(q) && self.tree_gap(q) >= WAY_CLEAR + CLEAR_STEP * 0.5
+        })
+    }
+
+    /// The trees by the cell they stand in: where each cell's start in the list, and the list.
+    fn trees_by_cell(&self) -> (Vec<u32>, Vec<u32>) {
+        let n = self.n;
+        let mut count = vec![0u32; n * n + 1];
+        let cells: Vec<Option<usize>> = self.trees.iter().map(|t| self.index(t.at).map(|(i, j)| i * n + j)).collect();
+        for k in cells.iter().flatten() {
+            count[k + 1] += 1;
+        }
+        for k in 0..n * n {
+            count[k + 1] += count[k];
+        }
+        let mut fill = count.clone();
+        let mut ids = vec![0u32; *count.last().unwrap() as usize];
+        for (t, k) in cells.iter().enumerate() {
+            if let Some(k) = k {
+                ids[fill[*k] as usize] = t as u32;
+                fill[*k] += 1;
+            }
+        }
+        (count, ids)
+    }
+
+    /// For each cell, which of its eight steps to the cells round it keep [`WAY_CLEAR`] from the
+    /// trees on open ground (a bit per step of [`STEPS`]).
+    fn clear_steps(&self) -> Vec<u8> {
+        let n = self.n;
+        let mut steps = vec![0u8; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                if !self.cover[i * n + j].open() || self.tree_gap(self.centre(i, j)) < WAY_CLEAR {
+                    continue;
+                }
+                for (d, (di, dj)) in STEPS.into_iter().enumerate() {
+                    let (ni, nj) = (i as i32 + di, j as i32 + dj);
+                    if ni < 0 || nj < 0 || ni as usize >= n || nj as usize >= n {
+                        continue;
+                    }
+                    // A diagonal step needs both cells beside it open: no squeezing between two
+                    // woods.
+                    let beside = |a: i32, b: i32| self.cover[a as usize * n + b as usize].open();
+                    if (di == 0 || dj == 0 || (beside(i as i32, nj) && beside(ni, j as i32)))
+                        && self.line_clear(self.centre(i, j), self.centre(ni as usize, nj as usize))
+                    {
+                        steps[i * n + j] |= 1 << d;
+                    }
+                }
+            }
+        }
+        steps
     }
 
     /// The game drawn from `seed`: where its bases and its towers are.
@@ -422,7 +550,7 @@ impl Ground {
     /// - two bases on level dry open ground, at least [`BASES_APART`] apart, whose
     ///   [`halves`](Ground::halves) of the ground for towers are even to within
     ///   [`TWIN_TOLERANCE`];
-    /// - the spire, as far from both bases to within [`TWIN_TOLERANCE`];
+    /// - the spire, as far from both bases to within [`SPIRE_TOLERANCE`];
     /// - pairs of twins: Blue's base is as far from one as Red's base is from the other.
     ///
     /// Every tower is on dry open ground where a drone circles it low, [`FROM_BASE`] or more from
@@ -452,7 +580,10 @@ impl Ground {
             let middle: Vec<Vec2> = tower_spots
                 .iter()
                 .copied()
-                .filter(|&p| free(p, &[]) && even(p.distance(blue), p.distance(red)))
+                .filter(|&p| {
+                    let (b, r) = (p.distance(blue), p.distance(red));
+                    free(p, &[]) && (b - r).abs() <= SPIRE_TOLERANCE * b.max(r)
+                })
                 .collect();
             if middle.is_empty() {
                 continue;
@@ -600,6 +731,21 @@ pub fn alpine() -> Arc<Ground> {
     #[cfg(not(feature = "place"))]
     panic!("the Alpine Valley's ground is not installed: bake it with the feature `place`")
 }
+
+/// A low drone's way keeps this far from the crowns of the trees (m), where the open ground is
+/// wide enough.
+pub const WAY_CLEAR: f32 = 5.0;
+/// A low way at most this many times as long as the straight line, and this many m more: a longer
+/// one is no way, and the drone flies over the trees.
+pub const DETOUR: f32 = 2.0;
+pub const DETOUR_SLACK: f32 = 400.0;
+/// How far the gap to the trees is worked out (m): beyond it a point is clear.
+const CLEAR_REACH: f32 = 10.0;
+/// A line is checked for its gap to the trees this often (m).
+const CLEAR_STEP: f32 = 1.0;
+/// A way that keeps clear of the trees starts and ends within this of its ends (m); if it cannot,
+/// the way keeps less clear.
+const NEAR_THE_END: f32 = 30.0;
 
 /// The grid's cells are this big (m), and it reaches this far from the centre of the field.
 pub const ALPINE_CELL: f32 = 10.0;
@@ -826,7 +972,10 @@ mod draws {
                 assert!(d.towers[..k].iter().all(|o| o.at.distance(t.at) >= APART), "{seed}: {} is apart", t.name);
                 let (tb, tr) = (t.at.distance(b), t.at.distance(r));
                 if t.kind == Kind::Spire {
-                    assert!(near(tb, tr), "{seed}: the spire is {tb} and {tr} m from the bases");
+                    assert!(
+                        (tb - tr).abs() <= SPIRE_TOLERANCE * tb.max(tr),
+                        "{seed}: the spire is {tb} and {tr} m from the bases"
+                    );
                 } else {
                     let twin = d.towers.iter().find(|o| {
                         o.name != t.name && o.kind == t.kind && near(tb, o.at.distance(r)) && near(tr, o.at.distance(b))
@@ -905,4 +1054,82 @@ fn write_draws() {
         out.push('\n');
     }
     std::fs::write(path, out).unwrap();
+}
+
+#[cfg(all(test, feature = "place"))]
+mod low_ways {
+    use super::*;
+
+    /// How far `p` is from the crown of the nearest tree (m), by the trees within 40 m.
+    struct Trees(HashMap<(i32, i32), Vec<TreeSpot>>);
+    impl Trees {
+        fn of(g: &Ground) -> Trees {
+            let mut m: HashMap<(i32, i32), Vec<TreeSpot>> = HashMap::new();
+            for t in &g.trees {
+                m.entry(((t.at.x / 40.0).floor() as i32, (t.at.y / 40.0).floor() as i32)).or_default().push(*t);
+            }
+            Trees(m)
+        }
+        fn gap(&self, p: Vec2) -> f32 {
+            let (ci, cj) = ((p.x / 40.0).floor() as i32, (p.y / 40.0).floor() as i32);
+            let mut best = 40.0f32;
+            for di in -1..=1 {
+                for dj in -1..=1 {
+                    for t in self.0.get(&(ci + di, cj + dj)).into_iter().flatten() {
+                        best = best.min(t.at.distance(p) - t.crown());
+                    }
+                }
+            }
+            best
+        }
+    }
+
+    /// The least gap between the way and a tree's crown, and where.
+    fn least_gap(trees: &Trees, way: &[Vec2]) -> (f32, Vec2) {
+        let mut worst = (f32::MAX, Vec2::ZERO);
+        for w in way.windows(2) {
+            let n = (w[0].distance(w[1]) / 2.0).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let q = w[0].lerp(w[1], k as f32 / n as f32);
+                let gap = trees.gap(q);
+                if gap < worst.0 {
+                    worst = (gap, q);
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_low_way_keeps_clear_of_the_trees_and_does_not_wind_far_round() {
+        let g = alpine();
+        let trees = Trees::of(&g);
+        // The way that took a light quad of Red's into a tree at the edge of the woods.
+        let way = g.path(Vec2::new(-815.0, 395.0), Vec2::new(-325.0, 185.0)).unwrap();
+        let (gap, at) = least_gap(&trees, &way);
+        assert!(gap >= WAY_CLEAR, "the way passes {gap:.1} m from a tree at {at}: {way:?}");
+        // From a meadow west of the airfield the open ground winds 2.8 km round to a point 620 m
+        // off, and no way keeps clear: there is no low way, and the drone flies over the trees.
+        assert_eq!(g.path(Vec2::new(45.0, -505.0), Vec2::new(-305.0, 5.0)), None);
+        // And the ways from each base to each tower of a few draws.
+        let (mut ways, mut none) = (0, 0);
+        for seed in 0..4 {
+            let d = g.draw(seed);
+            for base in d.bases {
+                for t in &d.towers {
+                    let Some(way) = g.path(base, t.at) else {
+                        none += 1;
+                        continue;
+                    };
+                    ways += 1;
+                    let (gap, at) = least_gap(&trees, &way);
+                    assert!(gap >= WAY_CLEAR, "{seed}: {base} to {}: {gap:.1} m from a tree at {at}", t.name);
+                    let length: f32 = way.windows(2).map(|w| w[0].distance(w[1])).sum();
+                    let straight = base.distance(t.at);
+                    assert!(length <= straight * DETOUR + DETOUR_SLACK, "{seed}: {base} to {}: {length} m", t.name);
+                }
+            }
+        }
+        assert!(ways >= 20, "{ways} low ways and {none} none");
+    }
 }

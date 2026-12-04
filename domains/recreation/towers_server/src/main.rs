@@ -11,6 +11,8 @@
 //!   --record DIR                    the flight recorder: tracks, crashes, ArduPilot logs, the game record
 //!   --seat-port PORT                the seats' TCP port (5955)
 //!   --first-instance N              the first SITL instance (30)
+//!   --place valley|alpine|alpine-winter   where the game is played (valley: the valley of Towers)
+//!   --draw N                        the seed a game in the Alpine Valley is drawn from (1)
 //!   --stop-with-stdin               stop when stdin closes (for a program that runs the server)
 //!   -h, --help                      this
 //!
@@ -69,7 +71,7 @@ use recreation_towers::{Advisor, Class, Outcome, Rules, Team};
 use recreation_towers_ground::advisors::AdvisorChoice;
 use recreation_towers_ground::commander::{self, Brain};
 use recreation_towers_ground::station::Tally;
-use simulation_sitl::{Lockstep, launch, port_for, sensor_json};
+use simulation_sitl::{Lockstep, launch, port_for, sensor_json_with_range};
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -104,6 +106,8 @@ struct Args {
     advisors: [AdvisorChoice; 2],
     /// The flight recorder's directory (`--record DIR`): see `world::Recording`.
     record: Option<PathBuf>,
+    /// The game's rules for its place (`--place`, `--draw`), with no batteries.
+    rules: Rules,
 }
 
 fn args() -> Args {
@@ -127,7 +131,15 @@ fn args() -> Args {
         }
     };
     let (blue, red) = (seat("--blue"), seat("--red"));
+    let draw = cli::value(&args, "--draw").unwrap_or(1);
+    let rules = Rules::at_place(arg("--place").as_deref().unwrap_or("valley"), draw).unwrap_or_else(|e| {
+        eprintln!("towers_server: {e}");
+        std::process::exit(2);
+    });
     Args {
+        // The server cannot put a drone down when its battery is empty yet (plans/towers-rules-v2.md,
+        // step 11): the drones fly with no battery.
+        rules: rules.without_batteries(),
         speedup: cli::value(&args, "--speedup").unwrap_or(1.0),
         timeout: cli::value(&args, "--timeout").unwrap_or(3600),
         warmup: cli::value(&args, "--warmup").unwrap_or(70.0),
@@ -191,6 +203,7 @@ fn start_fleet(root: &Path, dir: &Path, rules: &Rules, first: u16, n: u16, speed
         ));
     }
     let towers = root.join("ardupilot/towers.parm").display().to_string();
+    let map = recreation_towers::Map::new(rules);
     let mut fleet = Fleet(vec![]);
     for k in 1..=n {
         // Drone `k - 1` flies the plane of its class, starts at its team's base, and the field's
@@ -205,7 +218,7 @@ fn start_fleet(root: &Path, dir: &Path, rules: &Rules, first: u16, n: u16, speed
         let instance = dir.join(format!("instance{k}"));
         std::fs::create_dir_all(&instance).map_err(|e| format!("{}: {e}", instance.display()))?;
         let fence = instance.join("fence.parm");
-        std::fs::write(&fence, format!("AGENT_FENCE_N {:.0}\nAGENT_FENCE_E {:.0}\n", middle.x, middle.y))
+        std::fs::write(&fence, envelope(&map, rules, team, usize::from(k - 1) % rules.drones, middle))
             .map_err(|e| format!("{}: {e}", fence.display()))?;
         if let Some(i) = args.iter().position(|a| a == "--defaults") {
             args[i + 1] = format!("{},{towers},{}", args[i + 1], fence.display());
@@ -217,6 +230,48 @@ fn start_fleet(root: &Path, dir: &Path, rules: &Rules, first: u16, n: u16, speed
     }
     Ok(fleet)
 }
+
+/// Drone `k` of `team`'s envelope, in ArduPilot's terms, round its home (its spot at the base):
+/// the fence round the middle of the field (`middle`, m from home), a little wider than the field,
+/// and the ceiling, which is above the ground and so higher above home where the ground rises
+/// above its base (the Alpine Valley).
+///
+/// Over the hills of a place (the Alpine Valley) the drone also has a rangefinder that looks
+/// down: SITL's (type 100), whose reading the server sends as `rng_1`, its height above the
+/// ground. The AGENT mode takes the height above the ground from it. It needs an ArduPlane built
+/// with `ardupilot/patches/0003-json-rangefinder.patch` (without it the rangefinder has no data,
+/// and the drone does not arm), so the valley of Towers, which is flat, goes without.
+///
+/// In a place with bigger batteries ([`Rules::battery_scale`]) ArduPilot counts the bigger
+/// battery, with its failsafes at 20 % and 8 % of it as each plane's own parameters have them.
+fn envelope(map: &recreation_towers::Map, rules: &Rules, team: Team, k: usize, middle: glam::Vec2) -> String {
+    let home = map.ground_height(recreation_towers::base_spot(rules, team, k));
+    let highest = map
+        .ground
+        .as_ref()
+        .map_or(0.0, |g| g.room_for_towers().iter().chain(&map.bases).map(|&p| g.height(p)).fold(f32::MIN, f32::max));
+    let rangefinder = if map.ground.is_some() { RANGEFINDER } else { "" };
+    // A bigger battery (the server's plane has it too), and its failsafes at 20 % and 8 % of it.
+    let battery = if rules.battery_scale() == 1.0 {
+        String::new()
+    } else {
+        let mah = crate::world::aircraft(rules.class(k)).battery_capacity_mah * rules.battery_scale();
+        format!("BATT_CAPACITY {:.0}\nBATT_LOW_MAH {:.0}\nBATT_CRT_MAH {:.0}\n", mah, 0.2 * mah, 0.08 * mah)
+    };
+    format!(
+        "AGENT_FENCE_N {:.0}\nAGENT_FENCE_E {:.0}\nAGENT_FENCE_R {:.0}\nAGENT_CEIL {:.0}\n{rangefinder}{battery}",
+        middle.x,
+        middle.y,
+        rules.field_radius + FENCE_ROOM,
+        rules.ceiling + (highest - home).max(0.0)
+    )
+}
+
+/// A rangefinder that looks down (`RNGFND1_ORIENT` 25), from 0.2 m to 200 m.
+const RANGEFINDER: &str = "RNGFND1_TYPE 100\nRNGFND1_ORIENT 25\nRNGFND1_MIN 0.2\nRNGFND1_MAX 200\n";
+
+/// The fence is this much wider than the field (m).
+const FENCE_ROOM: f32 = 20.0;
 
 /// The RC channels a radio sends (AETR, the arm switch on 5, the mode on 8).
 fn radio_channels(r: &Radio) -> [u16; 8] {
@@ -240,9 +295,7 @@ fn main() {
     let root = std::env::var_os("SIM001_HOME").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().expect("repo root")
     });
-    // The server cannot put a drone down when its battery is empty yet (plans/towers-rules-v2.md,
-    // step 11): the drones fly with no battery.
-    let rules = Rules::default().without_batteries();
+    let rules = a.rules;
     let world = Arc::new(Mutex::new(World::new(rules, a.warmup)));
     let n = 2 * rules.drones;
     let instances = std::env::temp_dir().join("sim001-towers");
@@ -311,7 +364,8 @@ fn main() {
                     move |_, pkt, dt| {
                         let mut w = w.lock().unwrap();
                         let radio = w.step_drone(i, &pkt.pwm, dt);
-                        sensor_json(&w.planes[i], Vec3::ZERO, &radio_channels(&radio), Vec3::ZERO)
+                        let range = Some(w.rangefinder(i));
+                        sensor_json_with_range(&w.planes[i], Vec3::ZERO, &radio_channels(&radio), Vec3::ZERO, range)
                     },
                     || {},
                 )
@@ -516,6 +570,7 @@ fn main() {
             println!("RESULT light_away={away:.1}");
             println!("RESULT light_top_speed={:.1}", light.iter().map(|&i| w.top_speed[i]).fold(0.0, f32::max));
             println!("RESULT light_low={}", light.iter().filter(|&&i| w.lows[i]).count());
+            println!("RESULT lowest_wing_agl={:.1}", if w.lowest_wing < f32::MAX { w.lowest_wing } else { -1.0 });
             println!("RESULT air_carried={}", air.iter().map(|c| c.counts.carried()).sum::<u64>());
             println!("RESULT air_dropped={}", air.iter().map(|c| c.counts.dropped()).sum::<u64>());
             println!("RESULT sensed={}", air.iter().map(|c| c.counts.sensed()).sum::<u64>());
@@ -579,5 +634,39 @@ fn keep_logs(instances: &std::path::Path, n: usize, dir: &std::path::Path) {
             }
             None => eprintln!("record: no ArduPilot log in {}", logs.display()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_envelope_fits_the_field_of_the_place_and_only_the_alpine_valley_has_a_rangefinder() {
+        let valley = Rules::default();
+        let e = envelope(&recreation_towers::Map::new(&valley), &valley, Team::Blue, 0, -valley.base(Team::Blue));
+        assert!(e.contains("AGENT_FENCE_R 620\n") && e.contains("AGENT_CEIL 100\n"), "{e}");
+        assert!(!e.contains("RNGFND"), "an ArduPlane without the rangefinder fix still flies the valley: {e}");
+
+        let alpine = Rules { draw: 3, ..Rules::alpine() };
+        let map = recreation_towers::Map::new(&alpine);
+        let e = envelope(&map, &alpine, Team::Red, 2, -alpine.base(Team::Red));
+        assert!(e.contains("AGENT_FENCE_R 1220\n") && e.contains("RNGFND1_TYPE 100\n"), "{e}");
+        let ceil: f32 = e.lines().find_map(|l| l.strip_prefix("AGENT_CEIL ")).unwrap().parse().unwrap();
+        assert!(ceil >= alpine.ceiling, "the ceiling is above the highest ground: {ceil}");
+    }
+
+    #[test]
+    fn in_the_alpine_valley_arduplane_counts_a_battery_half_as_big_again() {
+        let valley = Rules::default();
+        let e = envelope(&recreation_towers::Map::new(&valley), &valley, Team::Blue, 0, -valley.base(Team::Blue));
+        assert!(!e.contains("BATT_"), "the valley keeps each plane's own battery: {e}");
+        // The second Red drone flies a standard plane (the T1-S VTOL, 3850 mAh).
+        let alpine = Rules { draw: 3, ..Rules::alpine() }.without_batteries();
+        let e = envelope(&recreation_towers::Map::new(&alpine), &alpine, Team::Red, 1, -alpine.base(Team::Red));
+        let mah = crate::world::aircraft(alpine.class(1)).battery_capacity_mah;
+        let want =
+            format!("BATT_CAPACITY {:.0}\nBATT_LOW_MAH {:.0}\nBATT_CRT_MAH {:.0}\n", 1.5 * mah, 0.3 * mah, 0.12 * mah);
+        assert!(e.contains(&want), "{want} in {e}");
     }
 }

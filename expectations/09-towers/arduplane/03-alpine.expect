@@ -1,0 +1,15 @@
+Feature: ArduPilot drones over the hills of the Alpine Valley
+  In the Alpine Valley the ground is not flat: the floor of the valley rises 25 m from the lake to
+  the farthest fields, and each base stands at the height of its own field. A drone that flies low
+  must keep its height above the ground, not above its base. So each drone has a rangefinder that
+  looks down, and the AGENT mode takes its height above the ground from it: its floor is above the
+  ground under it. The ground station asks for each height above the ground, at the drone or at
+  the place it flies to, whichever is higher.
+
+  Expectation: Two computer teams play a game in the Alpine Valley
+    When two computer teams play a game of Towers in the Alpine Valley
+    Then the drones in AGENT mode are 10
+    And the commands that the drones refused are 0
+    And the towers that the two teams took are at least 1
+    And the drones that crashed are 0
+    And the lowest height above the ground of a drone on the wing is at least 5 m

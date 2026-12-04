@@ -196,9 +196,17 @@ pub struct Radio {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Preflight {
     stage: Stage,
+    /// A plane with a wing climbs in a hover at least this high before it transitions (m above
+    /// the ground): over the trees round where it takes off.
+    over: f32,
 }
 
 impl Preflight {
+    /// A take-off among trees this tall (m).
+    pub fn over(height: f32) -> Preflight {
+        Preflight { over: height, ..Preflight::default() }
+    }
+
     /// Back to the start: switch off, throttle down.
     pub fn reset(&mut self) {
         self.stage = Stage::Cold;
@@ -226,7 +234,7 @@ impl Preflight {
             Stage::Resting(t) => Stage::Resting(t + dt),
             // A plane with no wing (a quadcopter) has nothing to transition to: it is up.
             Stage::Climbing if agl > takeoff_height(params) && params.surfaces.is_empty() => Stage::Flying,
-            Stage::Climbing if agl > takeoff_height(params) => Stage::Transition(0.0),
+            Stage::Climbing if agl > takeoff_height(params).max(self.over) => Stage::Transition(0.0),
             Stage::Transition(t) if t > 3.0 && state.airspeed > 15.0 => Stage::Flying,
             Stage::Transition(t) => Stage::Transition(t + dt),
             stage => stage,
@@ -1362,6 +1370,28 @@ mod tests {
         assert!(r.arm && r.mode == mode_slot(&p, "QHOVER") && r.sticks.throttle == 1.0, "climbs: {r:?}");
         assert!(pre.radio(&p, &s, 5.0, DT).is_none(), "up at 5 m");
         assert!(pre.on_the_wing());
+    }
+
+    /// Among trees taller than its take-off height, a plane climbs in a hover until it is over them
+    /// before the wing takes over: a plane sinks and turns while it speeds up.
+    #[test]
+    fn a_plane_among_tall_trees_climbs_over_them_before_it_flies_on_the_wing() {
+        let p = simulation_aircraft::t1s_vtol::params();
+        let mut s = FlightState::new(&p, &Start { pos: Vec3::ZERO, heading: 0.0 });
+        let mut pre = Preflight::over(38.0);
+        s.spool.fill(0.2);
+        pre.radio(&p, &s, 0.0, DT);
+        for agl in [20.0, 30.0, 37.0] {
+            let r = pre.radio(&p, &s, agl, DT).expect("still climbing");
+            assert_eq!(r.mode, mode_slot(&p, "QHOVER"), "in a hover at {agl} m");
+        }
+        let r = pre.radio(&p, &s, 39.0, DT).expect("the wing takes over");
+        assert_eq!(r.mode, flying_slot(&p), "on the wing over the trees");
+        // Reset for its next flight, it still clears the trees.
+        pre.reset();
+        pre.radio(&p, &s, 0.0, DT);
+        pre.radio(&p, &s, 0.0, DT);
+        assert_eq!(pre.radio(&p, &s, 20.0, DT).unwrap().mode, mode_slot(&p, "QHOVER"));
     }
 
     /// The planes go back to the host at the end of the game.
