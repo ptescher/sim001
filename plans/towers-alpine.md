@@ -1,7 +1,7 @@
 # Towers in the Alpine Valley
 
-Status: steps 1 (the place's map), 2 (the draw), 3 (scouting) and 4 (the search) are built;
-steps 5 to 7 are not. The owner's choices are from 2026-12-03.
+Status: steps 1 (the place's map), 2 (the draw), 3 (scouting), 4 (the search) and 5 (balance)
+are built; steps 6 and 7 are not. The owner's choices are from 2026-12-03.
 
 Step 2 as built: a tower needs 60 m of dry open ground round it, a base 40 m and level ground;
 towers stand 300 m or more from each base and 250 m from each other, within 1.1 km of the centre.
@@ -28,6 +28,32 @@ Step 4 as built (`search.rs`):
   anywhere a base can be, 1.2 km or more from the team's own base.
 - 40 headless games (`towers games --place alpine --swap`): every game is won; towers are found
   and taken. Games end on the score in 185 to 260 s, about a third of the clock: step 5 tunes it.
+
+Step 5 as built (`Rules::alpine()`, `Ground::draw`; `expectations/09-towers/alpine/06-scale.expect`):
+- A game lasts 900 s, batteries last half as long again (225, 360 and 450 s), and 2400 points
+  win. Measured over 200 games each, at 900 s and batteries x1.5, the median game against the
+  win score: 600 points 202 s, 1200 335 s, 1600 429 s, 2000 512 s, 2400 606 s.
+- 2000 games (`towers games --place alpine --games 2000`, the same commander in both seats,
+  each game a new seed) on the first draw: the Blue seat won 45.9 %. Blue's base was drawn
+  first and Red's had to be 1.2 km from it, so Red's was nearer the edge (819 m from the middle
+  against 690 m). The team with more of the field on its side searched longer: with the gap
+  largest, it won 34 % of its games, and 61 % the other way round.
+- The draw now:
+  - picks a pair of bases at a time and keeps it only if the line halfway between them splits
+    the open ground for towers (`Ground::room_for_towers`, leaving out 300 m round each base)
+    into halves even to within 5 % (`Ground::halves`). As far from the middle of the field
+    was tried first. It balanced the seats (50.9 %), but the team with more ground for towers
+    on its side still lost (40 % against 62 % between the extreme quarters). No pair meets
+    both rules, as the open ground does not lie round the middle of the field;
+  - tosses a coin for which base is Blue's, so neither colour has a side of the valley.
+- Then, 2000 games: the Blue seat won 49.4 % (target 50 % +/- 2.2 %). The median game was 598 s
+  (66 % of the clock), and none ran to the clock. Nothing in the draw predicts the winner: no
+  correlation is above the noise (|r| < 0.045). Not for the towers' closeness to each base,
+  weighted by points, nor for the spire's (the twin error), the halves, or the bases' distances
+  from the middle.
+- The cost is variety. Few pairs of fields split the ground fairly: a base lands in the same
+  field as the game before about one game in four, and the big field in the west has a third
+  of the bases. A 10 % tolerance hardly changes that.
 
 Towers today is played in a valley made for it (`recreation_towers::map`). That valley is
 point-symmetric, has five towers that stand in the same places every game, and has three lanes.
@@ -85,9 +111,9 @@ built.
      enemy drone.
    - The advice, the filters and the computer commanders see only what their team's map has.
 5. **Scale.** A bigger field needs other numbers, to be found in the arena: the game's length,
-   batteries, recharge, and how many towers. The first try is 900 s, batteries ×1.5, and three
-   pairs of twins plus one middle tower, which makes nine towers with the homes. Radio is not a
-   problem: the MAVLink network reaches 5 km.
+   batteries, recharge, and how many towers. As built: 900 s, batteries ×1.5, 2400 points to
+   win, and three pairs of twins plus one middle tower, which makes nine towers with the homes.
+   Radio is not a problem: the MAVLink network reaches 5 km.
 
 ## 4. Steps
 

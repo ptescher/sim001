@@ -50,7 +50,7 @@ pub const TOWER_OPEN: f32 = 60.0;
 pub const BASES_APART: f32 = 1200.0;
 
 /// Twins are as far from the bases to within this much (a fraction of the longer distance), and
-/// so is the spire from both.
+/// so is the spire from both, and the halves of the ground for towers.
 pub const TWIN_TOLERANCE: f32 = 0.05;
 
 /// The draw puts every tower at least this far from each base (m), and the towers at least
@@ -419,7 +419,9 @@ impl Ground {
     }
 
     /// Draws the game of `seed` (plans/towers-alpine.md, rules 2 and 3):
-    /// - two bases on level dry open ground, at least [`BASES_APART`] apart;
+    /// - two bases on level dry open ground, at least [`BASES_APART`] apart, whose
+    ///   [`halves`](Ground::halves) of the ground for towers are even to within
+    ///   [`TWIN_TOLERANCE`];
     /// - the spire, as far from both bases to within [`TWIN_TOLERANCE`];
     /// - pairs of twins: Blue's base is as far from one as Red's base is from the other.
     ///
@@ -436,7 +438,12 @@ impl Ground {
             if reds.is_empty() {
                 continue;
             }
+            // One pair at a time, so that every fair pair is as likely as another.
             let red = random.pick(&reds);
+            let (b, r) = self.halves(blue, red);
+            if !even(b as f32, r as f32) {
+                continue;
+            }
             let free = |p: Vec2, placed: &[Vec2]| {
                 p.distance(blue) >= FROM_BASE
                     && p.distance(red) >= FROM_BASE
@@ -492,9 +499,34 @@ impl Ground {
                     DrawnTower { name: format!("{word} {k}"), kind, at }
                 })
                 .collect();
-            return Draw { bases: [blue, red], towers };
+            // Blue's base is drawn first, so it is more often where the fields are: a coin says
+            // which base is Blue's, and neither colour has a side of the valley.
+            let bases = if random.next().is_multiple_of(2) { [blue, red] } else { [red, blue] };
+            return Draw { bases, towers };
         }
         panic!("no fair game in {} from seed {seed}", self.name)
+    }
+
+    /// The open ground where a tower can stand: the middles of the cells of the field with
+    /// [`TOWER_OPEN`] of dry open ground round them.
+    pub fn room_for_towers(&self) -> &[Vec2] {
+        &self.spots.get_or_init(|| self.spots()).1
+    }
+
+    /// The ground for towers on each side of the line halfway between bases `a` and `b`: how many
+    /// of [`Ground::room_for_towers`] are nearer `a`, and nearer `b`, leaving out those within
+    /// [`FROM_BASE`] of the nearer base, where no tower stands. A team searches its half first.
+    pub fn halves(&self, a: Vec2, b: Vec2) -> (usize, usize) {
+        let (mut na, mut nb) = (0, 0);
+        for p in self.room_for_towers() {
+            let (da, db) = (p.distance_squared(a), p.distance_squared(b));
+            if da < db && da >= FROM_BASE * FROM_BASE {
+                na += 1;
+            } else if db < da && db >= FROM_BASE * FROM_BASE {
+                nb += 1;
+            }
+        }
+        (na, nb)
     }
 
     /// Where the draw may put a base (level dry open ground, [`BASE_OPEN`] round it), and a tower
@@ -776,6 +808,8 @@ mod draws {
             let d = g.draw(seed);
             let [b, r] = d.bases;
             assert!(b.distance(r) >= BASES_APART, "{seed}: the bases are {} m apart", b.distance(r));
+            let (hb, hr) = g.halves(b, r);
+            assert!(near(hb as f32, hr as f32), "{seed}: the halves of the ground for towers are {hb} and {hr}");
             for base in d.bases {
                 assert!(base.length() <= DRAW_RADIUS, "{seed}: a base at {base} is in the field");
                 assert!(g.dry_distance(base) <= -BASE_OPEN, "{seed}: the base at {base} has room");
@@ -809,11 +843,34 @@ mod draws {
         let g = alpine();
         let blues: Vec<Vec2> = (0..60).map(|s| g.draw(s).bases[0]).collect();
         let moved = blues.windows(2).filter(|w| w[0].distance(w[1]) > 50.0).count();
-        // A big field gets a base now and then in two games in a row, but not often.
-        assert!(moved >= 50, "a new seed, new bases: {moved} of 59");
+        // A big field gets a base in two games in a row about one time in four: few pairs of
+        // fields split the ground for towers fairly, and the big field in the west is in a third
+        // of them. The towers move every game.
+        assert!(moved >= 40, "a new seed, new bases: {moved} of 59");
         // Both halves of the valley, north and south, and east and west, get bases.
         for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
             assert!(blues.iter().any(|b| b[axis] * sign > 300.0), "a base out to {axis} {sign}");
+        }
+    }
+
+    #[test]
+    fn the_halves_of_the_ground_for_towers_leave_out_the_ground_near_the_bases() {
+        let g = alpine();
+        let (b, r) = (Vec2::new(-700.0, 0.0), Vec2::new(700.0, 0.0));
+        let (hb, hr) = g.halves(b, r);
+        let room = g.room_for_towers();
+        let west = room.iter().filter(|p| p.x < 0.0 && p.distance(b) >= FROM_BASE).count();
+        let east = room.iter().filter(|p| p.x > 0.0 && p.distance(r) >= FROM_BASE).count();
+        assert_eq!((hb, hr), (west, east));
+    }
+
+    #[test]
+    fn neither_colour_has_a_side_of_the_valley() {
+        let g = alpine();
+        let blues: Vec<Vec2> = (0..200).map(|s| g.draw(s).bases[0]).collect();
+        for axis in [0, 1] {
+            let out = blues.iter().filter(|b| b[axis] > 0.0).count();
+            assert!((70..=130).contains(&out), "Blue's base on one side of axis {axis}: {out} of 200");
         }
     }
 
@@ -830,15 +887,18 @@ mod draws {
     }
 }
 
-/// Writes the maps of the first twelve draws as JSON lines to the file named by `TOWERS_DRAWS`,
-/// for a picture of them: `cargo test --release --lib write_draws -- --ignored`.
+/// Writes the maps of the first `TOWERS_DRAWS_N` draws (12) as JSON lines to the file named by
+/// `TOWERS_DRAWS`, for a picture of them or to compare with games:
+/// `cargo test --release --lib write_draws -- --ignored`.
 #[cfg(all(test, feature = "place"))]
 #[test]
 #[ignore]
 fn write_draws() {
     let path = std::env::var("TOWERS_DRAWS").expect("TOWERS_DRAWS names the file");
+    // TOWERS_DRAWS_N draws, from seed 0 (12 by default).
+    let n = std::env::var("TOWERS_DRAWS_N").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
     let mut out = String::new();
-    for seed in 0..12 {
+    for seed in 0..n {
         let m = crate::map::Map::new(&crate::Rules { draw: seed, ..crate::Rules::alpine() });
         let towers: Vec<_> = m.layout.towers.iter().map(|t| (t.name.clone(), format!("{:?}", t.kind), t.at)).collect();
         out += &serde_json::json!({ "seed": seed, "bases": m.bases, "towers": towers }).to_string();

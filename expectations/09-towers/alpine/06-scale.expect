@@ -1,0 +1,19 @@
+Feature: A bigger game for a bigger valley
+  The field in the Alpine Valley is twice as wide as the valley of Towers, so it is four times
+  as large, and the towers are not known at the start: a team must find them first. The game
+  is made bigger to match. It lasts 15 minutes, not 10. A battery lasts half as long again:
+  225 s for a light drone, 360 s for a standard drone and 450 s for a heavy drone. The first
+  team to 2400 points wins, not 600. A game ends on the points after about 10 minutes, so
+  there is time to search, take and fight, and the clock still matters.
+
+  Expectation: A game in the Alpine Valley lasts 15 minutes, and 2400 points win it
+    Given the place is the Alpine Valley
+    When a new game is drawn
+    Then the time left is 900 s
+    And the score that wins is 2400 points
+
+  Expectation: In the Alpine Valley a battery lasts half as long again
+    Given the place is the Alpine Valley
+    And the batteries are on
+    When a new game is drawn
+    Then the battery of the first Blue drone is 360 s

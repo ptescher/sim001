@@ -578,9 +578,22 @@ impl Rules {
         }
     }
 
-    /// The rules of a game in the Alpine Valley: a field 2.4 km across.
+    /// The rules of a game in the Alpine Valley (expectations/09-towers/alpine/06-scale.expect): a
+    /// field 2.4 km across, found by scouting, and a game to match: 15 minutes, 2400 points to win,
+    /// and batteries half as long again.
     pub fn alpine() -> Rules {
-        Rules { place: ground::Place::Alpine, field_radius: 1200.0, scouting: true, ..Rules::default() }
+        let d = Rules::default();
+        Rules {
+            place: ground::Place::Alpine,
+            field_radius: 1200.0,
+            scouting: true,
+            win_score: 2400.0,
+            duration: 900.0,
+            light_battery: 1.5 * d.light_battery,
+            standard_battery: 1.5 * d.standard_battery,
+            heavy_battery: 1.5 * d.heavy_battery,
+            ..d
+        }
     }
 }
 
