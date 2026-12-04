@@ -1,8 +1,7 @@
 # Towers in the Alpine Valley
 
-Status: steps 1 (the place's map), 2 (the draw) and 3 (scouting) are built; steps 4 to 7 are
-not. The owner's
-choices are from 2026-12-03.
+Status: steps 1 (the place's map), 2 (the draw), 3 (scouting) and 4 (the search) are built;
+steps 5 to 7 are not. The owner's choices are from 2026-12-03.
 
 Step 2 as built: a tower needs 60 m of dry open ground round it, a base 40 m and level ground;
 towers stand 300 m or more from each base and 250 m from each other, within 1.1 km of the centre.
@@ -18,7 +17,17 @@ Step 3 as built:
 - The server refuses an order to take a tower the team has not found.
 - `Rules::season` is summer or winter. The ground is the same in both: the world's terrain does
   not ask the season, and 99 % of the trees near the field are conifers.
-- Left for step 4: `Belief` still starts from the valley's layout and the enemy base.
+
+Step 4 as built (`search.rs`):
+- The commander splits the ground that has room for a tower into parts of 150 m, but for what
+  is within 300 m of its own base. A drone with no found tower to take flies high to the nearest
+  part that no drone has looked at, and no other drone searches. The drones with the least
+  battery choose first. Once every part is looked at, the search begins again.
+- A drone goes on searching until the team has found every tower.
+- With scouting, `Belief` knows only the towers the team has found. The enemy drones start
+  anywhere a base can be, 1.2 km or more from the team's own base.
+- 40 headless games (`towers games --place alpine --swap`): every game is won; towers are found
+  and taken. Games end on the score in 185 to 260 s, about a third of the clock: step 5 tunes it.
 
 Towers today is played in a valley made for it (`recreation_towers::map`). That valley is
 point-symmetric, has five towers that stand in the same places every game, and has three lanes.

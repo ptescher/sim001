@@ -1,0 +1,25 @@
+Feature: The computer commander searches the valley
+  In the Alpine Valley the computer commander does not know where the towers are, so it sends
+  its drones to look for them. It knows the valley: where the open ground is that has room for a
+  tower. It splits that ground into parts about 150 m across, and sends each free drone, flying
+  high, to the nearest part that no drone of its team has looked at. Two drones do not search the
+  same part. A drone that flies high over a part sees any tower in it.
+
+  When a drone finds a tower, the commander sends a drone to take it, as on a map it knows. The
+  drones that have no tower to take go on searching, until the team has found every tower. A drone
+  whose battery is low comes home to charge, as it does when it takes a tower.
+
+  The commander does not know where the enemy base is either, until a drone sees it. Until then
+  it reckons the enemy drones may be anywhere a base can be: 1.2 km or more from its own base.
+
+  Expectation: At the start the commander sends every drone to search
+    Given the place is the Alpine Valley
+    When the computer commander of Blue decides at the start of a game
+    Then the Blue drones that search are 5
+    And the parts of the valley that the Blue drones search are 5
+
+  Expectation: The commander sends a drone to take a tower it has found, and the rest search
+    Given the place is the Alpine Valley
+    When a Blue drone finds the spire and the computer commander of Blue decides
+    Then the towers with a Blue drone on the way are 1
+    And the Blue drones that search are 4

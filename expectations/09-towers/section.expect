@@ -133,6 +133,10 @@ Vocabulary:
     Shows: unknown: the Blue map does not show the spire
   State: the spire is held by Blue | held by Red | neutral
     Shows: held by Red: the spire is red
+  State: the Blue drones that search are 0..5
+    Shows: {value} Blue drones fly high to parts of the valley that Blue has not looked at
+  State: the parts of the valley that the Blue drones search are 0..5
+    Shows: the Blue drones search {value} different parts of the valley
   State: the towers in the game are 5..11
     Shows: the map shows {value} towers
   State: the Blue west outpost is held by Blue | held by Red | neutral
@@ -587,6 +591,10 @@ Vocabulary:
   # pilot's drone flies at 20 m/s from a point 200 m in front of the Blue base, at 50 m.
   State: the flyer of the second Blue drone is the computer | a person
     Set: a person: start `towers_app --fly blue:2`. The cockpit takes the seat of the second Blue drone
+  Event: the computer commander of Blue decides at the start of a game
+    Say: start a new game in the place, and wait for the first decision of the computer commander
+  Event: a Blue drone finds the spire and the computer commander of Blue decides
+    Say: fly a Blue drone over the spire, and wait for the next decision of the computer commander
   Event: the computer commander of Blue decides for the first time
     Say: wait for the first decision of the computer commander, when the game starts
   State: the mission of the second Blue drone is empty | a tower to take

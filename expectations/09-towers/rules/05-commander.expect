@@ -32,6 +32,7 @@ Feature: The computer commander
     the Red home tower. A team has five drones, so the one that is left over joins the nearest
     of them.
 
+    Given the place is the valley of Towers
     When the computer commander of Blue decides
     Then the towers with a Blue drone on the way are 4
 
@@ -40,6 +41,7 @@ Feature: The computer commander
     The heavy drone counts for two drones at a tower. The commander sends it to the spire, the
     tower that gives most points, when the team does not hold the spire and no drone is on it.
 
+    Given the place is the valley of Towers
     When the computer commander of Blue decides
     Then the order of the fourth Blue drone is take the centre tower
 

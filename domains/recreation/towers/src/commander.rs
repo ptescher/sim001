@@ -5,7 +5,9 @@
 //! strategy that improves commanders may change; the rules, the referee, the fog and the view
 //! are elsewhere.
 
+use crate::search::Search;
 use crate::{Advise, Board, Entry, Hand, Kind, Lookahead, Order, Phase, Proposal, Queued, Rules, TeamView};
+use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 /// Declares the tunable numbers: for each, a constant (its default) and a field of
@@ -81,6 +83,9 @@ const CRUISE: f32 = 16.0;
 /// this margin (s); it goes back to work when the battery is this much full.
 const REFUEL_MARGIN: f32 = 15.0;
 const BACK_TO_WORK: f32 = 0.9;
+/// A searching drone's battery must last this long at its part (s), beyond the flight there and
+/// home: it has looked once it is there.
+const SEARCH_TIME: f32 = 5.0;
 /// A commander takes a proposal of an advisor only if it gains more than this many points.
 /// 40: with the lookahead, it beat 5 in 72 % of 2000 arena games, and 20 and 60 by less (the
 /// lookahead's small model is too sure of small gains; plans/towers-ai.md). 5 had beaten 2 on 800
@@ -132,11 +137,18 @@ pub struct Commander {
     /// For each piloted drone, the decision of its pilot that the commander took as its objective,
     /// while the pilot keeps to it.
     decided: Vec<Option<Order>>,
+    /// The search of a map the team does not know (scouting): made at the first decision.
+    search: Option<Search>,
 }
 
 impl Commander {
     pub fn new(rules: Rules) -> Commander {
         Commander::with_tuning(rules, CommanderTuning::DEFAULT)
+    }
+
+    /// The part of the valley that drone `k` searches, by its number: `None` unless it searches.
+    pub fn searching(&self, k: usize) -> Option<usize> {
+        self.search.as_ref().and_then(|s| s.part(k))
     }
 
     pub fn with_tuning(rules: Rules, tuning: CommanderTuning) -> Commander {
@@ -162,6 +174,7 @@ impl Commander {
             piloted: vec![false; n],
             straying: vec![None; n],
             decided: vec![None; n],
+            search: None,
         }
         .with_lookahead(std::env::var("SIM001_LOOKAHEAD").as_deref() != Ok("0"))
     }
@@ -543,6 +556,31 @@ impl Commander {
                 None => break,
             }
         }
+        // While the team has towers to find, a drone with nothing to take searches for them: it
+        // flies high to the nearest part of the valley that no drone has looked at.
+        if self.rules.scouting && view.towers.iter().any(|t| !t.found) {
+            let mut search = self.search.take().unwrap_or_else(|| Search::of(&self.rules, view.team));
+            search.look(view.drones.iter().filter(|d| d.linked && d.phase == Phase::Flying).map(|d| d.at));
+            // The drones with the least battery choose first: the near parts are the ones they reach.
+            let mut free: Vec<usize> =
+                (0..self.orders.len()).filter(|&k| up[k] && !pinned[k] && self.orders[k].is_none()).collect();
+            free.sort_by(|&a, &b| view.drones[a].battery.total_cmp(&view.drones[b].battery));
+            for k in free {
+                let d = &view.drones[k];
+                let reach = |p: Vec2| {
+                    self.rules.battery(self.rules.class(k)) <= 0.0
+                        || d.battery
+                            >= self.rules.bingo
+                                + (d.at.distance(p) + p.distance(base)) / CRUISE
+                                + SEARCH_TIME
+                                + REFUEL_MARGIN
+                };
+                if let Some(p) = search.assign(k, d.at, reach) {
+                    self.orders[k] = Some(Order::Goto(p));
+                }
+            }
+            self.search = Some(search);
+        }
         for (k, order) in self.orders.iter_mut().enumerate().filter(|(k, o)| up[*k] && o.is_none()) {
             let at = view.drones[k].at;
             let spare = targets
@@ -561,6 +599,14 @@ impl Commander {
         for (k, order) in charge.into_iter().enumerate() {
             if order.is_some() {
                 self.orders[k] = order;
+            }
+        }
+        // A drone given another order searches no more.
+        if let Some(search) = self.search.as_mut() {
+            for k in 0..self.orders.len() {
+                if search.part(k).is_some_and(|i| self.orders[k] != Some(Order::Goto(search.point(i)))) {
+                    search.release(k);
+                }
             }
         }
         self.orders.iter().enumerate().filter(|(k, _)| linked[*k]).filter_map(|(k, o)| o.map(|o| (k, o))).collect()

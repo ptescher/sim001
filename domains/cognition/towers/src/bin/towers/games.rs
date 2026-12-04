@@ -1,7 +1,8 @@
 //! Plays a batch of Towers games in the arena and keeps a record of each (`plans/game-tooling.md`):
 //!
 //!   cargo run --release -p cognition_towers -- games [--games N] [--from S]
-//!       [--blue SIDE] [--red SIDE] [--rules default|v4] [--swap] [--threads T] [--out DIR]
+//!       [--blue SIDE] [--red SIDE] [--rules default|v4] [--place valley|alpine|alpine-winter]
+//!       [--swap] [--threads T] [--out DIR]
 //!
 //! Plays seeds S+1 to S+N (S 0, N 20), Blue's SIDE against Red's, and with `--swap` each seed once
 //! more with the sides changed over. A SIDE is `commander` (the commander with the lookahead, the
@@ -10,7 +11,9 @@
 //! `+NAME=VALUE` for any of the commander's tuning numbers (`plain+contest_margin=15`), or
 //! `+advice_margin=POINTS`, what a proposal must gain to be taken. DIR (`towers-games`) gets a record a
 //! game, `<seed>.jsonl` (`<seed>-swap.jsonl` swapped), and `summary.tsv`, a line a game. The games run
-//! on T threads (all the machine's by default); each game is the same whatever the threads.
+//! on T threads (all the machine's by default); each game is the same whatever the threads. With
+//! `--place alpine` (or `alpine-winter`) the games are in the Alpine Valley, each drawn from its
+//! seed: towers and bases in new places, and scouting.
 
 use cognition_towers::{Captain, play_recorded};
 use recreation_towers::record::{self, Line};
@@ -121,6 +124,17 @@ fn run(words: Vec<String>) -> Result<(), String> {
         Some("v4") => Rules::v4(),
         Some(o) => return Err(format!("--rules {o}: default or v4")),
     };
+    // The place is laid over the rules: its ground, its field and scouting.
+    let alpine = |season| {
+        let a = Rules::alpine();
+        Rules { place: a.place, field_radius: a.field_radius, scouting: a.scouting, season, ..rules }
+    };
+    let rules = match arg("--place").as_deref() {
+        None | Some("valley") => rules,
+        Some("alpine") => alpine(recreation_towers::ground::Season::Summer),
+        Some("alpine-winter") => alpine(recreation_towers::ground::Season::Winter),
+        Some(o) => return Err(format!("--place {o}: valley, alpine or alpine-winter")),
+    };
     let swap = args.iter().any(|a| a == "--swap");
     let threads = num("--threads", std::thread::available_parallelism().map_or(4, |n| n.get()) as u64)? as usize;
     let out = PathBuf::from(arg("--out").unwrap_or_else(|| "towers-games".into()));
@@ -204,6 +218,9 @@ fn play(rules: Rules, g: &Game, blue: &Side, red: &Side, out: &Path) -> Result<S
     let name = if g.swapped { format!("{}-swap.jsonl", g.seed) } else { format!("{}.jsonl", g.seed) };
     let path = out.join(&name);
     let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // A place that draws its games draws each from the game's seed.
+    let rules =
+        if rules.place == recreation_towers::ground::Place::Alpine { Rules { draw: g.seed, ..rules } } else { rules };
     let (mut bc, mut rc) = (b.captain(rules), r.captain(rules));
     let res = play_recorded(
         rules,
