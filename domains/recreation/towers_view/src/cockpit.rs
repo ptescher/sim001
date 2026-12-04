@@ -11,11 +11,12 @@
 //! is in contact, and the mission: the commander's order and queue, and the tower's name with its
 //! bearing and distance.
 //!
-//! Keys: W / S throttle up and down, Left / Right roll, Up / Down pitch (Up pushes the stick
-//! forward: nose down), A / D yaw, Space centres the sticks with the throttle at half.
-//! A gamepad or the RadioMaster TX15 (a USB joystick) is read as well, and wins while it moves.
+//! The sticks are read as the sim reads them (`visualization_pads::input`): the same keys (W / S
+//! pitch, A / D roll, or the arrows; Q / E yaw; Shift / Ctrl throttle, 1 to 5 set it, 0 cuts it),
+//! the same gamepad mapping (mode 2, the left stick moves the throttle, ZL cuts it, ZR opens it),
+//! and the radio as `controls.cfg` has it (F2 learns it, as in the sim). A radio wins over a
+//! gamepad, and a controller's sticks add to the keys.
 
-use bevy::input::gamepad::{Gamepad, GamepadAxis};
 use bevy::prelude::*;
 use recreation_towers::seat::{Join, Mission, Sticks};
 use recreation_towers::{Order, Team};
@@ -25,14 +26,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use visualization_engine::camera::{CamMode, CamState};
 use visualization_engine::{EngineSet, Pose, Scene};
+use visualization_pads::input::{InputPlugin, InputSet, PilotInput, Sticks as InputSticks};
 
 /// The sticks are sent this often (Hz): the server gives the drone back after 2 s without them.
 const SEND_HZ: f32 = 30.0;
-/// How fast a key moves a stick (per second), and how fast it comes back when it is let go.
-const KEY_RATE: f32 = 2.5;
-const KEY_RETURN: f32 = 4.0;
-/// How fast W and S move the throttle (per second).
-const THROTTLE_RATE: f32 = 0.5;
 /// The pilot's own plane is in this slot of the scene, and the engine's FPV camera follows it.
 const OWN_SLOT: usize = 0;
 
@@ -66,8 +63,6 @@ struct Cockpit {
     fly: Fly,
     /// The sticks as the pilot holds them now, sent 30 times a second by a thread of its own.
     sticks: Arc<Mutex<Sticks>>,
-    /// Their last value from the keys (they move by degrees).
-    keys: Sticks,
 }
 
 #[derive(Component)]
@@ -96,10 +91,21 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
             }
         });
     }
-    app.add_plugins(visualization_pads::PadsPlugin { debug: std::env::args().any(|a| a == "--debug-input") })
-        .insert_resource(Cockpit { seat, fly, sticks, keys: Sticks::CENTRED })
+    app.insert_resource(visualization_pads::GcPads::new(std::env::args().any(|a| a == "--debug-input")))
+        .add_plugins(InputPlugin)
+        .insert_resource(Cockpit { seat, fly, sticks })
         .add_systems(Startup, (look_through_the_nose, hud, map_panel))
-        .add_systems(Update, (log_frames, read_sticks, publish.before(EngineSet::Draw), show, show_map));
+        .add_systems(
+            Update,
+            (
+                log_frames,
+                read_sticks.after(InputSet),
+                show_controls.after(InputSet),
+                publish.before(EngineSet::Draw),
+                show,
+                show_map,
+            ),
+        );
 }
 
 /// Every five seconds, the mean frame time of the cockpit (in the log, with `RUST_LOG=info`).
@@ -175,142 +181,14 @@ fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>, mut seen: Local<Opti
 
 // ---- the sticks ----
 
-/// What the keys hold: each stick's direction, -1, 0 or 1, and the throttle's.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Keys {
-    pub roll: f32,
-    /// Positive: the stick pulled back, nose up.
-    pub pitch: f32,
-    pub yaw: f32,
-    pub throttle: f32,
-    pub centre: bool,
+/// The seat's sticks from the pilot's input, which is the sim's: the same keys, the same
+/// `controls.cfg` (the radio the F2 wizard learnt) and the same gamepad mapping.
+pub fn seat_sticks(s: InputSticks) -> Sticks {
+    Sticks { roll: s.roll, pitch: s.pitch, throttle: s.throttle, yaw: s.yaw }.clamped()
 }
 
-/// The sticks one step on from `now`, with `keys` held for `dt` seconds: a stick moves toward the
-/// direction of its key and comes back to the middle when it is let go, as a spring does; the
-/// throttle stays where it is.
-pub fn step_keys(now: Sticks, keys: Keys, dt: f32) -> Sticks {
-    if keys.centre {
-        return Sticks::CENTRED;
-    }
-    let towards = |x: f32, dir: f32| {
-        if dir == 0.0 {
-            let back = KEY_RETURN * dt;
-            if x.abs() <= back { 0.0 } else { x - back * x.signum() }
-        } else {
-            (x + dir * KEY_RATE * dt).clamp(-1.0, 1.0)
-        }
-    };
-    Sticks {
-        roll: towards(now.roll, keys.roll),
-        pitch: towards(now.pitch, keys.pitch),
-        yaw: towards(now.yaw, keys.yaw),
-        throttle: (now.throttle + keys.throttle * THROTTLE_RATE * dt).clamp(0.0, 1.0),
-    }
-}
-
-/// The raw axes of a joystick or gamepad, as Bevy reads them (up is positive on a gamepad).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Axes {
-    pub left_x: f32,
-    pub left_y: f32,
-    pub right_x: f32,
-    pub right_y: f32,
-    /// The fourth channel of a radio's joystick (rudder), which has no name in Bevy.
-    pub other: f32,
-}
-
-/// The sticks of a radio that is a USB joystick (a RadioMaster TX15 with EdgeTX, channels AETR):
-/// roll and pitch on the left stick axes, the throttle absolute on the right stick's X and the rudder
-/// on the fourth channel, as the sim's default mapping has them. A radio's elevator axis is positive
-/// for the stick pulled back.
-pub fn radio_sticks(a: Axes) -> Sticks {
-    Sticks { roll: a.left_x, pitch: a.left_y, throttle: 0.5 + 0.5 * a.right_x, yaw: a.other }.clamped()
-}
-
-/// The sticks of a gamepad in mode 2: the right stick rolls and pitches (up pushes the stick forward,
-/// nose down), the left stick's X is the rudder, and its Y moves the throttle (the throttle is `held`
-/// and moves by `dt`).
-pub fn gamepad_sticks(a: Axes, held: f32, dt: f32) -> Sticks {
-    Sticks {
-        roll: a.right_x,
-        pitch: -a.right_y,
-        throttle: (held + a.left_y * THROTTLE_RATE * 1.4 * dt).clamp(0.0, 1.0),
-        yaw: a.left_x,
-    }
-    .clamped()
-}
-
-/// The names that mark a joystick as a radio.
-const RADIOS: [&str; 9] = ["tx15", "edgetx", "radiomaster", "opentx", "frsky", "jumper", "tx16", "boxer", "zorro"];
-
-fn is_radio(name: &str) -> bool {
-    let n = name.to_lowercase();
-    RADIOS.iter().any(|r| n.contains(r))
-}
-
-/// Whether a stick is off the middle, so that a pad that is only lying there does not take over.
-fn moved(s: Sticks) -> bool {
-    s.roll.abs() > 0.1 || s.pitch.abs() > 0.1 || s.yaw.abs() > 0.1
-}
-
-fn read_sticks(
-    time: Res<Time>,
-    keyboard: Res<ButtonInput<KeyCode>>,
-    pads: Query<(&Gamepad, Option<&Name>)>,
-    gc: Res<visualization_pads::GcPads>,
-    mut cockpit: ResMut<Cockpit>,
-) {
-    let dt = time.delta_secs().min(0.1);
-    let held = |k: KeyCode| keyboard.pressed(k);
-    let dir = |plus: KeyCode, minus: KeyCode| f32::from(held(plus)) - f32::from(held(minus));
-    let keys = Keys {
-        roll: dir(KeyCode::ArrowRight, KeyCode::ArrowLeft),
-        // The Down arrow pulls the stick back (nose up).
-        pitch: dir(KeyCode::ArrowDown, KeyCode::ArrowUp),
-        yaw: dir(KeyCode::KeyD, KeyCode::KeyA),
-        throttle: dir(KeyCode::KeyW, KeyCode::KeyS),
-        centre: keyboard.just_pressed(KeyCode::Space),
-    };
-    let from_keys = step_keys(cockpit.keys, keys, dt);
-    cockpit.keys = from_keys;
-    let mut sticks = from_keys;
-    // On macOS the GameController framework reads the gamepads (a Switch Pro Controller's raw
-    // reports are misread by gilrs); gilrs is left with the radios.
-    if let Some(snap) = &gc.pad {
-        let axes =
-            Axes { left_x: snap.left.x, left_y: snap.left.y, right_x: snap.right.x, right_y: snap.right.y, other: 0.0 };
-        let from_pad = gamepad_sticks(axes, cockpit.keys.throttle, dt);
-        if moved(from_pad) {
-            sticks = from_pad;
-            cockpit.keys.throttle = from_pad.throttle;
-        }
-    }
-    for (pad, name) in &pads {
-        let radio = name.is_some_and(|n| is_radio(n.as_str()));
-        if !radio && (gc.pad.is_some() || cfg!(target_os = "macos")) {
-            continue;
-        }
-        let get = |axis: GamepadAxis| pad.get_unclamped(axis).unwrap_or(0.0);
-        let axes = Axes {
-            left_x: get(GamepadAxis::LeftStickX),
-            left_y: get(GamepadAxis::LeftStickY),
-            right_x: get(GamepadAxis::RightStickX),
-            right_y: get(GamepadAxis::RightStickY),
-            other: get(GamepadAxis::Other(0x0001_0033)),
-        };
-        let from_pad = if name.is_some_and(|n| is_radio(n.as_str())) {
-            radio_sticks(axes)
-        } else {
-            gamepad_sticks(axes, cockpit.keys.throttle, dt)
-        };
-        if moved(from_pad) {
-            sticks = from_pad;
-            // A key then goes on from where the pad left the throttle.
-            cockpit.keys.throttle = from_pad.throttle;
-        }
-    }
-    *cockpit.sticks.lock().unwrap() = sticks;
+fn read_sticks(input: Res<PilotInput>, cockpit: Res<Cockpit>) {
+    *cockpit.sticks.lock().unwrap() = seat_sticks(input.sticks);
 }
 
 // ---- the HUD ----
@@ -344,11 +222,32 @@ fn hud(mut commands: Commands) {
     ));
     commands.spawn((
         Notice,
-        Text::new("W/S throttle   arrows roll and pitch   A/D yaw   space centre sticks"),
+        Text::default(),
         font(14.0),
         TextColor(Color::srgb(0.7, 0.75, 0.8)),
         Node { position_type: PositionType::Absolute, bottom: px(12.0), left: px(12.0), ..default() },
     ));
+}
+
+/// The bottom line: what flies the drone (the keys, a gamepad or a radio) and the throttle, then
+/// the radio wizard's step or the last notice, else the keys.
+pub fn controls_text(input: &PilotInput) -> String {
+    let what = format!("{}   THROTTLE {:.0} %", input.source, input.sticks.throttle * 100.0);
+    let then = match &input.wizard {
+        Some(w) => w.message.clone(),
+        None if !input.notice.is_empty() => input.notice.clone(),
+        None => "W/S pitch   A/D roll   Q/E yaw   Shift/Ctrl throttle   F2 set up a radio".into(),
+    };
+    format!("{what}\n{then}")
+}
+
+fn show_controls(input: Res<PilotInput>, mut notice: Query<&mut Text, With<Notice>>) {
+    if let Ok(mut t) = notice.single_mut() {
+        let text = controls_text(&input);
+        if t.0 != text {
+            t.0 = text;
+        }
+    }
 }
 
 /// The words of an order, as the mission says them.
@@ -583,34 +482,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_key_moves_a_stick_by_degrees_and_a_stick_let_go_comes_back_and_the_throttle_stays() {
-        let mut s = Sticks::CENTRED;
-        for _ in 0..10 {
-            s = step_keys(s, Keys { roll: 1.0, throttle: 1.0, ..Default::default() }, 0.1);
+    /// The cockpit's stick reading on its own, with a gamepad that holds `left` and `right`, run for
+    /// `secs` in steps of a tenth of a second. The seat goes nowhere (no server).
+    fn fly_the_pad(left: Vec2, right: Vec2, secs: f32) -> Sticks {
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(100)))
+            .init_resource::<ButtonInput<KeyCode>>();
+        let mut pads = visualization_pads::GcPads::default();
+        pads.pad = Some(visualization_pads::PadSnapshot {
+            name: "Pro Controller".into(),
+            left: bevy::math::Vec2::new(left.x, left.y),
+            right: bevy::math::Vec2::new(right.x, right.y),
+            ..default()
+        });
+        let seat = Seat::connect("127.0.0.1:1", Join::Unit { team: Team::Blue, drone: 1 });
+        let sticks = Arc::new(Mutex::new(Sticks::CENTRED));
+        app.insert_resource(pads)
+            .insert_resource(PilotInput::load())
+            .insert_resource(Cockpit { seat, fly: Fly { team: Team::Blue, drone: 1 }, sticks: sticks.clone() })
+            .add_systems(Update, (visualization_pads::input::read_input, read_sticks).chain());
+        for _ in 0..=(secs * 10.0).round() as usize {
+            app.update();
         }
-        assert_eq!(s.roll, 1.0, "held a second: full");
-        assert!((s.throttle - 1.0).abs() < 1e-6, "{}", s.throttle);
-        let mid = step_keys(Sticks::CENTRED, Keys { roll: 1.0, ..Default::default() }, 0.1);
-        assert!(mid.roll > 0.2 && mid.roll < 0.3, "a tenth of a second moves it a little: {}", mid.roll);
-        for _ in 0..10 {
-            s = step_keys(s, Keys::default(), 0.1);
-        }
-        assert_eq!(s.roll, 0.0, "let go, it comes back");
-        assert!((s.throttle - 1.0).abs() < 1e-6, "the throttle stays");
-        assert_eq!(step_keys(s, Keys { centre: true, ..Default::default() }, 0.1), Sticks::CENTRED);
+        *sticks.lock().unwrap()
     }
 
     #[test]
-    fn a_radio_is_read_as_roll_pitch_throttle_and_rudder_and_a_gamepad_as_mode_two() {
-        let a = Axes { left_x: 0.5, left_y: 0.25, right_x: 1.0, right_y: 0.0, other: -0.5 };
-        assert_eq!(radio_sticks(a), Sticks { roll: 0.5, pitch: 0.25, throttle: 1.0, yaw: -0.5 });
-        let pad = Axes { left_x: -1.0, left_y: 1.0, right_x: 0.5, right_y: 1.0, other: 0.0 };
-        let s = gamepad_sticks(pad, 0.5, 0.1);
-        assert_eq!((s.roll, s.pitch, s.yaw), (0.5, -1.0, -1.0), "right stick up pushes forward: nose down");
-        assert!(s.throttle > 0.5, "the left stick up opens the throttle");
-        assert!(is_radio("RadioMaster TX15 Joystick") && !is_radio("Xbox Wireless Controller"));
-        assert!(!moved(Sticks::CENTRED) && moved(Sticks { roll: 0.3, ..Sticks::CENTRED }));
+    fn the_bottom_line_says_what_flies_the_drone_and_where_the_throttle_is() {
+        let mut input = PilotInput::load();
+        input.source = "Pro Controller".into();
+        input.sticks.throttle = 0.42;
+        let t = controls_text(&input);
+        assert!(t.contains("Pro Controller") && t.contains("THROTTLE 42 %"), "{t}");
+        assert!(t.contains("F2"), "says how to set up a radio: {t}");
+        input.notice = "Radio calibrated and saved".into();
+        assert!(controls_text(&input).contains("Radio calibrated and saved"));
+    }
+
+    #[test]
+    fn a_gamepads_throttle_stick_alone_opens_the_throttle() {
+        // Mode 2: the left stick held up, nothing else touched. As in the sim, the throttle starts
+        // shut and the stick moves it by degrees.
+        let s = fly_the_pad(Vec2::new(0.0, 1.0), Vec2::ZERO, 0.5);
+        assert!(s.throttle > 0.2 && s.throttle < 0.6, "half a second of left stick up: part open, not {}", s.throttle);
+        let s = fly_the_pad(Vec2::new(0.0, 1.0), Vec2::ZERO, 2.0);
+        assert!(s.throttle > 0.99, "two seconds of left stick up: open, not {}", s.throttle);
+        assert_eq!((s.roll, s.pitch, s.yaw), (0.0, 0.0, 0.0), "the other sticks stay in the middle");
     }
 
     fn mission(order: Option<Order>) -> Mission {

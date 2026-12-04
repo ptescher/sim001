@@ -264,6 +264,7 @@ fn main() {
         .init_resource::<radio_overlay::RadioOverlayState>()
         .insert_resource(visualization_pads::GcPads::new(flag("--debug-input")))
         .configure_sets(Update, (SimSet::Input, SimSet::Logic, EngineSet::Draw, SimSet::Visual).chain())
+        .configure_sets(Update, input::InputSet.in_set(SimSet::Input))
         .add_plugins(input::InputPlugin)
         .add_systems(Update, (quit_on_cmd_q, toggle_fullscreen))
         .add_systems(Startup, setup)

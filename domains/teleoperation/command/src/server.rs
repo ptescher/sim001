@@ -243,6 +243,8 @@ pub fn fly(fly: &str, seat_port: Option<&String>, rules: &Rules) -> Result<(), S
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let status = Command::new(&program)
         .args(cockpit_args(fly, seat_port, rules))
+        // The sim's keys, radio and gamepad mapping.
+        .env("SIM001_CONTROLS", place().controls())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(err))
         .status()
