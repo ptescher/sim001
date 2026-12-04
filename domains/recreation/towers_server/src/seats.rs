@@ -104,6 +104,19 @@ impl Seats {
         });
     }
 
+    /// Sends the pilots' seats what their drones know now: a camera that moves four times a second
+    /// is a slide show, so they get it far more often than the other seats (`send`).
+    pub fn send_pilots(&self, world: &World) {
+        let game = &world.game;
+        self.clients.lock().unwrap().retain_mut(|c| match c.join {
+            Join::Unit { team, drone } => {
+                let mission = seat::encode(&ToSeat::Mission(world.mission(game.drone(team, drone))));
+                writeln!(c.stream, "{mission}").is_ok()
+            }
+            _ => true,
+        });
+    }
+
     /// Sends every seat what it may know of the game now; drops the seats that have gone.
     pub fn send(&self, world: &World) {
         let game = &world.game;

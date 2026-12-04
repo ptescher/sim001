@@ -103,12 +103,25 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
 }
 
 /// Every five seconds, the mean frame time of the cockpit (in the log, with `RUST_LOG=info`).
-fn log_frames(time: Res<Time<Real>>, mut acc: Local<(f32, u32)>) {
+fn log_frames(time: Res<Time<Real>>, cockpit: Res<Cockpit>, mut acc: Local<(f32, u32, Option<f32>, u32)>) {
     acc.0 += time.delta_secs();
     acc.1 += 1;
+    // How often the drone's state changes: the picture can move no oftener than that.
+    let t = cockpit.seat.state().mission.as_ref().map(|m| m.time);
+    if t != acc.2 {
+        acc.3 += 1;
+        acc.2 = t;
+    }
     if acc.0 >= 5.0 {
-        info!("cockpit: {:.1} ms a frame ({:.0} fps)", acc.0 / acc.1 as f32 * 1e3, acc.1 as f32 / acc.0);
-        *acc = (0.0, 0);
+        info!(
+            "cockpit: {:.1} ms a frame ({:.0} fps), the drone's state {:.0} times a second",
+            acc.0 / acc.1 as f32 * 1e3,
+            acc.1 as f32 / acc.0,
+            acc.3 as f32 / acc.0
+        );
+        acc.0 = 0.0;
+        acc.1 = 0;
+        acc.3 = 0;
     }
 }
 
@@ -125,15 +138,21 @@ fn attitude(q: [f32; 4]) -> Quat {
 
 /// The scene: the drone itself in the first slot, and the enemy drones its camera sees in the slots
 /// of the other team's liveries. Nothing else: a pilot sees what the drone sees.
-fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>) {
+fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>, mut seen: Local<Option<(f32, std::time::Instant)>>) {
     scene.vehicles.fill(None);
     let Some(m) = cockpit.seat.state().mission.clone() else { return };
+    // The state comes about 25 times a second: between two, the drone goes on at its speed.
+    if seen.is_none_or(|(t, _)| t != m.time) {
+        *seen = Some((m.time, std::time::Instant::now()));
+    }
+    let age = seen.map_or(0.0, |(_, at)| at.elapsed().as_secs_f32()).min(0.15);
+    let ahead = Vec3::new(m.vel.y, 0.0, -m.vel.x) * age;
     // The game's heights are above the ground under the drone.
     let to_world = |at: glam::Vec2, alt: f32| {
         Vec3::new(at.y, visualization_engine::terrain::ground_height(at.y, -at.x) + alt, -at.x)
     };
     let own = Pose {
-        pos: to_world(m.obs.at, m.obs.alt),
+        pos: to_world(m.obs.at, m.obs.alt) + ahead,
         rot: attitude(m.attitude),
         spool: vec![0.6; 3],
         tilt: vec![0.0, 0.0, 0.0],
