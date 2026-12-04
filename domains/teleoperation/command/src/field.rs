@@ -209,10 +209,21 @@ fn paint_fog(window: &mut Window, lens: Lens, v: &TeamView, rules: &Rules) {
     }
 }
 
+/// The towers the map draws: those the team has found. In the Alpine Valley a team finds them by
+/// scouting; one not found yet comes with no name and no place.
+pub fn found(v: &TeamView) -> impl Iterator<Item = &recreation_towers::TowerView> {
+    v.towers.iter().filter(|t| t.found)
+}
+
+/// A tower's name on its chip along the top: a question mark until the team finds it.
+pub fn chip_name(t: &recreation_towers::TowerView) -> String {
+    if t.found { t.name.to_uppercase() } else { "?".into() }
+}
+
 /// On the ground at each tower: the radio shadow of an enemy tower, and the circle to hold.
 fn paint_tower_grounds(window: &mut Window, lens: Lens, v: &TeamView, rules: &Rules) {
     let flash = (v.time * 3.0) as i64 % 2 == 0;
-    for t in &v.towers {
+    for t in found(v) {
         let colour = t.holder.map_or(GREY, tint);
         let alpha = if t.seen { 1.0 } else { 0.55 };
         if t.holder == Some(v.team.other())
@@ -234,7 +245,7 @@ fn paint_tower_grounds(window: &mut Window, lens: Lens, v: &TeamView, rules: &Ru
 
 /// The towers: a mast with a light at the top, the control bar and the name over it.
 fn paint_towers(window: &mut Window, cx: &mut App, lens: Lens, v: &TeamView) {
-    for t in &v.towers {
+    for t in found(v) {
         let (Some(foot), Some(top)) = (lens.ground(t.at), lens.at(t.at.extend(MAST))) else { continue };
         let colour = t.holder.map_or(GREY, tint);
         let alpha = if t.seen { 1.0 } else { 0.55 };
@@ -359,7 +370,7 @@ pub fn paint_minimap(
         }
         let (cx0, cy0) = flat.to_screen(Vec2::ZERO);
         circle(window, cx0, cy0, rules.field_radius * flat.scale, 1.0, ca(GREY, 0.6));
-        for t in &v.towers {
+        for t in found(v) {
             let (x, y) = flat.to_screen(t.at);
             fill_rect(window, x - 3.0, y - 3.0, 6.0, 6.0, c(t.holder.map_or(GREY, tint)));
             if t.contested {
@@ -376,4 +387,23 @@ pub fn paint_minimap(
         }
         paint::minimap_view(window, b, flat, lens, rules.field_radius * 3.0);
     });
+}
+
+#[cfg(test)]
+mod found_tests {
+    use super::*;
+
+    #[test]
+    fn the_map_draws_only_the_towers_the_team_has_found() {
+        let g = recreation_towers::Game::new(Rules::default());
+        let mut v = g.view(Team::Blue);
+        let all = v.towers.len();
+        assert_eq!(found(&v).count(), all, "in the valley of Towers every tower is known");
+        // In the Alpine Valley a tower not found yet comes with no name and no place.
+        v.towers[1].found = false;
+        assert_eq!(found(&v).count(), all - 1);
+        assert!(found(&v).all(|t| t.found));
+        assert_eq!(chip_name(&v.towers[1]), "?");
+        assert_eq!(chip_name(&v.towers[0]), v.towers[0].name.to_uppercase());
+    }
 }

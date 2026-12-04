@@ -46,11 +46,14 @@ Vocabulary:
   State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
     Set: click the picture of {value} under Place
     Shows: the picture of {value} has a green frame
-  # FLY and GROUND STATION offer a picture of each place; TOWERS shows its own valley, which is
-  # the only place the game is played.
-  State: the place pictures are the places | the valley of Towers
+  # FLY and GROUND STATION offer a picture of each place; TOWERS offers the places a game of
+  # Towers is played in: its own valley and the Alpine Valley, in summer or in winter.
+  State: the place pictures are the places | the places of Towers
     Shows: the places: under Place there is a picture of ALPINE VALLEY and ALPINE WINTER, and of each real place
-    Shows: the valley of Towers: under Place there is one picture, THE VALLEY OF TOWERS
+    Shows: the places of Towers: under Place there are pictures of THE VALLEY OF TOWERS, ALPINE VALLEY and ALPINE WINTER
+  State: the Towers place choice is THE VALLEY OF TOWERS | ALPINE VALLEY | ALPINE WINTER
+    Set: click the picture of {value} under Place, with TOWERS picked
+    Shows: the picture of {value} has a green frame
   State: the ray tracing choice is on | off
     Set: click RAY TRACING until it is {value}
     Shows: on: the RAY TRACING button is lit green
@@ -95,6 +98,10 @@ Vocabulary:
     Shows: the Alpine Valley in winter: the command in the first line of the log has `--scene winter`
     Shows: Cypress: the command in the first line of the log has `--map cypress`
     Shows: Berkeley: the command in the first line of the log has `--map berkeley`
+  State: the place of the started game is the valley of Towers | the Alpine Valley | the Alpine Valley in winter
+    Shows: the valley of Towers: the command in the first line of the log has no `--place`
+    Shows: the Alpine Valley: the command in the first line of the log has `--place alpine`
+    Shows: the Alpine Valley in winter: the command in the first line of the log has `--place alpine-winter`
   State: the ray tracing of the started program is on | off
     Shows: on: the command in the first line of the log has `--raytrace`
     Shows: off: the command in the first line of the log has no `--raytrace`

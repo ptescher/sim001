@@ -10,7 +10,7 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, Launcher, Target, TowersSeat};
+use crate::app::{self, Launcher, Target, TowersPlace, TowersSeat};
 use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
@@ -49,6 +49,7 @@ const STATES: &[&str] = &[
     "the red team",
     "the drone cameras choice",
     "the Towers seat",
+    "the Towers place choice",
     "the launch button",
     "the log",
     "the place pictures",
@@ -61,8 +62,13 @@ const STATES: &[&str] = &[
     "the red team of the started game",
     "the drone cameras of the started game",
     "the seat of the started game",
+    "the place of the started game",
     "the controls file",
 ];
+
+/// The choices that only TOWERS shows.
+const TOWERS_ONLY: &[&str] =
+    &["the Towers seat", "the Towers place choice", "the red team", "the drone cameras choice"];
 
 /// The states a Given can arrange.
 const ARRANGED: &[&str] = &[
@@ -70,6 +76,7 @@ const ARRANGED: &[&str] = &[
     "the red team",
     "the drone cameras choice",
     "the Towers seat",
+    "the Towers place choice",
     "the flight controller choice",
     "the place choice",
     "the ray tracing choice",
@@ -90,6 +97,7 @@ const SETTABLE: &[&str] = &[
     "the red team",
     "the drone cameras choice",
     "the Towers seat",
+    "the Towers place choice",
 ];
 
 const EVENTS: &[&str] = &[
@@ -138,6 +146,7 @@ struct Seen {
     red_computer: bool,
     cameras: bool,
     seat: TowersSeat,
+    towers_place: TowersPlace,
     busy: bool,
     log_open: bool,
     /// The pictures under Place, by name.
@@ -158,6 +167,7 @@ impl Seen {
             red_computer: l.choices.red_computer,
             cameras: l.choices.cameras,
             seat: l.choices.seat,
+            towers_place: l.choices.towers_place,
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
@@ -198,6 +208,21 @@ impl Seen {
             } else {
                 return Err(format!("the started program is not the Towers app: {}", self.command()));
             }),
+            "the towers place choice" => s(self.towers_place.name()),
+            "the place of the started game" => {
+                if !self.has("--serve") && !self.has("--fly blue:2") {
+                    return Err(format!("the started program is not the Towers app: {}", self.command()));
+                }
+                s(if self.has("--place alpine-winter") {
+                    "the Alpine Valley in winter"
+                } else if self.has("--place alpine") {
+                    "the Alpine Valley"
+                } else if self.has("--place") {
+                    return Err(format!("the Towers app was started in another place: {}", self.command()));
+                } else {
+                    "the valley of Towers"
+                })
+            }
             "the drone cameras choice" => s(if self.cameras { "on" } else { "off" }),
             "the flight controller choice" => {
                 s(if self.flight_controller { "WITH ARDUPILOT" } else { "WITHOUT ARDUPILOT" })
@@ -211,7 +236,11 @@ impl Seen {
             "the launch button" => s(if self.busy { "STOP" } else { "LAUNCH" }),
             "the log" => s(if self.log_open { "open" } else { "closed" }),
             "the place pictures" => s(match self.places.as_slice() {
-                [only] if only == "THE VALLEY OF TOWERS" => "the valley of Towers",
+                p if p.first().is_some_and(|n| n == "THE VALLEY OF TOWERS")
+                    && p.iter().map(String::as_str).eq(TowersPlace::ALL.map(TowersPlace::name)) =>
+                {
+                    "the places of Towers"
+                }
                 p if p.iter().any(|n| n == "ALPINE VALLEY") => "the places",
                 p => return Err(format!("the pictures under Place are {}", p.join(", "))),
             }),
@@ -344,6 +373,23 @@ impl LauncherDriver {
 
     fn choose(&mut self, var: &Variable, value: &Value) -> Result<(), String> {
         let want = text(value);
+        // TOWERS's own choices are on screen only with TOWERS picked: a start that is not TOWERS
+        // sets them there and goes back.
+        let seen = self.seen()?;
+        if TOWERS_ONLY.iter().any(|s| is(s, &var.subject)) && seen.target != Target::Towers {
+            if seen.read(&var.subject).is_ok_and(|v| text(&v) == want) {
+                return Ok(());
+            }
+            let back = Value::from(match seen.target {
+                Target::Sim => "FLY",
+                Target::Station => "GROUND STATION",
+                Target::Towers => "TOWERS",
+            });
+            let target = Variable { subject: "the launch target".into(), ..var.clone() };
+            self.choose(&target, &Value::from("TOWERS"))?;
+            self.choose(var, value)?;
+            return self.choose(&target, &back);
+        }
         let id = match var.subject.to_lowercase().as_str() {
             "the launch target" => match want.as_str() {
                 "FLY" => "t-sim",
@@ -360,6 +406,10 @@ impl LauncherDriver {
                 "cams".to_string()
             }
             "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
+            "the towers place choice" => match TowersPlace::ALL.into_iter().find(|p| p.name() == want) {
+                Some(p) => p.id().to_string(),
+                None => return Err(format!("no place of Towers is called {want}")),
+            },
             "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
             "the place choice" if want == "ALPINE WINTER" => "scene-winter".to_string(),
             "the place choice" => format!("map-{}", want.to_lowercase()),
@@ -392,7 +442,7 @@ impl Driver for LauncherDriver {
         let subject = var.subject.to_lowercase();
         let want = text(value);
         match subject.as_str() {
-            s if SETTABLE.contains(&s) => self.choose(var, value),
+            s if SETTABLE.iter().any(|x| is(x, s)) => self.choose(var, value),
             "the log" => {
                 if self.seen()?.log_open == (want == "open") {
                     return Ok(());
@@ -451,7 +501,11 @@ impl Driver for LauncherDriver {
         match event.text.to_lowercase().as_str() {
             // The log slides up as the program starts: let it, before the screenshot.
             "the pilot launches" => self.click_button("launch".into()).map(|()| std::thread::sleep(SLIDE)),
-            "the pilot stops the program" => self.click_button("stop".into()),
+            // A program that does not leave on Ctrl-C is ended after 3 s (`Job::poll`).
+            "the pilot stops the program" => {
+                self.click_button("stop".into())?;
+                self.until("the program to stop", |s| !s.busy)
+            }
             "the pilot sets up the controller" => self.click_button("calibrate".into()),
             "the pilot renders the docs" => self.click_button("render".into()),
             "the pilot closes the log" => self.click_button("log-close".into()),
@@ -490,11 +544,11 @@ impl Driver for LauncherDriver {
     }
 
     fn supports(&self, need: Need<'_>) -> bool {
-        let subject = |v: &Variable| v.subject.to_lowercase();
+        let listed = |list: &[&str], v: &Variable| list.iter().any(|s| is(s, &v.subject));
         match need {
-            Need::Observe(v) => STATES.contains(&subject(v).as_str()),
-            Need::Arrange(v) => ARRANGED.contains(&subject(v).as_str()),
-            Need::Set(v) => SETTABLE.contains(&subject(v).as_str()),
+            Need::Observe(v) => listed(STATES, v),
+            Need::Arrange(v) => listed(ARRANGED, v),
+            Need::Set(v) => listed(SETTABLE, v),
             Need::Perform(e) => EVENTS.iter().any(|s| is(&e.text, s)),
         }
     }

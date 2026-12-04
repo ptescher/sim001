@@ -117,7 +117,10 @@ fn attitude(q: [f32; 4]) -> Quat {
 fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>) {
     scene.vehicles.fill(None);
     let Some(m) = cockpit.seat.state().mission.clone() else { return };
-    let to_world = |at: glam::Vec2, alt: f32| Vec3::new(at.y, alt, -at.x);
+    // The game's heights are above the ground under the drone.
+    let to_world = |at: glam::Vec2, alt: f32| {
+        Vec3::new(at.y, visualization_engine::terrain::ground_height(at.y, -at.x) + alt, -at.x)
+    };
     let own = Pose {
         pos: to_world(m.obs.at, m.obs.alt),
         rot: attitude(m.attitude),
@@ -375,7 +378,10 @@ fn show(
 /// The side of the team map on the screen (px).
 const MAP_SIZE: f32 = 220.0;
 /// The field the team map shows: this many metres from the centre each way.
-const MAP_HALF: f32 = 650.0;
+/// How far the team map reaches from the middle of the field (m): to just past its edge.
+pub fn map_half(rules: &recreation_towers::Rules) -> f32 {
+    rules.field_radius + 50.0
+}
 /// Marks in the pool: the towers and both teams' drones fit.
 const MAP_MARKS: usize = 32;
 
@@ -414,20 +420,21 @@ pub fn map_title(m: &Mission) -> &'static str {
     if m.map.is_some() { "TEAM MAP" } else { "NO LINK" }
 }
 
-/// The marks of the team map on a square of `size` px, north up: the towers in the colour of the
-/// team that holds them as the team knows it, the team's drones (the pilot's own apart), and the
-/// enemy drones the team sees. None when the map did not come (out of contact).
-pub fn map_marks(m: &Mission, size: f32) -> Vec<Mark> {
+/// The marks of the team map on a square of `size` px that reaches `half` m from the middle, north
+/// up: the towers the team has found in the colour of the team that holds them as the team knows
+/// it, the team's drones (the pilot's own apart), and the enemy drones the team sees. None when the
+/// map did not come (out of contact).
+pub fn map_marks(m: &Mission, size: f32, half: f32) -> Vec<Mark> {
     let Some(map) = &m.map else { return vec![] };
-    let scale = size / (2.0 * MAP_HALF);
+    let scale = size / (2.0 * half);
     let place = |at: Vec2| {
         // The field is (north, east): north is up, east is right.
-        let x = ((at.y + MAP_HALF) * scale).clamp(0.0, size);
-        let y = ((MAP_HALF - at.x) * scale).clamp(0.0, size);
+        let x = ((at.y + half) * scale).clamp(0.0, size);
+        let y = ((half - at.x) * scale).clamp(0.0, size);
         (x, y)
     };
     let mut marks = vec![];
-    for t in &map.towers {
+    for t in map.towers.iter().filter(|t| t.found) {
         let (x, y) = place(t.at);
         let colour = t.holder.map_or(GREY, team_colour);
         marks.push(Mark { x, y, kind: MarkKind::Tower, colour, label: t.name.clone() });
@@ -484,9 +491,10 @@ fn show_map(
     mut title: Query<&mut Text, With<MapTitle>>,
     mut marks: Query<(&MapMark, &mut Node, &mut BackgroundColor, &mut Visibility)>,
 ) {
-    let mission = cockpit.seat.state().mission.clone();
-    let (words, shown) = match &mission {
-        Some(m) => (map_title(m), map_marks(m, MAP_SIZE)),
+    let state = cockpit.seat.state();
+    let half = map_half(&state.rules.unwrap_or_default());
+    let (words, shown) = match &state.mission {
+        Some(m) => (map_title(m), map_marks(m, MAP_SIZE, half)),
         None => ("NO LINK", vec![]),
     };
     if let Ok(mut t) = title.single_mut() {
@@ -601,7 +609,7 @@ mod tests {
     #[test]
     fn out_of_contact_the_team_map_is_blank_and_says_no_link() {
         let m = mission(Some(Order::Take(0)));
-        assert_eq!(map_marks(&m, 200.0), vec![]);
+        assert_eq!(map_marks(&m, 200.0, map_half(&recreation_towers::Rules::default())), vec![]);
         assert_eq!(map_title(&m), "NO LINK");
     }
 
@@ -620,7 +628,7 @@ mod tests {
         g.look();
         let m = Mission { map: Some(g.view(Team::Blue)), ..mission(None) };
         assert_eq!(map_title(&m), "TEAM MAP");
-        let marks = map_marks(&m, 200.0);
+        let marks = map_marks(&m, 200.0, map_half(&recreation_towers::Rules::default()));
         let of = |k: MarkKind| marks.iter().filter(|x| x.kind == k).count();
         assert_eq!(of(MarkKind::Tower), 5);
         // The pilot's own drone (the second Blue) is marked apart from the rest of the team.
@@ -636,5 +644,23 @@ mod tests {
         let west = marks.iter().find(|x| x.label == "west").unwrap();
         assert!(west.x < 100.0, "the west tower is left of the middle: {west:?}");
         assert!(marks.iter().all(|x| (0.0..=200.0).contains(&x.x) && (0.0..=200.0).contains(&x.y)));
+    }
+
+    #[test]
+    fn in_the_alpine_valley_the_team_map_reaches_the_edge_of_the_field_and_shows_only_the_towers_found() {
+        // The Alpine Valley's field, on the valley's game (this test's world is the valley's).
+        let alpine = recreation_towers::Rules::alpine();
+        let mut g = recreation_towers::Game::new(recreation_towers::Rules::default());
+        let blue = g.drone(Team::Blue, 1);
+        (g.drones[blue].at, g.drones[blue].alt) = (Vec2::new(-1100.0, 0.0), 50.0);
+        g.drones[blue].phase = recreation_towers::Phase::Flying;
+        g.look();
+        let mut view = g.view(Team::Blue);
+        view.towers[2].found = false;
+        let m = Mission { map: Some(view), ..mission(None) };
+        let marks = map_marks(&m, 200.0, map_half(&alpine));
+        assert_eq!(marks.iter().filter(|x| x.kind == MarkKind::Tower).count(), g.towers.len() - 1);
+        let me = marks.iter().find(|x| x.kind == MarkKind::Me).unwrap();
+        assert!(me.y > 150.0 && me.y < 199.0, "1100 m south is near the bottom, not off the map: {me:?}");
     }
 }

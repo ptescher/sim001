@@ -1,9 +1,10 @@
 # Towers in the Alpine Valley
 
-Status: steps 1 (the place's map), 2 (the draw), 3 (scouting), 4 (the search) and 5 (balance)
-are built; steps 6 and 7 are not. The owner's choices are from 2026-12-03.
+Status: all seven steps are built: 1 (the place's map), 2 (the draw), 3 (scouting), 4 (the
+search), 5 (balance), 6 (height above the ground) and 7 (on screen). The owner's choices are from
+2026-12-03.
 
-Step 2 as built: a tower needs 60 m of dry open ground round it, a base 40 m and level ground;
+Step 2 as built: a tower needs 60 m (65 m since step 6) of dry open ground round it, a base 40 m and level ground;
 towers stand 300 m or more from each base and 250 m from each other, within 1.1 km of the centre.
 The twins are two depots and two pairs of outposts, and the middle tower is the spire.
 
@@ -54,6 +55,73 @@ Step 5 as built (`Rules::alpine()`, `Ground::draw`; `expectations/09-towers/alpi
 - The cost is variety. Few pairs of fields split the ground fairly: a base lands in the same
   field as the game before about one game in four, and the big field in the west has a third
   of the bases. A 10 % tolerance hardly changes that.
+
+Step 6 as built (`expectations/09-towers/arduplane/03-alpine.expect`):
+- Heights have three frames. The game's height is above the ground. ArduPilot's plans,
+  telemetry and the executor's `h` are above the drone's home, which is the ground at its base
+  spot. SITL's frame has its origin in the middle of the field. The ground station converts
+  each way (`towers_ground::above_home`, `above_ground`).
+- The server puts each drone on the ground of its base, holds the trees on the ground they
+  stand on, and sends a downward rangefinder (`rng_1`) with each sensor packet. The AGENT patch
+  takes `agl` from that rangefinder when it reads Good, and falls back to the height above home.
+- ArduPilot 4.7.2's JSON backend copied `rng_1..6` from the wrong bits of the message, so the
+  rangefinder never had data and no drone armed ("PreArm: Rangefinder 1: No Data").
+  `ardupilot/patches/0003-json-rangefinder.patch` fixes that. The `RNGFND` parameters go to
+  the per-drone file only in the Alpine Valley, so an ArduPlane built before the patch still
+  flies the valley of Towers. Rebuild ArduPlane with the patches
+  (`AGENT_EXEC=1 ardupilot/build_native.sh`).
+- The AGENT envelope's fence is the place's field (plus 20 m), and its ceiling is raised by
+  the highest ground of the field above the drone's home.
+- The first SITL game crashed light quads into trees 11 times. The low way ran cell to cell,
+  hugging the edge of the woods, and a quad aiming 70 m ahead cut the corners into the crowns.
+  Now:
+  - A low way keeps 5 m from every tree's crown (`Ground::path`, `WAY_CLEAR`). It is checked
+    against the trees themselves, not the cells.
+  - A way that winds more than twice the straight line plus 400 m round is no way, and the
+    drone flies over the trees. Over 12 draws, 91 of 168 trips from a base to a tower have a
+    low way. The old open-ground ways gave 92 such trips, and the rest of them wound up to 5 km
+    round. Some bases stand in meadows with no gap 10 m wide: their light drones climb out.
+  - A drone aims at the point 70 m on along its way only if the straight line to it is clear
+    of the trees; otherwise it aims nearer, 10 m at a time.
+- The second and third SITL games crashed 3 and 2 drones. The fixes:
+  - A drone below the treetops climbs on a circle round the nearest point with room for it
+    (`Map::room_to_climb`, 18 m more than its radius), if that is within 100 m.
+  - A winged drone hovers up to 10 m over the tallest tree within 120 m of its base spot before
+    it flies on the wing (`Preflight::over`, `takeoff_over`).
+  - The heavy drone flies a circle of about 57 m at 20 m/s. It takes a tower low only if the
+    tower's meadow has room for that circle and 35 m more; otherwise it takes it from above
+    the trees. (With 13 m more, the sixth game's heavy circled a spire in a meadow 72 m round
+    and strayed 81 m out, into a tree. The other drones keep 13 m.)
+  - A tower needs 65 m of open ground round it (was 60). 70 and 75 left no fair draw. A home
+    tower now needs that room too; it had only 20 m.
+  - In the Alpine Valley the server's batteries, and ArduPilot's `BATT_CAPACITY`, `BATT_LOW_MAH`
+    and `BATT_CRT_MAH`, are half as big again, as the game's are (`Rules::battery_scale`).
+    Before, ArduPilot's battery failsafe sent drones home in the middle of a game, and one flew
+    home low into the trees.
+- The fifth game had no crashes (0 refused orders, Red won 4 towers to 2). The SITL suite's
+  valley games had none either.
+- 2000 headless games after these changes: the Blue seat won 51.6 %. But the spire's closeness
+  now predicted the winner (r = +0.073; 46 % in the quarter of draws worst for Blue, 56 % in
+  the best): more trips fly straight over the trees, so the spire's 5 % slack showed. The spire
+  is now as far from both bases to within 1.5 % (`SPIRE_TOLERANCE`). Then, 2000 games: the
+  Blue seat won 51.0 % (+/- 2.2 %), and the spire predicts nothing (r = +0.038).
+- Open: the team whose base is farther from the middle of the field won 58 % of the quarter
+  of draws where its base was farthest out, and 47 % where it was nearest (2000 games).
+  Requiring both bases to be as far from the middle, to within 10 %, leaves no fair draw
+  together with the even halves.
+
+Step 7 as built (`expectations/10-launcher/01-launch.expect`):
+- The launcher's TOWERS shows three places: THE VALLEY OF TOWERS, ALPINE VALLEY and ALPINE
+  WINTER. The place goes to the commander app as `--place` in every seat.
+- The commander app takes `--place` and `--draw`. With no `--draw`, each game in the Alpine
+  Valley is a new one. It passes the place to the game server, the cockpit and the hidden 3D
+  view, and keeps a picture of each place for the map (`assets/alpine`, `assets/alpine-winter`).
+- The commander map, its overview and its chips show only the towers the team has found; a
+  chip of a tower not found yet reads "?".
+- `towers_view --place` draws the Alpine Valley as the sim does, in summer or in winter, with
+  no arena. It puts each drone its height over the ground under it. The cockpit's team map
+  reaches the edge of the place's field and shows only the towers found.
+- The 3D view still draws no towers (neither place has them in 3D).
 
 Towers today is played in a valley made for it (`recreation_towers::map`). That valley is
 point-symmetric, has five towers that stand in the same places every game, and has three lanes.
