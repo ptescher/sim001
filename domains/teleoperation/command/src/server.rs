@@ -48,9 +48,13 @@ pub fn build(cameras: bool) -> Result<(), String> {
 /// `alpine-winter`). A game in the Alpine Valley is drawn from `draw`, or afresh: its towers and
 /// bases are somewhere new each game.
 pub fn game_rules(place: Option<&str>, draw: Option<u64>) -> Result<Rules, String> {
+    // The clock and a count of the draws: two calls in one tick of the clock (macOS counts in
+    // microseconds) still draw apart.
+    static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let draw = draw.unwrap_or_else(|| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        (now.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32
+        let n = DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (now.as_nanos() as u64 ^ n.wrapping_mul(0xD1B5_4A32_D192_ED03)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32
     });
     Rules::at_place(place.unwrap_or("valley"), draw)
 }

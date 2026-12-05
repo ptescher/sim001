@@ -484,6 +484,9 @@ mod tests {
 
     /// The cockpit's stick reading on its own, with a gamepad that holds `left` and `right`, run for
     /// `secs` in steps of a tenth of a second. The seat goes nowhere (no server).
+    // GcPads has private fields on macOS (the HID reader), so it can't be built in one literal
+    // there; on Linux clippy would ask for one.
+    #[allow(clippy::field_reassign_with_default)]
     fn fly_the_pad(left: Vec2, right: Vec2, secs: f32) -> Sticks {
         use bevy::time::TimeUpdateStrategy;
         let mut app = App::new();
