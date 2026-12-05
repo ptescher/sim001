@@ -53,7 +53,6 @@ mod script;
 mod selftest;
 mod sim;
 mod sitl;
-#[cfg(target_os = "macos")]
 mod test_radio;
 
 use bevy::prelude::*;
