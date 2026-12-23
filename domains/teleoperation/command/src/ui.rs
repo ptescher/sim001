@@ -111,10 +111,12 @@ impl CommanderView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CommanderView {
-        // The game arrives on another thread; the camera moves and the window repaints at about 30 Hz.
+        // The game arrives on another thread; the camera moves and the window repaints at the
+        // display's rate, on a beat that the repaint's own time does not slow.
         cx.spawn(async move |this, cx| {
+            let mut beat = teleoperation_shared::pacing::Beat::repaint(Instant::now());
             loop {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
+                cx.background_executor().timer(beat.wait(Instant::now())).await;
                 let ticked = this.update(cx, |v, cx| {
                     v.tick();
                     cx.notify()
