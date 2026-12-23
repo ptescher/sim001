@@ -64,8 +64,9 @@ pub struct MainCamera;
 
 /// The 3D view renders into an offscreen image at `scale` x window resolution, which is
 /// shown full-screen behind the HUD. Ray tracing cost scales with pixel count, so this is
-/// the main performance knob. With `auto` (the default when ray tracing) the scale follows
-/// the frame time to hold [`TARGET_FPS`]; F5 / F6 switch to manual, F7 back to auto.
+/// the main performance knob. With `auto` (the default) the scale follows the frame time to hold
+/// [`TARGET_FPS`]; F5 / F6 switch to manual, F7 back to auto. A rasterized view starts at full
+/// size and gives up at most [`STRETCHED_MIN_SCALE`] of it.
 #[derive(Resource)]
 pub struct RenderScale {
     pub scale: f32,
@@ -111,7 +112,7 @@ pub fn spawn_camera(
     let upscale = settings.raytracing && std::env::var("SIM001_UPSCALE").map_or(true, |v| v != "0");
     commands.insert_resource(RenderScale {
         scale: if settings.raytracing { 0.0 } else { 1.0 },
-        auto: settings.raytracing,
+        auto: true,
         image: image.clone(),
         suspended: true,
         upscale,
@@ -328,6 +329,10 @@ pub fn camera_plugin(app: &mut App) {
 /// Frame rate the automatic render scale aims for.
 pub const TARGET_FPS: f32 = 60.0;
 const MIN_SCALE: f32 = 0.35;
+/// The least scale of a picture that the screen stretches (no temporal upscaling: the raster
+/// view). Below it the view gets soft faster than it gets quicker, and a frame that is slow for
+/// other reasons than its pixels (the CPU) does not lose more than this.
+pub const STRETCHED_MIN_SCALE: f32 = 0.75;
 
 /// Dynamic-resolution state: frame times are averaged over short windows, the scale drops at
 /// once when a window misses the target and creeps back up after a while at the target.
@@ -383,7 +388,7 @@ fn update_render_scale(
     }
     if rs.auto
         && !rs.suspended
-        && let Some(scale) = auto_scale(&mut auto, rs.scale, time.delta_secs())
+        && let Some(scale) = auto_scale(&mut auto, rs.scale, floor(rs.upscale), time.delta_secs())
     {
         rs.scale = scale;
     }
@@ -418,6 +423,12 @@ fn scene_size(suspended: bool, parked: bool, upscale: bool, scale: f32, phys: UV
     } else {
         (phys.as_vec2() * scale).round().as_uvec2().max(UVec2::splat(64))
     }
+}
+
+/// The least scale the automatic render scale goes to: a picture that is upscaled over time can
+/// go lower than one the screen stretches.
+fn floor(upscale: bool) -> f32 {
+    if upscale { MIN_SCALE } else { STRETCHED_MIN_SCALE }
 }
 
 /// How far above where it stood a parked camera is (m): no tree is near enough to fall in its
@@ -464,7 +475,7 @@ pub fn park_main_camera(
 
 /// One step of the dynamic-resolution controller; returns a new scale when it changes.
 /// Ray-tracing cost goes with pixel count, i.e. with scale squared.
-fn auto_scale(a: &mut AutoScale, scale: f32, dt: f32) -> Option<f32> {
+fn auto_scale(a: &mut AutoScale, scale: f32, min: f32, dt: f32) -> Option<f32> {
     const WINDOW: f32 = 0.5;
     let target = 1.0 / TARGET_FPS;
     a.sum += dt;
@@ -486,7 +497,7 @@ fn auto_scale(a: &mut AutoScale, scale: f32, dt: f32) -> Option<f32> {
             a.hold_off = 30.0;
             return Some(from);
         }
-        let next = (scale * (target / mean).sqrt() * 0.97).clamp(MIN_SCALE, 1.0).max(scale * 0.75);
+        let next = (scale * (target / mean).sqrt() * 0.97).clamp(min, 1.0).max(scale * 0.75);
         return (next < scale - 0.005).then_some(next);
     }
     a.probe_from = None;
@@ -669,6 +680,35 @@ fn solari_settings() -> SolariLighting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half a second of frames at `ms` each, through the controller; the scale it gives, if any.
+    fn half_second_at(a: &mut AutoScale, scale: f32, min: f32, ms: f32) -> Option<f32> {
+        let mut out = None;
+        for _ in 0..(500.0 / ms).ceil() as usize {
+            out = auto_scale(a, out.unwrap_or(scale), min, ms / 1000.0).or(out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_slow_raster_view_gives_up_pixels_but_not_below_its_floor() {
+        let mut a = AutoScale::default();
+        // 20 ms a frame at full size (the field from the pilot box on an M1 Max): it gets smaller.
+        let s = half_second_at(&mut a, 1.0, floor(false), 20.0).expect("it scales down");
+        assert!((STRETCHED_MIN_SCALE..1.0).contains(&s), "{s}");
+        // However slow (a frame held up by the CPU), it stops at the floor.
+        let mut scale = s;
+        for _ in 0..20 {
+            scale = half_second_at(&mut a, scale, floor(false), 40.0).unwrap_or(scale);
+        }
+        assert_eq!(scale, STRETCHED_MIN_SCALE);
+    }
+
+    #[test]
+    fn an_upscaled_view_can_go_lower_than_a_stretched_one() {
+        assert!(floor(true) < floor(false));
+        assert_eq!(floor(true), MIN_SCALE);
+    }
 
     #[test]
     fn a_parked_camera_draws_a_tiny_picture() {
