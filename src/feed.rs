@@ -4,7 +4,9 @@
 //!   cargo run --release --bin sim001 -- --ardupilot --feed          serve on 127.0.0.1:5600
 //!
 //! The viewer steers the gimbal (pan / tilt / zoom); the gimbal slews at a finite rate, like a
-//! real sensor ball. With no viewer the camera renders a tiny frame and nothing is read back.
+//! real sensor ball. With no viewer the camera does not render and nothing is read back; with
+//! one it renders only the frames it sends ([`MAX_FPS`] a second), not every frame of the window:
+//! each frame it renders costs the CPU a pass over the whole scene, its shadows included.
 
 use crate::SharedSim;
 use crate::camera::{RenderScale, add_raytracing, scene_look};
@@ -66,6 +68,15 @@ struct FeedState {
     target: Gimbal,
     frame: u32,
     last_sent: Option<Instant>,
+    /// When the camera last rendered a frame.
+    last_render: Option<Instant>,
+}
+
+/// Whether the feed camera renders this frame: only while someone watches, and only as often as
+/// pictures are sent (with a few ms to spare, so that a 60 Hz window renders every other frame
+/// rather than drift past a frame).
+fn renders_now(live: bool, since_last_render: Option<Duration>) -> bool {
+    live && since_last_render.is_none_or(|d| d.as_secs_f64() >= 1.0 / MAX_FPS - 0.004)
 }
 
 pub fn feed_plugin(app: &mut App, cfg: FeedConfig, core: Arc<Mutex<SimCore>>) {
@@ -124,6 +135,7 @@ fn spawn_feed_camera(
         target: Gimbal::default(),
         frame: 0,
         last_sent: None,
+        last_render: None,
     });
 }
 
@@ -141,13 +153,21 @@ fn update_feed(
     render_scale: Res<RenderScale>,
     mut st: ResMut<FeedState>,
     mut images: ResMut<Assets<Image>>,
-    mut cam: Query<(&mut Transform, &mut Projection), With<FeedCamera>>,
+    mut cam: Query<(&mut Transform, &mut Projection, &mut Camera), With<FeedCamera>>,
 ) {
     let viewers = link.0.clients.load(Ordering::Relaxed);
     let live = viewers > 0 && !render_scale.suspended;
 
-    // Render full size only while someone is watching (deactivating the camera would upset
-    // the atmosphere probe, so idle means tiny instead).
+    // Full size only while someone is watching; the camera renders only the frames it sends.
+    if let Ok((_, _, mut camera)) = cam.single_mut() {
+        let render = renders_now(live, st.last_render.map(|t| t.elapsed()));
+        if camera.is_active != render {
+            camera.is_active = render;
+        }
+        if render {
+            st.last_render = Some(Instant::now());
+        }
+    }
     let want = if live { st.size } else { IDLE_SIZE };
     let handle = st.image.clone();
     if images.get(&handle).is_some_and(|img| img.size() != want)
@@ -185,7 +205,7 @@ fn update_feed(
         let c = sim.0.lock().unwrap();
         (c.state.pos, c.state.rot)
     };
-    let Ok((mut t, mut proj)) = cam.single_mut() else { return };
+    let Ok((mut t, mut proj, _)) = cam.single_mut() else { return };
     t.translation = pos + rot * MOUNT;
     // Pan about the body's up axis (+ = right), then tilt about the ball's own right axis.
     t.rotation =
@@ -316,5 +336,36 @@ fn viewer(shared: &Arc<Shared>, core: Arc<Mutex<SimCore>>, mut stream: TcpStream
         if let Err(e) = write_frame(&mut stream, &header, &pixels) {
             return e.to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_no_viewer_the_feed_camera_does_not_render() {
+        assert!(!renders_now(false, None));
+        assert!(!renders_now(false, Some(Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn a_watched_feed_renders_every_other_frame_of_a_60_hz_window() {
+        let frame = Duration::from_secs_f64(1.0 / 60.0);
+        let mut since = None;
+        let rendered: Vec<bool> = (0..6)
+            .map(|_| {
+                let r = renders_now(true, since);
+                since = if r { Some(frame) } else { since.map(|d| d + frame) };
+                r
+            })
+            .collect();
+        assert_eq!(rendered, [true, false, true, false, true, false]);
+    }
+
+    #[test]
+    fn a_watched_feed_renders_every_frame_of_a_window_slower_than_the_feed() {
+        let frame = Duration::from_millis(40);
+        assert!(renders_now(true, Some(frame)));
     }
 }
