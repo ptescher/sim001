@@ -27,6 +27,10 @@ For the flight computer (see [aviation](../aviation/README.md)), the radio's USB
 to be in the `LUA` mode and the `SIM001FC` widget (`WIDGETS/SIM001FC`) has to be on the model's main view. The widget is tracked here;
 Companion's mirror of the SD card holds the rest, which is not.
 
+`WIDGETS/FLTMODE` shows and speaks the flight mode of a Betaflight quadcopter (the Air65 II): from
+its telemetry, from the sim's (through `SIM001FC`), or from the channels. Its tests: `lua test.lua`
+in its folder.
+
 
 ## Debugging the autopilot
 

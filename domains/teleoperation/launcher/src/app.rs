@@ -237,9 +237,15 @@ impl Choices {
         a
     }
 
-    /// The TX15 the station will use on its serial line, if one is plugged in and chosen.
+    /// The aircraft has something that a radio on its serial line can talk to: ArduPilot, or the
+    /// whoop's Betaflight.
+    pub fn takes_serial(&self) -> bool {
+        self.flight_controller || (self.target == Target::Sim && self.hand_flown == "air65")
+    }
+
+    /// The TX15 that flies on its serial line, if one is plugged in and chosen.
     pub fn serial_radio(&self) -> Option<&SerialRadio> {
-        if !self.use_serial || !self.flight_controller {
+        if !self.use_serial || !self.takes_serial() {
             return None;
         }
         self.serial.iter().find(|r| r.radio)
@@ -798,7 +804,7 @@ impl Launcher {
                 "The T1-S VTOL. The sim starts its own ArduPilot (native build or Docker); fly it with your radio."
             }
             (Target::Sim, false) if self.choices.hand_flown == "air65" => {
-                "The BETAFPV Air65 II, a 65 mm tiny whoop, in still air and through its FPV camera. Fly it with your radio as a USB joystick. The arm switch and the flight modes are the real one's."
+                "The BETAFPV Air65 II, a 65 mm tiny whoop, in still air and through its FPV camera. Fly it with your radio as a USB joystick, or on its serial line to get telemetry on the radio. The arm switch and the flight modes are the real one's."
             }
             (Target::Sim, false) => "The plain T1-S Ranger: no flight controller, MANUAL only. Throw it and fly.",
             (Target::Station, true) => {
@@ -829,7 +835,7 @@ impl Launcher {
                         t.choices.fullscreen = !t.choices.fullscreen
                     })
                 }))
-                .children((fc && self.choices.serial.iter().any(|r| r.radio)).then(|| {
+                .children((self.choices.takes_serial() && self.choices.serial.iter().any(|r| r.radio)).then(|| {
                     self.choice("ser", "TX15 ON SERIAL", self.choices.use_serial, cx, |t| {
                         t.choices.use_serial = !t.choices.use_serial
                     })
@@ -911,7 +917,8 @@ impl Launcher {
                 .child(note(explain))
                 .children(
                     self.choices.serial_radio().filter(|_| target != Target::Towers).map(|r| {
-                        note(format!("The {} on {} carries the sticks, telemetry and MAVLink.", r.name, r.path))
+                        let load = if fc { "sticks, telemetry and MAVLink" } else { "sticks and telemetry" };
+                        note(format!("The {} on {} carries the {load}.", r.name, r.path))
                     }),
                 )
                 .child(self.place_pictures(cx))
@@ -1164,6 +1171,11 @@ mod tests {
         let whoop =
             Choices { target: Target::Sim, flight_controller: false, hand_flown: "air65", ..Choices::default() };
         assert_eq!(whoop.sim_args(), ["--aircraft", "air65"]);
+        // Betaflight talks to a radio on its serial line too; the Ranger has nothing that does.
+        let wired = Choices { serial: vec![tx15()], ..whoop.clone() };
+        assert_eq!(wired.sim_args(), ["--aircraft", "air65", "--flight-computer", "/dev/cu.usbmodem1"]);
+        let ranger = Choices { hand_flown: "t1s-ranger", ..wired };
+        assert_eq!(ranger.sim_args(), ["--aircraft", "t1s-ranger"]);
         assert_eq!(whoop.title(), "Simulator, BETAFPV Air65 II");
         let station = Choices { target: Target::Station, ..whoop.clone() };
         assert_eq!(station.station_args(false), ["--station", "--direct"], "the station flies the VTOL");

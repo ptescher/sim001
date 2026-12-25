@@ -488,6 +488,11 @@ fn sim_update(
         Some(r) => r.input(c, i),
         None => c.apply(&i),
     };
+    let whoop = c.params.betaflight.is_some();
+    // On its serial line the radio is the whoop's receiver, and no controller of the computer's.
+    if whoop && let Some((sticks, aux)) = c.uart_rc.as_ref().and_then(betaflight::receive) {
+        (input.sticks, input.radio_aux) = (sticks, Some(aux));
+    }
     // (A hook, the tests' stand-in pilot, holds the sticks itself.)
     if c.hook.is_none() && input.sticks != c.sticks {
         put(&mut c, replay::Input::Sticks(input.sticks));
@@ -495,7 +500,6 @@ fn sim_update(
     c.pilot_radio = input.profile == Some(input::Profile::Radio);
     c.radio_arm = input.radio_arm;
     c.radio_mode = input.radio_mode;
-    let whoop = c.params.betaflight.is_some();
     if whoop {
         for i in betaflight::follow(&c, input.radio_aux, *had_radio) {
             put(&mut c, i);
@@ -697,6 +701,27 @@ mod tests {
         w.frame(Some((1000, 1000)), 0.0, None);
         assert!(w.frame(Some((2000, 1000)), 0.0, None).0);
         assert!(!w.frame(None, 0.0, None).0, "unplugged, it disarms");
+    }
+
+    /// The radio on its serial line (`--flight-computer`) flies the whoop as the real one's receiver
+    /// does: AETR, with CH2 high for nose down, and the switches. A line gone quiet disarms it.
+    #[test]
+    fn a_radio_on_the_serial_line_flies_the_whoop() {
+        let mut w = Whoop::new();
+        let mut line = |ch: [u16; 6]| {
+            let mut rc = [1000u16; 16];
+            rc[..6].copy_from_slice(&ch);
+            w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
+            let (armed, mode) = w.frame(None, 0.7, None);
+            (armed, mode, w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks)
+        };
+        assert_eq!(line([1500, 1500, 1000, 1500, 1000, 1000]), (false, "ANGLE", Sticks::default()));
+        assert_eq!(line([1500, 1500, 1000, 1500, 2000, 1500]), (true, "HORIZON", Sticks::default()));
+        let flown = Sticks { roll: 1.0, pitch: -0.5, throttle: 0.6, yaw: -1.0 };
+        assert_eq!(line([2000, 1750, 1600, 1000, 2000, 2000]), (true, "ACRO", flown));
+        let quiet = aviation_computer::FlightComputer::new().channels(0.0);
+        w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(quiet);
+        assert_eq!(w.frame(None, 0.7, None), (false, "ACRO"), "no link: disarmed, in the mode it had");
     }
 
     /// Without a radio B arms and disarms, one press each, and M goes round the modes.

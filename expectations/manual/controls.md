@@ -78,6 +78,32 @@ The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE
 
 If you gave P2 to the view, turn it all the way up for the FPV view.
 
+#### The mode on the radio's screen
+
+The FLTMODE widget shows the flight mode in large letters on the TX15, and says it when it changes.
+
+1. Plug the radio in as USB storage. Copy the folder `domains/teleoperation/edgetx/WIDGETS/FLTMODE` to the `WIDGETS` folder of its SD card.
+2. On the radio, open *Screen setup* of the model. Choose *FLTMODE* for a zone of the main view.
+
+The word in the corner says where the mode is from:
+
+| Word | The mode is |
+|---|---|
+| DRONE | What the real whoop reports by telemetry |
+| SIM | What the sim reports on the serial line |
+| SWITCHES | What the radio sends on CH6. In USB joystick mode the sim cannot report to the radio. |
+
+#### Telemetry from the sim
+
+On its serial line the radio gets telemetry from the sim, as it does from the real whoop: the mode, armed or not, the battery and the attitude. The sticks reach the sim less often than in USB joystick mode, so use the joystick to practise.
+
+1. Add a second main view to the model, with the *SIM001FC* widget in it (`WIDGETS/SIM001FC`).
+2. On the radio, set *USB Serial (VCP)* to *LUA* in the hardware settings.
+3. Plug the radio in, and choose the serial port (*VCP*) when EdgeTX asks.
+4. In the launcher, choose the Air65 II. *TX15 ON SERIAL* is on. Press LAUNCH.
+
+#### Check the sticks
+
 Before you fly, lean the right stick forward with the whoop on the ground. The dot in the right box on the HUD must go up. If it goes down, do step 2 again.
 
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].

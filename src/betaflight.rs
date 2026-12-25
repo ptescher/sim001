@@ -44,6 +44,34 @@ pub fn beeper(ch8: u16) -> bool {
     (1700..2100).contains(&ch8)
 }
 
+/// What Betaflight's telemetry calls the mode. No mode is `AIR`: air mode is on, as it is in the
+/// stock setup.
+pub fn telemetry_name(m: FlightMode) -> &'static str {
+    match m {
+        FlightMode::Angle => "ANGL",
+        FlightMode::Horizon => "HOR",
+        _ => "AIR",
+    }
+}
+
+/// The sticks and switches in the channels (µs) that the radio sends on its serial line, or `None`
+/// while the line is quiet. The order is Betaflight's: roll, pitch, throttle, yaw. CH2 high is the
+/// stick forward.
+pub fn receive(rc: &[u16; 16]) -> Option<(Sticks, AuxChannels)> {
+    // A radio's throttle never goes this low: the flight computer has lost the link.
+    if rc[2] <= aviation_computer::FAILSAFE_THROTTLE {
+        return None;
+    }
+    let axis = |us: u16| ((us as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0);
+    let sticks = Sticks {
+        roll: axis(rc[0]),
+        pitch: axis(3000 - rc[1].min(3000)),
+        throttle: ((rc[2] as f32 - 1000.0) / 1000.0).clamp(0.0, 1.0),
+        yaw: axis(rc[3]),
+    };
+    Some((sticks, AuxChannels { ch5: rc[4], ch6: rc[5], ch8: rc[7] }))
+}
+
 /// What the radio's switches change now. The radio decides while it flies; when it goes
 /// (`had_radio`: it was there a moment ago), the whoop disarms, as when the real one loses its link.
 pub fn follow(c: &SimCore, aux: Option<AuxChannels>, had_radio: bool) -> Vec<Input> {
