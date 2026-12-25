@@ -713,7 +713,7 @@ impl Driver for SimDriver {
                 c.reset();
                 c.state.snap_to_hand();
                 c.state.recharge();
-                // (The whoop starts in ANGLE, and in the view from its camera.)
+                // (The whoop starts in ANGLE.)
                 c.mode = if whoop { FlightMode::Angle } else { FlightMode::Manual };
                 c.high_rates = true;
                 c.diff_thrust = true;
@@ -721,7 +721,7 @@ impl Driver for SimDriver {
                 c.game = None;
             }
             let mut cam = w.resource_mut::<CamState>();
-            cam.mode = if whoop { CamMode::Fpv } else { CamMode::LineOfSight };
+            cam.mode = CamMode::LineOfSight;
             cam.auto_zoom = true;
             w.resource_mut::<HudState>().show_help = false;
             let mut input = w.resource_mut::<PilotInput>();
