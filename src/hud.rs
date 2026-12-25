@@ -218,6 +218,8 @@ pub fn update_hud(
             c.mode_switch_name(),
             if c.arm_switch_is_on() { "ARM SW ON" } else { "arm sw off" }
         )
+    } else if c.params.betaflight.is_some() {
+        format!("{} | {} rates", c.mode.label(), if c.high_rates { "high" } else { "low" })
     } else {
         format!(
             "{} | {} rates | diff thrust {}",

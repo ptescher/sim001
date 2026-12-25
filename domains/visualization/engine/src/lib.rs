@@ -94,6 +94,17 @@ pub struct Pose {
     pub tilt: Vec<f32>,
     /// A crashed plane's props are stopped.
     pub crashed: bool,
+    /// It is the tiny whoop (the Air65 II), not a quadcopter the size of the Seeker 3: the view
+    /// draws the whoop, and the cameras sit closer.
+    pub whoop: bool,
+}
+
+/// The planes that the view can draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    T1s,
+    Seeker3,
+    Whoop,
 }
 
 impl Pose {
@@ -101,6 +112,15 @@ impl Pose {
     /// instead of the T1-S.
     pub fn is_quad(&self) -> bool {
         self.deflection.is_empty() && self.spool.len() == 4
+    }
+
+    /// Which plane to draw for it.
+    pub fn look(&self) -> Look {
+        match (self.whoop, self.is_quad()) {
+            (true, _) => Look::Whoop,
+            (false, true) => Look::Seeker3,
+            (false, false) => Look::T1s,
+        }
     }
 }
 

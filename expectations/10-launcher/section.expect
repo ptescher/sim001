@@ -43,6 +43,9 @@ Vocabulary:
   State: the flight controller choice is WITH ARDUPILOT | WITHOUT ARDUPILOT
     Set: click {value}
     Shows: the {value} button is lit green
+  State: the hand-flown plane choice is T1-S RANGER | AIR65 II (WHOOP)
+    Set: click {value}, with FLY and WITHOUT ARDUPILOT picked
+    Shows: the {value} button is lit green
   State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
     Set: click the picture of {value} under Place
     Shows: the picture of {value} has a green frame
@@ -77,7 +80,8 @@ Vocabulary:
     Shows: idle: no program runs
     Shows: running: the log says running, in green, beside the name of the program
     Shows: stopped: the log says ended, in red, beside the name of the program
-  State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger
+  State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger | the Air65 II
+    Shows: the Air65 II: the command in the first line of the log has `--aircraft air65`
     Shows: the T1-S VTOL: the command in the first line of the log has `--aircraft t1s-vtol`
     Shows: the T1-S Ranger: the command in the first line of the log has `--aircraft t1s-ranger`
   State: the sticks of the started station are through ArduPilot | direct
@@ -131,6 +135,7 @@ Vocabulary:
     Say: start the launcher. In the app bundle, open `SIM001.app`. From source, type `cargo run --release` in the top folder of the repository
     Given the launch target is GROUND STATION
     And the flight controller choice is WITH ARDUPILOT
+    And the hand-flown plane choice is T1-S RANGER
     And the Towers seat is COMMANDER
     And the place choice is ALPINE VALLEY
     And the place pictures are the places

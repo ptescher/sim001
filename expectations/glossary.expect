@@ -20,6 +20,10 @@ Term: Annunciator
 Term: AUTO
   The mode of ArduPilot that flies the [[mission]] on the vehicle, one item after the other.
 
+Term: Betaflight
+  The open-source flight controller of small racing and freestyle quadcopters. The sim has its
+  own small version of the [[ANGLE]] mode of Betaflight, for the whoop.
+
 Term: Chase
   The view from just behind the plane, following it.
 

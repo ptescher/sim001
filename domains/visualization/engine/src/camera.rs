@@ -542,6 +542,8 @@ pub fn update_camera(
         _ => {}
     }
     let (pos, rot) = scene.vehicles[0].as_ref().map_or((Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY), |p| (p.pos, p.rot));
+    // The whoop is a tenth of the planes' size: the cameras sit closer to it.
+    let whoop = scene.vehicles[0].as_ref().is_some_and(|p| p.whoop);
     let dt = time.delta_secs().min(0.1);
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
 
@@ -559,8 +561,9 @@ pub fn update_camera(
             if let Some(k) = input.zoom_knob {
                 knob_fov(k)
             } else if cs.auto_zoom {
+                let span: f32 = if whoop { 1.0 } else { 5.0 };
                 // Keep the plane at a comfortable apparent size, like your eyes "zooming" in.
-                (2.0 * (5.0 / look.length().max(1.0)).atan()).to_degrees().clamp(14.0, 55.0)
+                (2.0 * (span / look.length().max(1.0)).atan()).to_degrees().clamp(14.0, 55.0)
             } else {
                 55.0
             }
@@ -568,21 +571,23 @@ pub fn update_camera(
         CamMode::Chase => {
             let fwd = rot * Vec3::NEG_Z;
             let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
-            let desired = pos - flat * 3.2 + Vec3::Y * 0.9;
+            let (behind, above, clear) = if whoop { (0.7, 0.25, 0.1) } else { (3.2, 0.9, 0.3) };
+            let desired = pos - flat * behind + Vec3::Y * above;
             if cs.chase_pos == Vec3::ZERO || cs.chase_pos.distance(desired) > 50.0 {
                 cs.chase_pos = desired;
             }
             let k = 1.0 - (-dt * 5.0).exp();
             cs.chase_pos = cs.chase_pos.lerp(desired, k);
-            let ground = terrain::ground_height(cs.chase_pos.x, cs.chase_pos.z) + 0.3;
+            let ground = terrain::ground_height(cs.chase_pos.x, cs.chase_pos.z) + clear;
             cs.chase_pos.y = cs.chase_pos.y.max(ground);
             t.translation = cs.chase_pos;
-            t.look_at(pos + Vec3::Y * 0.2, Vec3::Y);
+            t.look_at(pos + Vec3::Y * if whoop { 0.05 } else { 0.2 }, Vec3::Y);
             60.0
         }
         CamMode::Fpv => {
             // Nose camera, tilted up 20°, as on a typical FPV setup.
-            t.translation = pos + rot * Vec3::new(0.0, 0.016, -0.27);
+            let nose = if whoop { Vec3::new(0.0, 0.012, -0.022) } else { Vec3::new(0.0, 0.016, -0.27) };
+            t.translation = pos + rot * nose;
             t.rotation = rot * Quat::from_rotation_x(20f32.to_radians());
             // ~120° diagonal on 16:9 is roughly 75° vertical.
             75.0

@@ -63,6 +63,12 @@ P1 zooms the line-of-sight camera. P2 picks the view. Throttle is absolute, as o
 
 For the screen and the colours of the radio, there are two EdgeTX themes, SIM001 Night and SIM001 Day, in `domains/teleoperation/edgetx/THEMES`. Copy the folders to the `THEMES` folder of the SD card, and choose one under Radio Settings, Themes.
 
+### The Air65 II with the radio
+
+The same model and the same mapping fly the whoop ([[Flying a whoop]]). It needs only the four sticks: SE and the six buttons do nothing. The right stick sets the lean, and the left stick sets the throttle and the yaw. If you gave P2 to the view, turn it all the way up for the FPV view.
+
+Before you fly, lean the right stick forward with the whoop on the ground. The dot in the right box on the HUD must go up. If it goes down, do step 2 again.
+
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
 
 ## The commander app of Towers

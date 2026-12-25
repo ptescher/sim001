@@ -1,7 +1,8 @@
 Feature: Launching
   Pick what to start on the LAUNCH screen, then click LAUNCH. GROUND STATION starts the sim,
   ArduPilot SITL and the console together. FLY starts the sim alone. WITH ARDUPILOT
-  flies the T1-S VTOL. WITHOUT ARDUPILOT flies the plain T1-S Ranger in the sim. In the
+  flies the T1-S VTOL. WITHOUT ARDUPILOT flies the plain T1-S Ranger in the sim, or the
+  Air65 II ([[Flying a whoop]]). In the
   station, WITHOUT ARDUPILOT gives the sticks to the sim's own modes, and ArduPilot only
   reports. TOWERS starts a game of [[Towers]] of your own, in the valley of the game. Pick your
   seat. COMMANDER opens the commander app: you command Blue, and Red is the computer, or nobody for
@@ -92,6 +93,17 @@ Feature: Launching
     When the pilot launches
     Then the program in the log is the simulator
     And the plane of the started sim is the T1-S Ranger
+
+  Expectation: AIR65 II (WHOOP) flies the whoop
+    Overrides: The sim alone without ArduPilot flies the T1-S Ranger
+
+    Hands over to: the whoop has just started
+    Given the launch target is FLY
+    And the flight controller choice is WITHOUT ARDUPILOT
+    And the hand-flown plane choice is AIR65 II (WHOOP)
+    When the pilot launches
+    Then the program in the log is the simulator
+    And the plane of the started sim is the Air65 II
 
   Expectation: The place goes to the program
     Given the place choice is CYPRESS

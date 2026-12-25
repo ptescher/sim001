@@ -167,11 +167,12 @@ pub fn plugin(
     app: &mut App,
     suite: PathBuf,
     docs: Option<PathBuf>,
-    flight_controller: bool,
+    params: &simulation_aircraft::AircraftParams,
     ardupilot_flying: bool,
     aircraft: &'static str,
     services: expectation_harness::service::Services,
 ) {
+    let (flight_controller, fitted) = (params.flight_controller, fitted(params));
     // ArduPilot steps the physics in real time, so what the tests wait for can't run any faster.
     let speed: f32 = if ardupilot_flying { 1.0 } else { 8.0 };
     let scale = TimeScale(
@@ -208,6 +209,7 @@ pub fn plugin(
         let mut driver = SimDriver {
             tx,
             flight_controller,
+            fitted,
             ardupilot_flying,
             standin,
             suite_time: Some(suite_time),
@@ -286,6 +288,8 @@ pub fn plugin(
                     if aircraft == "t1s-vtol" { "sim-vtol".to_string() } else { format!("sim-{aircraft}") }
                 } else if flight_controller {
                     "sim-flight-controller".to_string()
+                } else if fitted == "Betaflight" {
+                    format!("sim-{aircraft}")
                 } else {
                     "sim".to_string()
                 },
@@ -448,6 +452,8 @@ struct SimDriver {
     tx: Sender<Request>,
     /// The plane has a flight controller (`--aircraft`).
     flight_controller: bool,
+    /// What it has, in the suite's words (see [`fitted`]).
+    fitted: &'static str,
     /// ArduPilot flies the plane (a VTOL started with no `--direct`), so the sim's own modes aren't there.
     ardupilot_flying: bool,
     standin: Shared,
@@ -642,6 +648,15 @@ fn say_what_ardupilot_did(driver: &SimDriver, r: &expectation_story::PlanResult)
     }
 }
 
+/// What the plane has for a flight controller, in the suite's words.
+fn fitted(p: &simulation_aircraft::AircraftParams) -> &'static str {
+    match (p.flight_controller, p.betaflight) {
+        (true, _) => "fitted",
+        (false, Some(_)) => "Betaflight",
+        (false, None) => "missing",
+    }
+}
+
 fn enum_value(v: &Value) -> Result<String, String> {
     v.as_str().map(str::to_string).ok_or_else(|| format!("expected a name, got {v}"))
 }
@@ -686,21 +701,23 @@ impl Driver for SimDriver {
             st.errand = None;
             st.held = Sticks::default();
         }
-        let done = self.call(|w| {
+        let whoop = self.fitted == "Betaflight";
+        let done = self.call(move |w| {
             {
                 let sim = w.resource::<SharedSim>().0.clone();
                 let mut c = sim.lock().unwrap();
                 c.reset();
                 c.state.snap_to_hand();
                 c.state.recharge();
-                c.mode = FlightMode::Manual;
+                // (The whoop has ANGLE only, and starts in the view from its camera.)
+                c.mode = if whoop { FlightMode::Angle } else { FlightMode::Manual };
                 c.high_rates = true;
                 c.diff_thrust = true;
                 c.paused = false;
                 c.game = None;
             }
             let mut cam = w.resource_mut::<CamState>();
-            cam.mode = CamMode::LineOfSight;
+            cam.mode = if whoop { CamMode::Fpv } else { CamMode::LineOfSight };
             cam.auto_zoom = true;
             w.resource_mut::<HudState>().show_help = false;
             let mut input = w.resource_mut::<PilotInput>();
@@ -777,7 +794,7 @@ impl Driver for SimDriver {
             }
             "flight controller" => {
                 let want = name()?;
-                let have = if self.flight_controller { "fitted" } else { "missing" };
+                let have = self.fitted;
                 if want == have { Ok(()) } else { Err(format!("the plane's flight controller is {have}, not {want}")) }
             }
             "sim" => {
@@ -931,7 +948,7 @@ impl Driver for SimDriver {
                 "auto-zoom" => on_off(auto_zoom, "on", "off"),
                 "help screen" => on_off(help, "shown", "hidden"),
                 "sim" => on_off(c.paused, "paused", "running"),
-                "flight controller" => Value::from(if c.params.flight_controller { "fitted" } else { "missing" }),
+                "flight controller" => Value::from(fitted(&c.params)),
                 "autopilot" => match c.ap.vehicle() {
                     Some((armed, _)) => Value::from(if armed { "armed" } else { "disarmed" }),
                     None => return Err("ArduPilot is not reporting (its heartbeat is missing)".into()),
@@ -1016,8 +1033,7 @@ impl Driver for SimDriver {
         if var.key == "plane" && value.as_str() == Some("on the ground") && in_hand_only {
             return false;
         }
-        var.key != "flight controller"
-            || value.as_str() == Some(if self.flight_controller { "fitted" } else { "missing" })
+        var.key != "flight controller" || value.as_str() == Some(self.fitted)
     }
 
     fn supports(&self, need: Need<'_>) -> bool {
@@ -1051,6 +1067,7 @@ mod tests {
         let driver = |flight_controller, ardupilot_flying| SimDriver {
             tx: tx.clone(),
             flight_controller,
+            fitted: if flight_controller { "fitted" } else { "missing" },
             ardupilot_flying,
             standin: Default::default(),
             suite_time: None,
@@ -1091,6 +1108,7 @@ mod tests {
         let driver = SimDriver {
             tx,
             flight_controller: false,
+            fitted: "missing",
             ardupilot_flying: false,
             standin: Default::default(),
             suite_time: None,

@@ -50,7 +50,10 @@ pub fn run_script(
     mut exit: MessageWriter<AppExit>,
 ) {
     script.t += time.delta_secs();
-    let ap = sim.0.lock().unwrap().ap.enabled;
+    let (ap, whoop) = {
+        let c = sim.0.lock().unwrap();
+        (c.ap.enabled, c.params.betaflight.is_some())
+    };
     let steps = if ap { AP_STEPS } else { STEPS };
     if script.done.is_empty() {
         script.done = vec![false; steps.len()];
@@ -59,7 +62,18 @@ pub fn run_script(
     if !ap {
         // Launch at 75% throttle, then a gentle climbing right bank.
         let t = script.t;
-        input.sticks.throttle = if t > 7.5 { 0.75 } else { 0.0 };
+        input.sticks.throttle = match t {
+            t if t <= 7.5 => 0.0,
+            // The whoop hops up, and hovers.
+            t if whoop => {
+                if t < 8.3 {
+                    0.6
+                } else {
+                    0.4
+                }
+            }
+            _ => 0.75,
+        };
         input.sticks.roll = if t > 23.0 { 0.5 } else { 0.0 };
         input.sticks.pitch = if t > 23.0 { 0.15 } else { 0.0 };
     }

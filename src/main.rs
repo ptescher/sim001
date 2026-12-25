@@ -38,6 +38,7 @@ mod acceptance;
 // The 3D view is the visualization domain's engine; the sim is one of its sources.
 use visualization_engine::{camera, loading, mapgen, mesh_util, model, terrain, theme};
 mod ardupilot;
+mod betaflight;
 mod feed;
 mod flight_computer;
 mod games;
@@ -131,7 +132,7 @@ fn main() {
     println!("aircraft: {}", aircraft.title);
     let mut params = (aircraft.params)();
     // Flown from the sticks (--direct), a plane that starts on the ground is thrown, as the plain T1-S is.
-    if flag("--direct") {
+    if flag("--direct") && params.flight_controller {
         params.start = simulation_aircraft::StartStyle::Hand;
     }
     let ap_port: u16 = args
@@ -145,7 +146,7 @@ fn main() {
     let mut ap_enabled = flag("--ardupilot");
     if ap_enabled && !params.flight_controller {
         eprintln!(
-            "--ardupilot: the {} has no flight controller (only a receiver and ESCs), so ArduPilot has nothing to fly",
+            "--ardupilot: the {} has no flight controller that runs ArduPilot, so it has nothing to fly",
             aircraft.title
         );
         std::process::exit(1);
@@ -257,6 +258,10 @@ fn main() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
     app.add_plugins(EnginePlugin { raytracing, liveries, tips: TIPS.to_vec() });
+    // A whoop is flown through its goggles: from the pilot box it is a dot.
+    if params.betaflight.is_some() {
+        app.world_mut().resource_mut::<camera::CamState>().mode = camera::CamMode::Fpv;
+    }
     app.insert_resource(SharedSim(core.clone()))
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()
@@ -376,7 +381,7 @@ fn main() {
             &mut app,
             suite,
             docs,
-            params.flight_controller,
+            &params,
             ap_enabled && !direct,
             aircraft.id,
             services.into_inner().unwrap(),
@@ -400,7 +405,7 @@ fn take_obstacles(obstacles: Res<Obstacles>, sim: Res<SharedSim>) {
     sim.0.lock().unwrap().obstacles = obstacles.0.clone();
 }
 
-fn pose(s: &simulation_physics::FlightState) -> Pose {
+fn pose(s: &simulation_physics::FlightState, whoop: bool) -> Pose {
     Pose {
         pos: s.pos,
         rot: s.rot,
@@ -408,6 +413,7 @@ fn pose(s: &simulation_physics::FlightState) -> Pose {
         spool: s.spool.clone(),
         tilt: s.tilt.clone(),
         crashed: s.phase == simulation_physics::Phase::Crashed,
+        whoop,
     }
 }
 
@@ -417,11 +423,11 @@ fn publish_scene(sim: Res<SharedSim>, input: Res<PilotInput>, mut scene: ResMut<
     let c = sim.0.lock().unwrap();
     for (i, slot) in scene.vehicles.iter_mut().enumerate() {
         *slot = match i {
-            0 => Some(pose(&c.state)),
+            0 => Some(pose(&c.state, c.params.betaflight.is_some())),
             // With ArduPilot their planes are on the field between games too.
             i => match &c.game {
-                Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state)),
-                None => c.parked.get(i - 1).map(pose),
+                Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state, false)),
+                None => c.parked.get(i - 1).map(|s| pose(s, false)),
             },
         };
     }
@@ -526,7 +532,8 @@ fn sim_update(
             }
             Action::Recharge => {
                 put(&mut c, replay::Input::Recharge);
-                input.notice = "Fresh 4S 1800 mAh pack".into();
+                input.notice =
+                    format!("Fresh {:.0}S {:.0} mAh pack", c.params.battery_cells, c.params.battery_capacity_mah);
             }
             Action::ApArm => c.ap.arm_switch = !c.ap.arm_switch,
             Action::ApMode | Action::Mode => {

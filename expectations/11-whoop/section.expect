@@ -1,0 +1,29 @@
+# The BETAFPV Air65 II, flown by the sim's own Betaflight-like ANGLE mode (src/betaflight.rs).
+# Run with `--aircraft air65 --expect`: no ArduPilot, so it runs as fast as the plain T1-S.
+
+Section: Flying a whoop
+  The BETAFPV Air65 II is a tiny whoop: a quadcopter 65 mm across, with a guard round each
+  propeller and one battery cell. It weighs about 20 g with a 300 mAh battery. Its flight
+  controller is [[Betaflight]], which the sim has built in. It does not need ArduPilot.
+
+  Fly it with a radio, and use the sim to practise for the real whoop. The radio connects as a
+  USB joystick: see [[Setting up your radio]]. Start with [[Your first whoop flight]].
+
+Vocabulary:
+  Phrase: the whoop has just started
+    Say: start the sim with the Air65 II. In [[The launcher]], click FLY, then WITHOUT ARDUPILOT, then AIR65 II (WHOOP), then LAUNCH. (From source, you can instead run `cargo run --release --bin sim001 -- --aircraft air65`.) The whoop is on the ground at the pilot box, there is no wind, and the view is FPV
+    Given the flight controller is Betaflight
+    And the plane is on the ground
+    And the throttle is 0 %
+    And the pitch stick is centred
+    And the roll stick is centred
+    And the flight mode is ANGLE
+    And the view is FPV
+    And the sim is running
+
+  Phrase: the pilot lifts the whoop off
+    Say: move the throttle stick up slowly to a little below the middle, until the whoop climbs. On the keyboard, press 3
+    When the throttle is 60 %
+
+Background:
+  Given the whoop has just started

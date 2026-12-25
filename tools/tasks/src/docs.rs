@@ -160,6 +160,8 @@ pub fn steps(root: &Path) -> Vec<Step> {
     out.push(sim_step("the VTOL on its own", &["--aircraft", "t1s-vtol"]));
     // The same on the Seeker 3, a quadcopter: the hover tests run on either.
     out.push(sim_step("the Seeker 3 on its own", &["--aircraft", "seeker3"]));
+    // The Air65 II whoop, on the sim's own Betaflight: no ArduPilot.
+    out.push(sim_step("the Air65 II on its own", &["--aircraft", "air65"]));
     // The sim with a flight controller: it flies from its sticks while ArduPilot steps the physics beside it.
     out.push(sim_step("the sim with a flight controller", &["--aircraft", "t1s-vtol", "--direct"]));
 
@@ -326,6 +328,7 @@ mod tests {
                 "the sim",
                 "the VTOL on its own",
                 "the Seeker 3 on its own",
+                "the Air65 II on its own",
                 "the sim with a flight controller",
                 "the launcher",
                 "the Towers commander app",
@@ -389,9 +392,11 @@ mod tests {
             let secs = match step.name {
                 "the league" => LEAGUE_SECS,
                 "the Towers commander app" => COMMAND_SECS,
-                "the sim" | "the VTOL on its own" | "the Seeker 3 on its own" | "the sim with a flight controller" => {
-                    SIM_SECS
-                }
+                "the sim"
+                | "the VTOL on its own"
+                | "the Seeker 3 on its own"
+                | "the Air65 II on its own"
+                | "the sim with a flight controller" => SIM_SECS,
                 _ => SUITE_SECS,
             };
             assert!(step.env.contains(&("SIM001_SUITE_BUDGET".to_string(), secs.to_string())), "{}", step.name);

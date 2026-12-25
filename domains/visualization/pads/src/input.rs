@@ -682,7 +682,9 @@ pub fn read_input(
                     input.radio_arm = arm;
                     input.radio_mode = mode;
                     input.radio_zoom = r.zoom.map(|m| knob(m.read(pad)));
-                    input.radio_view = r.view.map(|m| knob(m.read(pad)));
+                    // Not heard yet, it picks no view (its middle is the chase camera).
+                    input.radio_view =
+                        r.view.filter(|m| pad.get_unclamped(m.axis).is_some()).map(|m| knob(m.read(pad)));
                 }
                 Profile::Gamepad => {
                     let snap = PadSnapshot {
@@ -1004,5 +1006,67 @@ mod switch_tests {
         assert!(radio.zoom.is_some() && radio.view.is_some(), "the two knobs");
         assert!(radio.names.iter().any(|n| n == "tx15"));
         assert_eq!(pad.stick_mode, 2);
+    }
+
+    /// A program with the sim's input layer and a TX15 plugged in as a USB joystick, mapped by the
+    /// example controls file. `axes` is what the radio has sent.
+    fn tx15(axes: &[(GamepadAxis, f32)]) -> App {
+        use bevy::input::InputPlugin as BevyInput;
+        use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, BevyInput)).insert_resource(GcPads::new(false));
+        let mut input = PilotInput::load();
+        input.calibrate_on_start = false;
+        input.radio = RadioConfig::default();
+        parse_config(include_str!("../../../../controls.cfg.example"), &mut input.radio, &mut input.gamepad);
+        app.insert_resource(input)
+            .add_systems(PreUpdate, configure_new_gamepads.after(bevy::input::InputSystems))
+            .add_systems(Update, read_input);
+        let pad = app.world_mut().spawn_empty().id();
+        app.world_mut().write_message(GamepadConnectionEvent::new(
+            pad,
+            GamepadConnection::Connected {
+                name: "Radiomaster TX15 Joystick".into(),
+                vendor_id: None,
+                product_id: None,
+            },
+        ));
+        app.update();
+        for &(axis, v) in axes {
+            app.world_mut().write_message(bevy::input::gamepad::RawGamepadEvent::Axis(
+                RawGamepadAxisChangedEvent::new(pad, axis, v),
+            ));
+        }
+        app.update();
+        app
+    }
+
+    /// The TX15 as a USB joystick, with the example mapping: every stick goes the way the pilot
+    /// moves it, and the throttle is where the stick is, from none to all of it.
+    #[test]
+    fn a_tx15_joystick_moves_the_sticks_the_way_the_pilot_does() {
+        // The TX15 sends the elevator stick low when it is forward.
+        let app = tx15(&[
+            (GamepadAxis::LeftStickX, 0.5),
+            (GamepadAxis::LeftStickY, 1.0),
+            (GamepadAxis::Other(65587), -0.25),
+            (GamepadAxis::RightStickX, 1.0),
+        ]);
+        let input = app.world().resource::<PilotInput>();
+        assert_eq!(input.profile, Some(Profile::Radio));
+        let s = input.sticks;
+        assert_eq!((s.roll, s.yaw, s.throttle), (0.5, -0.25, 1.0));
+        assert_eq!(s.pitch, 1.0);
+        let down = tx15(&[(GamepadAxis::RightStickX, -1.0)]);
+        assert_eq!(down.world().resource::<PilotInput>().sticks.throttle, 0.0);
+    }
+
+    /// The view knob picks no view until the radio has said where it is: the program keeps the
+    /// view it starts in.
+    #[test]
+    fn a_view_knob_that_has_not_been_heard_picks_nothing() {
+        let view = |axes: &[(GamepadAxis, f32)]| tx15(axes).world().resource::<PilotInput>().radio_view;
+        assert_eq!(view(&[]), None);
+        assert_eq!(view(&[(GamepadAxis::Other(65595), 1.0)]), Some(1.0));
     }
 }

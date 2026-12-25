@@ -1,6 +1,6 @@
 //! Simulation core shared between the render thread and the ArduPilot bridge thread.
 
-use crate::terrain;
+use crate::{betaflight, terrain};
 use bevy::math::Vec3;
 use recreation_games::pilot::Fbwa;
 use recreation_games::{Field, Kind, PILOTS, Radio, Session, Surroundings};
@@ -51,6 +51,8 @@ pub struct WindSettings {
 struct PidState {
     roll_i: f32,
     pitch_i: f32,
+    /// The whoop's flight controller's.
+    betaflight: betaflight::Memory,
 }
 
 pub struct ArduPilotLink {
@@ -314,14 +316,19 @@ impl SimCore {
             vec![]
         };
         Self {
-            params,
             state,
             obstacles,
             sticks: Sticks::default(),
-            mode: FlightMode::Manual,
+            // A quadcopter on Betaflight has no MANUAL: nothing but its flight controller holds it up.
+            mode: if params.betaflight.is_some() { FlightMode::Angle } else { FlightMode::Manual },
             high_rates: true,
             diff_thrust: true,
-            wind: WindSettings { speed: 3.0, from_dir: 20.0f32.to_radians(), turbulence: 0.3 },
+            // The breeze of the field would carry a 20 g whoop away: it starts in still air.
+            wind: if params.betaflight.is_some() {
+                WindSettings { speed: 0.0, from_dir: 20.0f32.to_radians(), turbulence: 0.0 }
+            } else {
+                WindSettings { speed: 3.0, from_dir: 20.0f32.to_radians(), turbulence: 0.3 }
+            },
             paused: false,
             last_cmd: ActuatorCommands::default(),
             diag: (None, 0.0),
@@ -358,6 +365,7 @@ impl SimCore {
             hook: None,
             hook_clock: 0.0,
             fbwa: t1s_fbwa(),
+            params,
         }
     }
 
@@ -407,9 +415,14 @@ impl SimCore {
         self.game.as_ref().is_none_or(|g| g.may_launch())
     }
 
+    /// The plane is thrown to fly. A quadcopter on Betaflight lifts itself off the ground.
+    fn is_thrown(&self) -> bool {
+        self.params.betaflight.is_none()
+    }
+
     /// Space: throw the plane, if a throw is allowed: from the hand, or picked up off the ground.
     pub fn launch(&mut self) {
-        if self.may_launch() {
+        if self.may_launch() && self.is_thrown() {
             self.state.throw(&self.params);
         }
     }
@@ -437,6 +450,9 @@ impl SimCore {
         let s = self.sticks;
         let st = &self.state;
         let rate = if self.high_rates { 1.0 } else { 0.65 };
+        if let Some(bf) = &self.params.betaflight {
+            return betaflight::angle_mode(bf, &self.params, st, &s, rate, &mut self.pid.betaflight, dt);
+        }
         let (roll, pitch, _) = physics::euler(st.rot);
         let (p, q, _r) = physics::body_rates(st.omega);
         let v = st.airspeed.max(6.0);
@@ -486,7 +502,7 @@ impl SimCore {
 
     /// Hand-launch automatically once throttle is held up, like a real throw.
     fn auto_launch(&mut self, throttle: f32, dt: f32) {
-        if self.state.phase == Phase::Held && self.may_launch() {
+        if self.state.phase == Phase::Held && self.may_launch() && self.is_thrown() {
             if throttle > 0.55 {
                 self.launch_hold += dt;
                 if self.launch_hold > 0.6 {
@@ -1069,5 +1085,161 @@ mod tests {
         c.sticks.throttle = 0.0;
         in_mode(&mut c, "QHOVER");
         assert_eq!(c.rc_channels()[2], 1000);
+    }
+
+    fn whoop() -> SimCore {
+        SimCore::new(
+            (simulation_aircraft::find("air65").expect("the Air65 II is a plane").params)(),
+            vec![],
+            false,
+            9002,
+        )
+    }
+
+    /// The whoop in level flight, 50 m up.
+    fn whoop_in_the_air() -> SimCore {
+        let mut c = whoop();
+        run(&mut c, 0.1);
+        c.state.pos.y += 50.0;
+        c.sticks.throttle = 0.4;
+        run(&mut c, 0.5);
+        c
+    }
+
+    fn attitude(c: &SimCore) -> (f32, f32, f32) {
+        let (r, p, h) = physics::euler(c.state.rot);
+        (r.to_degrees(), p.to_degrees(), h)
+    }
+
+    /// The whoop waits level on the ground in ANGLE, in still air, with no ArduPilot to start.
+    #[test]
+    fn the_whoop_waits_on_the_ground_in_angle() {
+        let mut c = whoop();
+        assert!(!c.params.flight_controller, "no ArduPilot");
+        assert_eq!((c.mode, c.wind.speed, c.wind.turbulence), (FlightMode::Angle, 0.0, 0.0));
+        run(&mut c, 0.5);
+        let at = c.state.pos;
+        run(&mut c, 5.0);
+        assert_eq!(c.state.phase, Phase::Flying);
+        assert!(c.state.on_ground && c.state.pos.distance(at) < 0.02, "it moved {:.3} m", c.state.pos.distance(at));
+    }
+
+    /// Full stick is the motors' full power: nothing limits the throttle.
+    #[test]
+    fn the_whoops_throttle_goes_to_all_the_power_it_has() {
+        let mut c = whoop_in_the_air();
+        assert!(c.state.vel.y.abs() < 3.0, "about 40 % hovers: {:.1} m/s", c.state.vel.y);
+        c.sticks.throttle = 1.0;
+        run(&mut c, 0.5);
+        for m in &c.params.motors {
+            assert!(c.last_cmd.out[m.channel] > 0.98, "motor {} at {}", m.channel, c.last_cmd.out[m.channel]);
+        }
+        assert!(c.state.vel.y > 8.0, "it shoots up: {:.1} m/s", c.state.vel.y);
+    }
+
+    /// Stick forward leans it nose down, to 60 degrees, and it goes the way it faces; let go, it is
+    /// level again. The same on the roll stick, and at any throttle.
+    #[test]
+    fn the_whoop_leans_with_the_stick_and_levels_without() {
+        for throttle in [0.0, 0.4, 1.0] {
+            let mut c = whoop_in_the_air();
+            let ahead = c.state.rot * Vec3::NEG_Z;
+            c.sticks.throttle = throttle;
+            c.sticks.pitch = -1.0;
+            run(&mut c, 0.6);
+            let (roll, pitch, _) = attitude(&c);
+            assert!((pitch + 60.0).abs() < 6.0 && roll.abs() < 5.0, "throttle {throttle}: {roll:.0} {pitch:.0}");
+            assert!(c.state.vel.dot(ahead) > 0.0 || throttle == 0.0, "it goes forward");
+            c.sticks.pitch = 0.0;
+            run(&mut c, 0.8);
+            let (roll, pitch, _) = attitude(&c);
+            assert!(roll.abs() < 4.0 && pitch.abs() < 4.0, "throttle {throttle}, let go: {roll:.0} {pitch:.0}");
+            c.sticks.roll = 1.0;
+            run(&mut c, 0.6);
+            let (roll, pitch, _) = attitude(&c);
+            assert!((roll - 60.0).abs() < 6.0 && pitch.abs() < 5.0, "throttle {throttle}: {roll:.0} {pitch:.0}");
+        }
+    }
+
+    /// Both sticks in the corner lean it no further than one: it never tips over.
+    #[test]
+    fn the_whoop_leans_no_further_in_the_corner() {
+        let mut c = whoop_in_the_air();
+        (c.sticks.roll, c.sticks.pitch) = (1.0, -1.0);
+        for _ in 0..600 {
+            c.step_standalone(1.0 / 600.0);
+            let lean = (c.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+            assert!(lean < 72.0, "{lean:.0} degrees");
+        }
+    }
+
+    /// Yaw right turns it clockwise, and it stays level.
+    #[test]
+    fn the_whoop_turns_with_the_yaw_stick() {
+        let mut c = whoop_in_the_air();
+        let before = attitude(&c).2;
+        c.sticks.yaw = 0.5;
+        run(&mut c, 0.5);
+        let (roll, pitch, after) = attitude(&c);
+        let turned = wrap_deg(after - before);
+        assert!((30.0..180.0).contains(&turned), "turned {turned:.0} degrees");
+        assert!(roll.abs() < 8.0 && pitch.abs() < 8.0, "{roll:.0} {pitch:.0}");
+    }
+
+    /// Nobody throws a whoop: not with Space, and not with the throttle up as it is carried back.
+    #[test]
+    fn the_whoop_is_not_thrown() {
+        let mut c = whoop();
+        run(&mut c, 0.5);
+        c.launch();
+        run(&mut c, 1.0);
+        assert!(c.state.on_ground, "Space leaves it on the ground");
+        c.state.pos.x += 30.0;
+        c.reset();
+        c.sticks.throttle = 0.9;
+        for _ in 0..(8.0 * 600.0) as usize {
+            c.step_standalone(1.0 / 600.0);
+            assert_ne!(c.state.phase, Phase::Launching);
+        }
+    }
+
+    /// A firm landing is a bounce, not a crash, and the whoop does not go through the ground.
+    #[test]
+    fn the_whoop_survives_a_firm_landing() {
+        let mut c = whoop();
+        run(&mut c, 0.5);
+        let rest = c.state.pos.y;
+        c.state.pos.y += 0.3;
+        c.state.vel.y = -2.0;
+        for _ in 0..(3.0 * 600.0) as usize {
+            c.step_standalone(1.0 / 600.0);
+            assert!(c.state.pos.y > rest - 0.015, "{:.3} m into the ground", rest - c.state.pos.y);
+        }
+        assert_eq!(c.state.phase, Phase::Flying, "{}", c.state.crash_reason);
+        assert!(c.state.on_ground && c.state.vel.length() < 0.05);
+    }
+
+    /// Low rates scale the sticks: the whoop leans less.
+    #[test]
+    fn low_rates_lean_the_whoop_less() {
+        let mut c = whoop_in_the_air();
+        c.high_rates = false;
+        c.sticks.roll = 1.0;
+        run(&mut c, 0.6);
+        assert!((attitude(&c).0 - 39.0).abs() < 5.0, "{:.0}", attitude(&c).0);
+    }
+
+    /// A rewind puts the flight controller's memory back too.
+    #[test]
+    fn the_whoop_flies_the_same_from_a_snapshot() {
+        let mut c = whoop_in_the_air();
+        (c.sticks.roll, c.sticks.yaw) = (0.7, 0.4);
+        run(&mut c, 0.3);
+        let snap = c.snapshot();
+        run(&mut c, 1.0);
+        let first = (c.state.pos, c.state.rot);
+        c.restore(&snap);
+        run(&mut c, 1.0);
+        assert_eq!((c.state.pos, c.state.rot), first);
     }
 }
