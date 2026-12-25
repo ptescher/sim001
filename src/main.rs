@@ -21,7 +21,8 @@
 //!   --aircraft ID                               which plane to fly (default t1s-ranger)
 //!   --map NAME                                  fly a real place from maps/NAME (see domains/visualization/mapbuild)
 //!   --scene valley|winter                       the Alpine Valley (with its ski village) in summer or in winter
-//!   --direct                                    with --ardupilot: start with the sticks flying (J toggles)
+//!   --direct                                    with --ardupilot: start with the sticks flying (J toggles);
+//!                                              the whoop: the sim's own small Betaflight, not the real one
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
 //!   --ap-port PORT                              with --ardupilot: the SITL's JSON physics port (default 9002)
 //!   --feed-size WxH                             with --feed: the sensor camera's picture (default 320x240)
@@ -39,6 +40,7 @@ mod acceptance;
 use visualization_engine::{camera, loading, mapgen, mesh_util, model, terrain, theme};
 mod ardupilot;
 mod betaflight;
+mod betaflight_sitl;
 mod feed;
 mod flight_computer;
 mod games;
@@ -197,6 +199,26 @@ fn main() {
         for i in 0..recreation_games::PILOTS.len() {
             let plane = ardupilot::Plane::Opponent(i);
             ardupilot::spawn_bridge(core.clone(), ardupilot::port_for(ap_port, plane), plane);
+        }
+    }
+
+    // The whoop flies on the real Betaflight, if it is built. The tests and `--direct` keep the sim's
+    // own small one, which runs in the sim's time.
+    let betaflight_build = betaflight_sitl::binary(root);
+    if params.betaflight.is_some() && !direct && !flag("--expect") {
+        let data = sitl::data_dir(root);
+        let base = std::fs::read_to_string(root.join("betaflight/air65.txt")).unwrap_or_default();
+        let pilot = std::fs::read_to_string(data.join(betaflight_sitl::PILOT_SETTINGS)).ok();
+        let settings = betaflight_sitl::settings(&base, pilot.as_deref());
+        if !betaflight_build.exists() {
+            println!(
+                "the whoop flies on the sim's own small Betaflight; betaflight/build_native.sh builds the real one"
+            );
+        } else {
+            match betaflight_sitl::start(&betaflight_build, &data.join("logs/betaflight"), &settings) {
+                Ok(running) => betaflight_sitl::fly(core.clone(), running),
+                Err(why) => eprintln!("{why}. The whoop flies on the sim's own small Betaflight."),
+            }
         }
     }
 
@@ -389,6 +411,7 @@ fn main() {
     }
     let exit = app.run();
     sitl::stop();
+    betaflight_sitl::stop();
     if matches!(exit, AppExit::Error(_)) {
         std::process::exit(1);
     }
@@ -481,8 +504,8 @@ fn sim_update(
     let mut c = sim.0.lock().unwrap();
     // On its own, the sim records its run as it goes, to rewind (see `replay`). With ArduPilot
     // the physics run in its lockstep and the pilot's inputs go straight to the sim.
-    let rec =
-        if c.ap.enabled { None } else { Some(recorder.get_or_insert_with(|| replay::Recorder::new(&c, PHYSICS_DT))) };
+    let own_time = c.ap.enabled || c.whoop_link.is_some();
+    let rec = if own_time { None } else { Some(recorder.get_or_insert_with(|| replay::Recorder::new(&c, PHYSICS_DT))) };
     let mut rec = rec;
     let mut put = |c: &mut sim::SimCore, i: replay::Input| match rec.as_deref_mut() {
         Some(r) => r.input(c, i),
@@ -501,6 +524,9 @@ fn sim_update(
     c.radio_arm = input.radio_arm;
     c.radio_mode = input.radio_mode;
     if whoop {
+        if let Some(link) = &mut c.whoop_link {
+            link.aux = input.radio_aux;
+        }
         for i in betaflight::follow(&c, input.radio_aux, *had_radio) {
             put(&mut c, i);
         }
@@ -522,14 +548,16 @@ fn sim_update(
             }
             Action::ApArm if whoop_keys => {
                 // B is a push button: a try that was refused starts again from off.
-                let on = !c.armed;
+                // The real Betaflight sees the switch only as the channels go to it: one move a press.
+                let linked = c.whoop_link.is_some();
+                let on = if linked { !c.arm_switch } else { !c.armed };
                 put(&mut c, replay::Input::ArmSwitch(false));
                 if on {
                     put(&mut c, replay::Input::ArmSwitch(true));
                 }
             }
             Action::Mode if whoop_keys => {
-                let next = betaflight::next_mode(c.mode);
+                let next = betaflight::next_mode(c.wanted_mode());
                 put(&mut c, replay::Input::Mode(next));
             }
             Action::ApArm | Action::Mode if whoop => {
@@ -541,8 +569,8 @@ fn sim_update(
                 put(&mut c, replay::Input::Mode(next));
             }
             Action::Rewind => {
-                input.notice = if c.ap.enabled {
-                    "Rewind works without ArduPilot (not yet with it)".into()
+                input.notice = if own_time {
+                    "Rewind works without ArduPilot or Betaflight (not yet with them)".into()
                 } else {
                     "Back 10 s".into()
                 };
@@ -605,8 +633,8 @@ fn sim_update(
         *acc = 0.0;
     }
 
-    if c.ap.enabled {
-        // Physics is stepped in lockstep by the ArduPilot bridge thread.
+    if own_time {
+        // Physics is stepped by the ArduPilot bridge's thread, or Betaflight's.
         return;
     }
     if c.paused {

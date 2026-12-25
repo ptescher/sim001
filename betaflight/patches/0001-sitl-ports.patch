@@ -1,0 +1,56 @@
+diff --git a/src/main/drivers/serial_tcp.c b/src/main/drivers/serial_tcp.c
+index a922cc7..bea1473 100644
+--- a/src/main/drivers/serial_tcp.c
++++ b/src/main/drivers/serial_tcp.c
+@@ -38,7 +38,9 @@
+ #include "io/serial.h"
+ #include "serial_tcp.h"
+ 
+-#define BASE_PORT 5760
++// UART n listens on this port + n (--tcp-port)
++extern int sitlTcpBasePort;
++#define BASE_PORT sitlTcpBasePort
+ 
+ static const struct serialPortVTable tcpVTable; // Forward
+ static tcpPort_t tcpSerialPorts[SERIAL_PORT_COUNT];
+diff --git a/src/platform/SIMULATOR/sitl.c b/src/platform/SIMULATOR/sitl.c
+index a24de36..6e1093c 100644
+--- a/src/platform/SIMULATOR/sitl.c
++++ b/src/platform/SIMULATOR/sitl.c
+@@ -202,10 +202,12 @@ static void gpxTrackClose(void)
+     }
+ }
+ 
+-#define PORT_PWM_RAW    9001    // Out
+-#define PORT_PWM        9002    // Out
+-#define PORT_STATE      9003    // In
+-#define PORT_RC         9004    // In
++static int udpBasePort = 9001;  // --udp-port
++int sitlTcpBasePort = 5760;     // --tcp-port: UART n is this + n
++#define PORT_PWM_RAW    (udpBasePort)        // Out
++#define PORT_PWM        (udpBasePort + 1)    // Out
++#define PORT_STATE      (udpBasePort + 2)    // In
++#define PORT_RC         (udpBasePort + 3)    // In
+ 
+ int targetParseArgs(int argc, char * argv[])
+ {
+@@ -218,6 +220,8 @@ int targetParseArgs(int argc, char * argv[])
+ #ifdef CONFIG_IN_FILE
+             printf("  --config <file>    Load CLI config file, save to EEPROM, and exit\n");
+ #endif
++            printf("  --udp-port <port>  First of the four simulator ports (default: %d)\n", udpBasePort);
++            printf("  --tcp-port <port>  UART n listens on this port + n (default: %d)\n", sitlTcpBasePort);
+             printf("  --gpx              Write GPS track to sitl_track.gpx\n");
+             printf("  --help, -h         Show this help message\n");
+             exit(0);
+@@ -228,6 +232,10 @@ int targetParseArgs(int argc, char * argv[])
+         } else if (strcmp(argv[i], "--ip") == 0 && i + 1 < argc) {
+             strncpy(simulator_ip, argv[++i], sizeof(simulator_ip) - 1);
+             simulator_ip[sizeof(simulator_ip) - 1] = '\0';
++        } else if (strcmp(argv[i], "--udp-port") == 0 && i + 1 < argc) {
++            udpBasePort = atoi(argv[++i]);
++        } else if (strcmp(argv[i], "--tcp-port") == 0 && i + 1 < argc) {
++            sitlTcpBasePort = atoi(argv[++i]);
+         } else if (strcmp(argv[i], "--gpx") == 0) {
+             gpxEnabled = true;
+         } else {

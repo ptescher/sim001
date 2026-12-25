@@ -1,10 +1,12 @@
-# The BETAFPV Air65 II, flown by the sim's own small Betaflight (src/betaflight.rs).
+# The BETAFPV Air65 II. These tests fly it on the sim's own small Betaflight (src/betaflight.rs), in the
+# sim's time. The real one (src/betaflight_sitl.rs) has a test of its own there.
 # Run with `--aircraft air65 --expect`: no ArduPilot, so it runs as fast as the plain T1-S.
 
 Section: Flying a whoop
   The BETAFPV Air65 II is a tiny whoop: a quadcopter 65 mm across, with a guard round each
   propeller and one battery cell. It weighs about 25 g with a 300 mAh battery. Its flight
-  controller is [[Betaflight]], which the sim has built in. It does not need ArduPilot.
+  controller is [[Betaflight]]. It does not need ArduPilot. The sim runs the real Betaflight if
+  you build it: see [[The Air65 II and Betaflight]]. If not, the sim uses a small one of its own.
 
   Fly it with a radio, and use the sim to practise for the real whoop. The radio connects as a
   USB joystick: see [[Setting up your radio]]. Start with [[Your first whoop flight]].

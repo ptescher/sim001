@@ -79,7 +79,7 @@ pub fn follow(c: &SimCore, aux: Option<AuxChannels>, had_radio: bool) -> Vec<Inp
     match aux {
         Some(aux) => {
             // The mode first: it arms in the mode that the switch shows.
-            if mode(aux.ch6) != c.mode {
+            if mode(aux.ch6) != c.wanted_mode() {
                 inputs.push(Input::Mode(mode(aux.ch6)));
             }
             if arm_switch(aux.ch5) != c.arm_switch {

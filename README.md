@@ -9,7 +9,7 @@ SIM001 is a Bevy 0.20 flight simulator for practising with small FPV planes. It 
 
 ## Run
 
-There are two planes (`--aircraft`):
+Choose what to fly with `--aircraft`:
 
 - **`t1s-vtol`, the default:** the T1-S VTOL, with two tilt-rotors and a rear rotor, and a flight controller. ArduPilot flies it. The sim starts ArduPilot for itself, so this is all it takes (B arms, N picks the next mode, QHOVER is the first):
 
@@ -23,6 +23,13 @@ There are two planes (`--aircraft`):
 
   ```bash
   cd domains/teleoperation/console && cargo run --release -- --station
+  ```
+
+- **`air65`:** the BETAFPV Air65 II, a 25 g tiny whoop on Betaflight. Build the real Betaflight once; without it the sim uses a small one of its own:
+
+  ```bash
+  betaflight/build_native.sh                                # once: builds Betaflight's SITL into .betaflight/
+  cargo run --release --bin sim001 -- --aircraft air65
   ```
 
 - **`t1s-ranger`:** the plain T1-S. It has only a receiver and two ESCs, no flight controller, so it has no ArduPilot, no console and one flight mode (MANUAL). Fly it from the keyboard or a radio:
