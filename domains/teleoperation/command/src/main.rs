@@ -41,6 +41,7 @@ towers_app [options]
   --spectate         watch the whole game, with no fog (with --serve, both teams are computer commanders)
   --fly TEAM:N       fly drone N of TEAM (blue:2 is the second Blue drone, a winged one) from its cockpit, in a
                      game of its own where a computer commands each team; the game stops when the cockpit closes
+  --tx15-serial DEV  with --fly: a radio on its USB cable in serial mode (its sticks, and its telemetry)
   --place PLACE      with --serve or --fly: where the game is played: valley (the valley of Towers, the
                      default), alpine or alpine-winter (the Alpine Valley in summer or in winter, where
                      the towers and both bases are somewhere new each game, found by scouting)
@@ -62,7 +63,7 @@ towers_app [options]
 
 /// `--fly`: starts a game of two computer commanders on a free port, flies drone `fly` from the
 /// cockpit, and stops the game when the cockpit closes. Returns the exit code.
-fn fly_game(fly: &str, speedup: &str, rules: &recreation_towers::Rules) -> i32 {
+fn fly_game(fly: &str, speedup: &str, rules: &recreation_towers::Rules, radio: Option<&String>) -> i32 {
     if let Err(e) = server::build(true) {
         eprintln!("{e}");
         return 2;
@@ -78,7 +79,7 @@ fn fly_game(fly: &str, speedup: &str, rules: &recreation_towers::Rules) -> i32 {
         }
     };
     println!("game server started ({}); its log is logs/towers/server.log", args.join(" "));
-    let code = match server::fly(fly, Some(&port), rules) {
+    let code = match server::fly(fly, Some(&port), rules, radio) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
@@ -116,7 +117,12 @@ fn main() {
     });
     // A pilot's game: a computer commands each team, and the cockpit is the only window.
     if let Some(fly) = arg("--fly") {
-        std::process::exit(fly_game(&fly, arg("--speedup").as_deref().unwrap_or("1"), &rules));
+        std::process::exit(fly_game(
+            &fly,
+            arg("--speedup").as_deref().unwrap_or("1"),
+            &rules,
+            arg("--tx15-serial").as_ref(),
+        ));
     }
     if expect && arg("--platform").is_some_and(|p| p == "field") {
         let suite = args

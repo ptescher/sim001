@@ -8,6 +8,9 @@ description = "Aviation domain: the simulated flight computer between a TX15 on 
 aviation_crsf = { path = "../crsf" }
 illustration_theme = { path = "../../illustration/theme" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 communication_telemetry = { path = "../../communication/telemetry" }
 expectation_harness.workspace = true

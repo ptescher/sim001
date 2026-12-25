@@ -745,6 +745,7 @@ dependencies = [
  "expectation_harness",
  "expectation_story",
  "illustration_theme",
+ "libc",
  "mavlink",
 ]
 
@@ -8121,6 +8122,7 @@ dependencies = [
 name = "recreation_towers_view"
 version = "0.1.0"
 dependencies = [
+ "aviation_computer",
  "bevy",
  "glam",
  "recreation_towers",

@@ -163,6 +163,10 @@ pub struct SimCore {
     /// With a flight computer on a UART (`--flight-computer`): the radio channels it gives
     /// ArduPilot, in µs. They replace the sticks, the keyboard and the USB controller.
     pub uart_rc: Option<[u16; 16]>,
+    /// A radio is plugged in on its serial line and has not sent any channels yet.
+    pub uart_quiet: bool,
+    /// What comes on the UART are the pilot's own controls, from the stand-in for a radio (`--radio`).
+    pub uart_stand_in: bool,
     /// The whoop flies on the real Betaflight (see `betaflight_sitl`).
     pub whoop_link: Option<betaflight_sitl::Link>,
     pub state: FlightState,
@@ -357,6 +361,8 @@ impl SimCore {
             radio_arm: None,
             radio_mode: None,
             uart_rc: None,
+            uart_quiet: false,
+            uart_stand_in: false,
             whoop_link: None,
             last_wind: Vec3::ZERO,
             ap: ArduPilotLink {

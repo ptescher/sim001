@@ -104,7 +104,7 @@ index a391e10..3480706 100644
  bool tcpIsStart(void);
  bool* tcpGetUsed(void);
 diff --git a/src/platform/SIMULATOR/sitl.c b/src/platform/SIMULATOR/sitl.c
-index 6e1093c..e8ce762 100644
+index 6e1093c..1139ab6 100644
 --- a/src/platform/SIMULATOR/sitl.c
 +++ b/src/platform/SIMULATOR/sitl.c
 @@ -27,6 +27,7 @@
@@ -140,7 +140,19 @@ index 6e1093c..e8ce762 100644
          } else if (strcmp(argv[i], "--gpx") == 0) {
              gpxEnabled = true;
          } else {
-@@ -563,6 +568,10 @@ static void* tcpThread(void* data)
+@@ -287,6 +292,11 @@ static void updateState(const fdm_packet* pkt)
+     static double last_timestamp = 0; // in seconds
+     static uint64_t last_realtime = 0; // in uS
+ 
++    // This thread starts before the sensors do: a packet that comes earlier has nowhere to go.
++    if (!virtualGyroDev || !virtualAccDev) {
++        return;
++    }
++
+     const uint64_t realtime_now = micros64_real();
+     if (!last_realtime || realtime_now > last_realtime + 500*1e3) { // 500ms timeout
+         last_timestamp = pkt->timestamp;
+@@ -563,6 +573,10 @@ static void* tcpThread(void* data)
      dyad_setUpdateTimeout(0.01f);
  
      while (workerRunning) {
@@ -151,3 +163,50 @@ index 6e1093c..e8ce762 100644
          dyad_update();
      }
  
+@@ -684,28 +698,42 @@ uint64_t millis64_real(void)
+     return 1.0e3*((ts.tv_sec + (ts.tv_nsec*1.0e-9)) - (start_time.tv_sec + (start_time.tv_nsec*1.0e-9)));
+ }
+ 
++// The UDP threads ask for the time too. Without the lock, a thread that is interrupted here takes a
++// time from before `last`: the difference wraps, and the clock is centuries ahead from then on.
++static pthread_mutex_t clockLock = PTHREAD_MUTEX_INITIALIZER;
++
+ uint64_t micros64(void)
+ {
+     static uint64_t last = 0;
+     static uint64_t out = 0;
+-    uint64_t now = nanos64_real();
++
++    pthread_mutex_lock(&clockLock);
++    const uint64_t now = nanos64_real();
+ 
+     out += (now - last) * simRate;
+     last = now;
+ 
+-    return out / 1000;
++    const uint64_t result = out / 1000;
++    pthread_mutex_unlock(&clockLock);
++
++    return result;
+ }
+ 
+ uint64_t millis64(void)
+ {
+     static uint64_t last = 0;
+     static uint64_t out = 0;
+-    uint64_t now = nanos64_real();
++
++    pthread_mutex_lock(&clockLock);
++    const uint64_t now = nanos64_real();
+ 
+     out += (now - last) * simRate;
+     last = now;
+ 
+-    return out / (1000 * 1000);
++    const uint64_t result = out / (1000 * 1000);
++    pthread_mutex_unlock(&clockLock);
++
++    return result;
+ }
+ 
+ uint32_t micros(void)

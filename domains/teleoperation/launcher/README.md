@@ -12,7 +12,7 @@ cargo run --release        # at the root: the launcher is the root's own program
 - **Docs:** renders the manual from the specs and the last saved results (`expectation docs`), opens it, or re-runs the tests first (`cargo run --release -p sim001_tasks -- docs --no-sitl`).
 - **Log:** the output of the one program running. Stop (or closing the launcher) ends it and everything it started. The SITL Docker container, if the station started one, is left to the station.
 
-A radio with USB Serial (VCP) set to LUA shows up as a serial device, not a joystick. The launcher finds it (`/dev/cu.usbmodem…`, named by its USB product name) and lists it under Controllers. With ArduPilot, **TX15 on serial** (on by default when one is found) starts the station with `--tx15-serial`, or the sim alone with `--flight-computer`, on that device, so the sticks, the telemetry and the console's MAVLink go through the radio.
+A radio with USB Serial (VCP) set to LUA shows up as a serial device, not a joystick. The launcher finds it (`/dev/cu.usbmodem…`, named by its USB product name) and lists it under Controllers. **TX15 on serial** (on by default when one is found) starts the station or the Towers cockpit with `--tx15-serial`, or the sim alone with `--flight-computer`, on that device, so the sticks, the telemetry and the console's MAVLink go through the radio.
 
 ## In an app bundle
 
