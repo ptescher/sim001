@@ -1,5 +1,5 @@
 Feature: Views
-  C selects the next of three views: [[line of sight]] from the pilot box, [[chase]] from
+  The sim starts in line of sight, for all aircraft. C selects the next of three views: [[line of sight]] from the pilot box, [[chase]] from
   behind the plane, and [[FPV]] through its nose camera. The CAM line on the HUD shows the
   view. In line of sight, auto-zoom keeps the plane at a good size on the screen when it
   flies away. Z turns auto-zoom off and on.

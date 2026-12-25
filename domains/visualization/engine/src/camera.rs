@@ -48,12 +48,20 @@ pub fn knob_view(k: f32) -> CamMode {
     }
 }
 
+/// The view the radio's view knob picks now, if somebody turned it to another third. Where it
+/// stands when the radio is plugged in picks nothing.
+fn knob_turned(last: &mut Option<CamMode>, knob: Option<f32>) -> Option<CamMode> {
+    let now = knob.map(knob_view);
+    let before = std::mem::replace(last, now);
+    now.filter(|v| before.is_some_and(|b| b != *v))
+}
+
 #[derive(Resource)]
 pub struct CamState {
     pub mode: CamMode,
     pub auto_zoom: bool,
-    /// The view the radio's view knob last picked: the knob only changes the view when it moves
-    /// to another third, so C still works.
+    /// Where the radio's view knob was last: it only changes the view when it moves to another
+    /// third, so C still works (see `knob_turned`).
     knob_view: Option<CamMode>,
     chase_pos: Vec3,
     fov: f32,
@@ -533,13 +541,8 @@ pub fn update_camera(
     if std::mem::take(&mut input.toggle_auto_zoom) {
         cs.auto_zoom = !cs.auto_zoom;
     }
-    match input.view_knob.map(knob_view) {
-        Some(v) if cs.knob_view != Some(v) => {
-            cs.knob_view = Some(v);
-            cs.mode = v;
-        }
-        None => cs.knob_view = None,
-        _ => {}
+    if let Some(v) = knob_turned(&mut cs.knob_view, input.view_knob) {
+        cs.mode = v;
     }
     let (pos, rot) = scene.vehicles[0].as_ref().map_or((Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY), |p| (p.pos, p.rot));
     // The whoop is a tenth of the planes' size: the cameras sit closer to it.
@@ -875,6 +878,19 @@ mod tests {
         assert_eq!(View::parse("1,2,3,4,5,6,30").unwrap().fov, 30.0);
         assert_eq!(View::parse("1,2,3"), None);
         assert_eq!(View::parse("a,b,c,d,e,f"), None);
+    }
+
+    /// The sim starts in the pilot's view, wherever P2 was left; only turning it changes the view.
+    #[test]
+    fn a_view_knob_that_nobody_turned_leaves_the_view() {
+        let mut last = None;
+        assert_eq!(knob_turned(&mut last, Some(1.0)), None, "plugged in, all the way up");
+        assert_eq!(knob_turned(&mut last, Some(0.9)), None, "the same third");
+        assert_eq!(knob_turned(&mut last, Some(0.5)), Some(CamMode::Chase));
+        assert_eq!(knob_turned(&mut last, Some(0.5)), None, "so that C still works");
+        assert_eq!(knob_turned(&mut last, None), None, "unplugged");
+        assert_eq!(knob_turned(&mut last, Some(1.0)), None, "plugged in again");
+        assert_eq!(knob_turned(&mut last, Some(0.0)), Some(CamMode::LineOfSight));
     }
 
     #[test]
