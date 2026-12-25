@@ -63,32 +63,6 @@ P1 zooms the line-of-sight camera. P2 picks the view. Throttle is absolute, as o
 
 For the screen and the colours of the radio, there are two EdgeTX themes, SIM001 Night and SIM001 Day, in `domains/teleoperation/edgetx/THEMES`. Copy the folders to the `THEMES` folder of the SD card, and choose one under Radio Settings, Themes.
 
-### The models on the radio
-
-There is one model for each aircraft, in `domains/teleoperation/edgetx/MODELS`:
-
-| Model | File | Arm | CH8, buttons 1 to 6 |
-| --- | --- | --- | --- |
-| T1S VTOL | `t1s-vtol.yml` | SE | QHOVER, QLOITER, FBWA, CRUISE, AUTO, QRTL |
-| T2 Cruza | `t2-cruza.yml` | SE | The same |
-| Seeker 3 | `seeker3.yml` | SE | QHOVER, QLOITER, GUIDED, AUTO, QRTL, QLAND |
-| T1S Ranger | `t1s-ranger.yml` | SE | MANUAL, FBWA, CRUISE, AUTO, RTL, LOITER |
-| Air65 II | `air65.yml` | SA | None. CH6 is the mode. |
-
-Each model has these screens and alerts:
-
-- The first view shows the battery and the time armed. The Air65 II also shows the flight mode. The top bar shows the link quality (RQly).
-- The last view is the *SIM001FC* widget, which connects the radio to the sim on the serial line. The planes have a view of the channels before it.
-- While the aircraft is armed, the radio says *low battery* below 3.5 V a cell, and *critical low battery* below 3.3 V. It warns when the link quality is below 70 %.
-
-The *Air65 II* model is for a beginner: it locks CH6 in ANGLE, the rates are 70 %, and the throttle stops at 80 %. To use SB for the mode, open *Mixes*, and set the source of CH6 to SB and its weight to 100.
-
-If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. If your model has another name, add `--as "Air65 II=My whoop"`.
-
-You can also copy a model by hand. EdgeTX lists only the files named `model` and a number, so give the copy a name that is free, for example `model7.yml`.
-
-To change the settings of the real Air65 II from the radio, install the [Betaflight scripts](https://github.com/betaflight/betaflight-tx-lua-scripts/releases/tag/1.8.0) (1.8.0 or newer, for the screen of the TX15). They are not in this repository.
-
 ### The Air65 II with the radio
 
 The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the model that you fly the real one with, not *T1S VTOL*: that model has other switches on these channels. The right stick sets the lean, and the left stick sets the throttle and the yaw.
@@ -146,6 +120,32 @@ The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the m
 **Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
 
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
+
+### The models on the radio
+
+There is one model for each aircraft, in `domains/teleoperation/edgetx/MODELS`:
+
+| Model | File | Arm | CH8, buttons 1 to 6 |
+| --- | --- | --- | --- |
+| T1S VTOL | `t1s-vtol.yml` | SE | QHOVER, QLOITER, FBWA, CRUISE, AUTO, QRTL |
+| T2 Cruza | `t2-cruza.yml` | SE | The same |
+| Seeker 3 | `seeker3.yml` | SE | QHOVER, QLOITER, GUIDED, AUTO, QRTL, QLAND |
+| T1S Ranger | `t1s-ranger.yml` | SE | MANUAL, FBWA, CRUISE, AUTO, RTL, LOITER |
+| Air65 II | `air65.yml` | SA | None. CH6 is the mode. |
+
+Each model has these screens and alerts:
+
+- The first view shows the battery and the time armed. The Air65 II also shows the flight mode. The top bar shows the link quality (RQly).
+- The last view is the *SIM001FC* widget, which connects the radio to the sim on the serial line. The planes have a view of the channels before it.
+- While the aircraft is armed, the radio says *low battery* below 3.5 V a cell, and *critical low battery* below 3.3 V. It warns when the link quality is below 70 %.
+
+The *Air65 II* model is for a beginner: it locks CH6 in ANGLE, the rates are 70 %, and the throttle stops at 80 %. To use SB for the mode, open *Mixes*, and set the source of CH6 to SB and its weight to 100.
+
+If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. If your model has another name, add `--as "Air65 II=My whoop"`.
+
+You can also copy a model by hand. EdgeTX lists only the files named `model` and a number, so give the copy a name that is free, for example `model7.yml`.
+
+To change the settings of the real Air65 II from the radio, install the [Betaflight scripts](https://github.com/betaflight/betaflight-tx-lua-scripts/releases/tag/1.8.0) (1.8.0 or newer, for the screen of the TX15). They are not in this repository.
 
 ## The commander app of Towers
 
