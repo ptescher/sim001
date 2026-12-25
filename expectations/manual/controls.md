@@ -63,6 +63,22 @@ P1 zooms the line-of-sight camera. P2 picks the view. Throttle is absolute, as o
 
 For the screen and the colours of the radio, there are two EdgeTX themes, SIM001 Night and SIM001 Day, in `domains/teleoperation/edgetx/THEMES`. Copy the folders to the `THEMES` folder of the SD card, and choose one under Radio Settings, Themes.
 
+### The radio on its serial line, with telemetry
+
+A USB joystick only sends the sticks. On its serial line, the TX15 sends the sticks and also gets telemetry from the sim: the mode, armed or not, the battery and the attitude. It works with every aircraft in the sim, with the ground station, and in the cockpit of Towers.
+
+The *SIM001FC* widget does the work on the radio. A radio without it on the model sends nothing.
+
+1. Plug the radio in as USB storage. Copy the folder `domains/teleoperation/edgetx/WIDGETS/SIM001FC` to the `WIDGETS` folder of its SD card.
+2. On the radio, set *USB Serial (VCP)* to *LUA* in the hardware settings.
+3. Do this for each model that you fly: open *Screen setup*, and choose *SIM001FC* for a zone of a main view.
+4. Plug the radio in, and choose the serial port (*VCP*) when EdgeTX asks.
+5. In the launcher, *TX15 ON SERIAL* is on. Press LAUNCH.
+
+The second line of the HUD says *Radio on its serial line* when the sticks arrive. If the radio sends no sticks, the HUD says so, and the keyboard flies until it does. When the radio has sent its sticks and then stops, the autopilot sees a lost radio, as in the air.
+
+Before you fly, move the right stick forward. The dot in the right box on the HUD must go up.
+
 ### The Air65 II with the radio
 
 The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the model that you fly the real one with, not *T1S VTOL*: that model has other switches on these channels. The right stick sets the lean, and the left stick sets the throttle and the yaw.
@@ -93,18 +109,22 @@ The word in the corner says where the mode is from:
 | SIM | What the sim reports on the serial line |
 | SWITCHES | What the radio sends on CH6. In USB joystick mode the sim cannot report to the radio. |
 
-#### Telemetry from the sim
-
-On its serial line the radio gets telemetry from the sim, as it does from the real whoop: the mode, armed or not, the battery and the attitude. The sticks reach the sim less often than in USB joystick mode, so use the joystick to practise.
-
-1. Add a second main view to the model, with the *SIM001FC* widget in it (`WIDGETS/SIM001FC`).
-2. On the radio, set *USB Serial (VCP)* to *LUA* in the hardware settings.
-3. Plug the radio in, and choose the serial port (*VCP*) when EdgeTX asks.
-4. In the launcher, choose the Air65 II. *TX15 ON SERIAL* is on. Press LAUNCH.
-
 #### Check the sticks
 
 Before you fly, lean the right stick forward with the whoop on the ground. The dot in the right box on the HUD must go up. If it goes down, do step 2 again.
+
+### The Air65 II and Betaflight
+
+The sim can fly the Air65 II with the real Betaflight (2026.12.2), as a program on your computer. Then the arming rules, the modes, the PID loop and the rates are Betaflight's own. The motors, the battery and the air are the sim's.
+
+1. In the folder of the repository, run `betaflight/build_native.sh` once. It takes about a minute.
+2. Start the launcher and choose the Air65 II. The line above LAUNCH says *Betaflight built*. Press LAUNCH.
+
+The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the middle of the screen gives Betaflight's reason. With Betaflight you cannot rewind the flight, and the high and low rates of the sim do nothing.
+
+**Use the settings of your own whoop.** Connect the real whoop to Betaflight Configurator, open the *CLI* tab, enter `diff all`, and save the text as `betaflight-air65.txt`. Put the file in the folder of the repository, or for the app in `~/Library/Application Support/SIM001`. The sim takes the PIDs, the filters, the rates and the switches from it when it starts. It leaves out what belongs to the real board, such as pins, ports and the motor protocol.
+
+**Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
 
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
 

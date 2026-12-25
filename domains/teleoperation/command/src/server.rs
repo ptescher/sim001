@@ -229,24 +229,27 @@ pub fn fly_server_args(seat_port: Option<&String>, speedup: &str, place: &[Strin
 }
 
 /// `--fly`: the cockpit's arguments. Its window is the pilot's screen, so it is not hidden.
-pub fn cockpit_args(fly: &str, seat_port: Option<&String>, rules: &Rules) -> Vec<String> {
+pub fn cockpit_args(fly: &str, seat_port: Option<&String>, rules: &Rules, radio: Option<&String>) -> Vec<String> {
     let mut args = vec!["--fly".to_string(), fly.to_string()];
     if let Some(port) = seat_port {
         args.extend(["--server".to_string(), format!("127.0.0.1:{port}")]);
     }
     args.extend(view_place(rules));
+    if let Some(device) = radio {
+        args.extend(["--tx15-serial".to_string(), device.clone()]);
+    }
     args
 }
 
 /// `--fly`: runs the cockpit until its window closes. The game stops with it (the caller drops
 /// the server). Its output goes to `logs/towers/cockpit.log`.
-pub fn fly(fly: &str, seat_port: Option<&String>, rules: &Rules) -> Result<(), String> {
+pub fn fly(fly: &str, seat_port: Option<&String>, rules: &Rules, radio: Option<&String>) -> Result<(), String> {
     let program = place().program("towers_view").0;
     let logs = place().logs();
     let log = std::fs::File::create(logs.join("cockpit.log")).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let status = Command::new(&program)
-        .args(cockpit_args(fly, seat_port, rules))
+        .args(cockpit_args(fly, seat_port, rules, radio))
         // The sim's keys, radio and gamepad mapping.
         .env("SIM001_CONTROLS", place().controls())
         .stdout(Stdio::from(log))
@@ -295,7 +298,7 @@ mod place_tests {
         let port = "5960".to_string();
         let server = fly_server_args(Some(&port), "1", &place);
         assert!(server.windows(4).any(|w| w == place.as_slice()), "{server:?}");
-        let cockpit = cockpit_args("blue:2", Some(&port), &rules);
+        let cockpit = cockpit_args("blue:2", Some(&port), &rules, None);
         assert!(cockpit.windows(2).any(|w| w[0] == "--place" && w[1] == "alpine-winter"), "{cockpit:?}");
         let view = view_args(Some(&port), &rules);
         assert!(view.windows(2).any(|w| w[0] == "--place" && w[1] == "alpine-winter"), "{view:?}");
@@ -303,7 +306,7 @@ mod place_tests {
         let valley = game_rules(None, None).unwrap();
         assert_eq!(valley, Rules::default());
         assert!(place_args(&valley).is_empty());
-        assert!(!cockpit_args("blue:2", None, &valley).contains(&"--place".to_string()));
+        assert!(!cockpit_args("blue:2", None, &valley, None).contains(&"--place".to_string()));
         assert!(game_rules(Some("moon"), None).is_err());
     }
 
@@ -341,7 +344,13 @@ mod fly_tests {
 
     #[test]
     fn the_cockpit_takes_the_pilots_seat_on_the_apps_server_in_a_window_of_its_own() {
-        let args = cockpit_args("blue:2", Some(&"5960".to_string()), &recreation_towers::Rules::default());
+        let args = cockpit_args(
+            "blue:2",
+            Some(&"5960".to_string()),
+            &recreation_towers::Rules::default(),
+            Some(&"/dev/tx".into()),
+        );
+        assert!(args.windows(2).any(|w| w == ["--tx15-serial", "/dev/tx"]), "{args:?}");
         assert!(args.windows(2).any(|w| w[0] == "--fly" && w[1] == "blue:2"), "{args:?}");
         assert!(args.windows(2).any(|w| w[0] == "--server" && w[1] == "127.0.0.1:5960"), "{args:?}");
         assert!(!args.iter().any(|a| a == "--hidden"), "the cockpit is the pilot's screen: {args:?}");

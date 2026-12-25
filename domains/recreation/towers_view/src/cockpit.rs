@@ -17,6 +17,7 @@
 //! and the radio as `controls.cfg` has it (F2 learns it, as in the sim). A radio wins over a
 //! gamepad, and a controller's sticks add to the keys.
 
+use crate::serial::{self, Radio, State};
 use bevy::prelude::*;
 use recreation_towers::seat::{Join, Mission, Sticks};
 use recreation_towers::{Order, Team};
@@ -78,7 +79,7 @@ struct MapTitle;
 #[derive(Component)]
 struct MapMark(usize);
 
-pub fn plugin(app: &mut App, fly: Fly, server: &str) {
+pub fn plugin(app: &mut App, fly: Fly, server: &str, radio: Option<String>) {
     let seat = Seat::connect(server, Join::Unit { team: fly.team, drone: fly.drone });
     let sticks = Arc::new(Mutex::new(Sticks::CENTRED));
     {
@@ -91,6 +92,12 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
             }
         });
     }
+    let on_line = Radio::default();
+    if let Some(device) = radio {
+        let seat = seat.clone();
+        serial::serve(device, on_line.clone(), move || seat.state().mission.clone());
+    }
+    app.insert_resource(on_line);
     app.insert_resource(visualization_pads::GcPads::new(std::env::args().any(|a| a == "--debug-input")))
         .add_plugins(InputPlugin)
         .insert_resource(Cockpit { seat, fly, sticks })
@@ -100,7 +107,7 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str) {
             (
                 log_frames,
                 read_sticks.after(InputSet),
-                show_controls.after(InputSet),
+                show_controls.after(read_sticks),
                 publish.before(EngineSet::Draw),
                 show,
                 show_map,
@@ -187,7 +194,10 @@ pub fn seat_sticks(s: InputSticks) -> Sticks {
     Sticks { roll: s.roll, pitch: s.pitch, throttle: s.throttle, yaw: s.yaw }.clamped()
 }
 
-fn read_sticks(input: Res<PilotInput>, cockpit: Res<Cockpit>) {
+fn read_sticks(mut input: ResMut<PilotInput>, cockpit: Res<Cockpit>, radio: Res<Radio>) {
+    if let State::Sticks([roll, pitch, throttle, yaw]) = *radio.0.lock().unwrap() {
+        input.sticks = InputSticks { roll, pitch, throttle, yaw };
+    }
     *cockpit.sticks.lock().unwrap() = seat_sticks(input.sticks);
 }
 
@@ -231,19 +241,26 @@ fn hud(mut commands: Commands) {
 
 /// The bottom line: what flies the drone (the keys, a gamepad or a radio) and the throttle, then
 /// the radio wizard's step or the last notice, else the keys.
-pub fn controls_text(input: &PilotInput) -> String {
-    let what = format!("{}   THROTTLE {:.0} %", input.source, input.sticks.throttle * 100.0);
+pub fn controls_text(input: &PilotInput, radio: State) -> String {
+    let source = match radio {
+        State::Sticks(_) => "Radio on its serial line",
+        _ => &input.source,
+    };
+    let what = format!("{source}   THROTTLE {:.0} %", input.sticks.throttle * 100.0);
     let then = match &input.wizard {
         Some(w) => w.message.clone(),
         None if !input.notice.is_empty() => input.notice.clone(),
+        None if radio == State::Silent => {
+            "The radio sends no sticks: put the SIM001FC widget on a screen of its model. The keys fly.".into()
+        }
         None => "W/S pitch   A/D roll   Q/E yaw   Shift/Ctrl throttle   F2 set up a radio".into(),
     };
     format!("{what}\n{then}")
 }
 
-fn show_controls(input: Res<PilotInput>, mut notice: Query<&mut Text, With<Notice>>) {
+fn show_controls(input: Res<PilotInput>, radio: Res<Radio>, mut notice: Query<&mut Text, With<Notice>>) {
     if let Ok(mut t) = notice.single_mut() {
-        let text = controls_text(&input);
+        let text = controls_text(&input, *radio.0.lock().unwrap());
         if t.0 != text {
             t.0 = text;
         }
@@ -468,7 +485,7 @@ fn show_map(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use glam::Vec2;
     use recreation_towers::{EdgeObs, Queued};
@@ -504,6 +521,7 @@ mod tests {
         let seat = Seat::connect("127.0.0.1:1", Join::Unit { team: Team::Blue, drone: 1 });
         let sticks = Arc::new(Mutex::new(Sticks::CENTRED));
         app.insert_resource(pads)
+            .init_resource::<Radio>()
             .insert_resource(PilotInput::load())
             .insert_resource(Cockpit { seat, fly: Fly { team: Team::Blue, drone: 1 }, sticks: sticks.clone() })
             .add_systems(Update, (visualization_pads::input::read_input, read_sticks).chain());
@@ -518,11 +536,14 @@ mod tests {
         let mut input = PilotInput::load();
         input.source = "Pro Controller".into();
         input.sticks.throttle = 0.42;
-        let t = controls_text(&input);
+        let t = controls_text(&input, State::NoRadio);
         assert!(t.contains("Pro Controller") && t.contains("THROTTLE 42 %"), "{t}");
         assert!(t.contains("F2"), "says how to set up a radio: {t}");
         input.notice = "Radio calibrated and saved".into();
-        assert!(controls_text(&input).contains("Radio calibrated and saved"));
+        assert!(controls_text(&input, State::NoRadio).contains("Radio calibrated and saved"));
+        input.notice.clear();
+        assert!(controls_text(&input, State::Silent).contains("SIM001FC"));
+        assert!(controls_text(&input, State::Sticks([0.0; 4])).starts_with("Radio on its serial line"));
     }
 
     #[test]
@@ -536,7 +557,7 @@ mod tests {
         assert_eq!((s.roll, s.pitch, s.yaw), (0.0, 0.0, 0.0), "the other sticks stay in the middle");
     }
 
-    fn mission(order: Option<Order>) -> Mission {
+    pub fn mission(order: Option<Order>) -> Mission {
         Mission {
             drone: 1,
             order,

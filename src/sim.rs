@@ -1,6 +1,6 @@
 //! Simulation core shared between the render thread and the ArduPilot bridge thread.
 
-use crate::{betaflight, terrain};
+use crate::{betaflight, betaflight_sitl, terrain};
 use bevy::math::Vec3;
 use recreation_games::pilot::Fbwa;
 use recreation_games::{Field, Kind, PILOTS, Radio, Session, Surroundings};
@@ -163,6 +163,12 @@ pub struct SimCore {
     /// With a flight computer on a UART (`--flight-computer`): the radio channels it gives
     /// ArduPilot, in µs. They replace the sticks, the keyboard and the USB controller.
     pub uart_rc: Option<[u16; 16]>,
+    /// A radio is plugged in on its serial line and has not sent any channels yet.
+    pub uart_quiet: bool,
+    /// What comes on the UART are the pilot's own controls, from the stand-in for a radio (`--radio`).
+    pub uart_stand_in: bool,
+    /// The whoop flies on the real Betaflight (see `betaflight_sitl`).
+    pub whoop_link: Option<betaflight_sitl::Link>,
     pub state: FlightState,
     pub obstacles: Vec<Obstacle>,
     pub sticks: Sticks,
@@ -313,7 +319,10 @@ impl SimCore {
             Input::Reset => self.reset(),
             Input::Recharge => self.state.recharge(),
             Input::Game(k) => self.toggle_game(*k),
-            Input::Mode(m) => self.mode = *m,
+            Input::Mode(m) => match &mut self.whoop_link {
+                Some(link) => link.wanted = Some(*m),
+                None => self.mode = *m,
+            },
             Input::ArmSwitch(on) => self.set_arm_switch(*on),
             Input::Rates(high) => self.high_rates = *high,
             Input::DiffThrust(on) => self.diff_thrust = *on,
@@ -352,6 +361,9 @@ impl SimCore {
             radio_arm: None,
             radio_mode: None,
             uart_rc: None,
+            uart_quiet: false,
+            uart_stand_in: false,
+            whoop_link: None,
             last_wind: Vec3::ZERO,
             ap: ArduPilotLink {
                 enabled: ap_enabled,
@@ -434,8 +446,13 @@ impl SimCore {
     /// Like Betaflight, it arms only as the
     /// switch goes on, with the throttle closed.
     pub fn set_arm_switch(&mut self, on: bool) {
-        self.armed = on && (self.armed || (!self.arm_switch && self.sticks.throttle < betaflight::CLOSED));
+        let was = self.arm_switch;
         self.arm_switch = on;
+        match &mut self.whoop_link {
+            // The real Betaflight decides, and says so.
+            Some(link) => link.blocked &= on,
+            None => self.armed = on && (self.armed || (!was && self.sticks.throttle < betaflight::CLOSED)),
+        }
     }
 
     /// The plane is thrown to fly. A quadcopter on Betaflight lifts itself off the ground.
@@ -463,6 +480,14 @@ impl SimCore {
         self.launch_hold = 0.0;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
         self.armed = false;
+        if let Some(link) = &mut self.whoop_link {
+            // A radio's switch counts again once it has been off; the B key's goes off by itself.
+            let radio = link.aux.is_some() || self.uart_rc.is_some();
+            self.arm_switch &= radio;
+            link.blocked = self.arm_switch;
+            // Betaflight feels every move: it is not carried through the air.
+            self.state.snap_to_hand();
+        }
     }
 
     /// Wind at a point: mean wind with a boundary-layer profile plus turbulence.
@@ -566,6 +591,14 @@ impl SimCore {
             hook(self, since);
             self.hook = Some(hook);
         }
+    }
+
+    /// A step on the real Betaflight's motor outputs (0..1, in its own order).
+    pub fn step_whoop(&mut self, motors: &[f32; 4], dt: f32) {
+        self.run_hook(dt);
+        let mut cmd = ActuatorCommands::default();
+        cmd.out[..4].copy_from_slice(motors);
+        self.step_physics(&cmd, dt);
     }
 
     /// Lockstep step driven by ArduPilot servo outputs.

@@ -1,12 +1,12 @@
 //! On-screen display: telemetry, warnings, stick gauges, help and controller debug.
 
 use crate::SharedSim;
-use crate::betaflight;
 use crate::camera::CamState;
 use crate::input::{Action, PilotInput, Profile};
 use crate::sim::{SimCore, wrap_deg};
 use crate::terrain;
 use crate::theme::{P, alpha, color, geometry};
+use crate::{betaflight, betaflight_sitl};
 use bevy::prelude::*;
 use simulation_physics::{self as physics, Phase};
 use visualization_engine::RenderSettings;
@@ -163,32 +163,51 @@ pub fn spawn_hud(commands: &mut Commands) {
 
 /// The top line for a quadcopter on Betaflight.
 fn whoop_line(c: &SimCore, beeper: bool) -> String {
+    // The real Betaflight has its own rates.
+    let on = match &c.whoop_link {
+        Some(link) if link.report().is_some() => "Betaflight",
+        Some(_) => "waiting for Betaflight",
+        None if c.high_rates => "high rates",
+        None => "low rates",
+    };
     format!(
-        "{} | {} | {} rates{}",
+        "{} | {} | {on}{}",
         c.mode.label(),
         if c.armed { "ARMED" } else { "DISARMED" },
-        if c.high_rates { "high" } else { "low" },
         if beeper { " | BEEPER" } else { "" }
     )
 }
 
-/// The radio on the whoop's serial line: `None` without one, else whether its channels arrive.
+/// The radio on the serial line: `None` without one, else whether its channels arrive.
 fn serial_line(c: &SimCore) -> Option<bool> {
-    let rc = c.params.betaflight.and(c.uart_rc.as_ref())?;
-    Some(betaflight::receive(rc).is_some())
+    if c.uart_quiet {
+        return Some(false);
+    }
+    c.uart_rc.filter(|_| !c.uart_stand_in).map(|rc| aviation_computer::plane_sticks(&rc).is_some())
 }
 
 /// What to do when the radio is on the line and says nothing.
-const QUIET: &str = "NO STICKS FROM THE RADIO\nPlug it in again and choose USB Joystick,\nor put the SIM001FC widget on this model's screen";
+const QUIET: &str = "NO STICKS FROM THE RADIO: THE KEYBOARD FLIES\nOn the radio, put the SIM001FC widget on a screen of this model\n(Model, Screen setup)";
 
 /// How to arm it, from where the switch and the throttle are.
-fn disarmed(c: &SimCore, radio: bool) -> &'static str {
+fn disarmed(c: &SimCore, radio: bool) -> String {
+    if let Some(link) = &c.whoop_link {
+        let why = match link.report() {
+            None => Some("Betaflight is starting"),
+            Some(r) => betaflight_sitl::refusal(r.refuses, radio),
+        };
+        return format!(
+            "DISARMED\n{}",
+            why.unwrap_or(if radio { "Arm with the arm switch (CH5)" } else { "Press B to arm" })
+        );
+    }
     match (radio, c.arm_switch, c.sticks.throttle < betaflight::CLOSED) {
         (_, _, false) => "DISARMED\nClose the throttle to arm",
         (true, true, _) => "DISARMED\nMove the arm switch (CH5) off, and on again",
         (true, false, _) => "DISARMED\nArm with the arm switch (CH5)",
         (false, ..) => "DISARMED\nPress B to arm",
     }
+    .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -268,7 +287,7 @@ pub fn update_hud(
         Some(Profile::Gamepad) => format!("Gamepad: {}", input.source),
         None => match serial_line(&c) {
             Some(true) => "Radio on its serial line".into(),
-            Some(false) => "Keyboard (the radio's serial line is quiet)".into(),
+            Some(false) => "Keyboard (the radio is on its serial line, but sends no sticks)".into(),
             None => "Keyboard (connect TX15/gamepad any time)".into(),
         },
     };
@@ -369,13 +388,21 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "ABOVE 120 m".into();
                 } else if beeper {
                     center = "BEEPER".into();
-                } else if serial_line(&c) == Some(false) && input.profile.is_none() && !c.armed {
-                    center = QUIET.into();
                 } else if c.params.betaflight.is_some() && !c.armed {
-                    center = disarmed(&c, input.radio_aux.is_some()).into();
+                    center = disarmed(&c, input.radio_aux.is_some());
                 }
             }
         }
+    }
+    let armed = c.armed || c.ap.vehicle().is_some_and(|(armed, _)| armed);
+    if c.uart_quiet
+        && input.profile.is_none()
+        && input.wizard.is_none()
+        && !armed
+        && s.phase != Phase::Crashed
+        && s.vel.length() < 0.5
+    {
+        center = if s.phase == Phase::Held { format!("{center}\n\n{QUIET}") } else { QUIET.into() };
     }
     **texts.p1() = Text::new(center);
 
@@ -423,14 +450,34 @@ mod tests {
         assert_eq!(whoop_line(&c, true), "ANGLE | ARMED | high rates | BEEPER");
     }
 
+    /// On the real Betaflight the HUD says so, and gives Betaflight's own reason for not arming.
+    #[test]
+    fn the_hud_gives_betaflights_reason_for_not_arming() {
+        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
+        c.whoop_link = Some(Default::default());
+        assert_eq!(whoop_line(&c, false), "ANGLE | DISARMED | waiting for Betaflight");
+        assert!(disarmed(&c, true).contains("Betaflight is starting"));
+        let report = |refuses| betaflight_sitl::Report { armed: false, mode: crate::sim::FlightMode::Horizon, refuses };
+        c.whoop_reports(report(1 << 8));
+        assert_eq!(whoop_line(&c, false), "HORIZON | DISARMED | Betaflight");
+        assert!(disarmed(&c, true).contains("not level"));
+        c.whoop_reports(report(0));
+        assert!(disarmed(&c, true).contains("Arm with") && disarmed(&c, false).contains("Press B"));
+    }
+
     /// A radio plugged in as a serial port that sends no channels is not a missing radio.
     #[test]
     fn a_quiet_serial_line_is_told_from_no_radio() {
         let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
         assert_eq!(serial_line(&c), None);
-        c.uart_rc = Some(aviation_computer::FlightComputer::new().channels(0.0));
+        c.uart_quiet = true;
         assert_eq!(serial_line(&c), Some(false));
+        c.uart_quiet = false;
         c.uart_rc = Some([1000; 16]);
         assert_eq!(serial_line(&c), Some(true));
+        c.uart_rc = Some(aviation_computer::FlightComputer::new().channels(0.0));
+        assert_eq!(serial_line(&c), Some(false), "lost");
+        c.uart_stand_in = true;
+        assert_eq!(serial_line(&c), None, "the tests' stand-in is the keyboard");
     }
 }

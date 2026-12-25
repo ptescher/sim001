@@ -48,5 +48,7 @@ maps/*/build/
 # ArduPilot SITL, built natively by ardupilot/build_native.sh
 /.ardupilot/
 /.ardupilot-venv/
+# Betaflight SITL, built by betaflight/build_native.sh
+/.betaflight/
 .ardupilot-agent/
 /league/

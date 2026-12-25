@@ -1,0 +1,18 @@
+diff --git a/src/main/scheduler/scheduler.c b/src/main/scheduler/scheduler.c
+index b8974f8..da023ec 100644
+--- a/src/main/scheduler/scheduler.c
++++ b/src/main/scheduler/scheduler.c
+@@ -546,7 +546,13 @@ FAST_CODE void scheduler(void)
+              * task is non-deterministic
+              * Recover as best we can, advancing scheduling by a whole number of cycles
+              */
++#ifdef SIMULATOR_BUILD
++            // On a computer the main loop's short sleep can last longer than a gyro cycle, every time. Waiting
++            // for the next cycle then means that the gyro never runs, so leave it due: it runs now, late.
++            nextTargetCycles += desiredPeriodCycles * (schedLoopRemainingCycles / -desiredPeriodCycles);
++#else
+             nextTargetCycles += desiredPeriodCycles * (1 + (schedLoopRemainingCycles / -desiredPeriodCycles));
++#endif
+             schedLoopRemainingCycles = cmpTimeCycles(nextTargetCycles, nowCycles);
+         }
+ 

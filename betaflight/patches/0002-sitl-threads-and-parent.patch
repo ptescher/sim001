@@ -1,0 +1,212 @@
+diff --git a/src/main/drivers/serial_tcp.c b/src/main/drivers/serial_tcp.c
+index bea1473..60bfc4e 100644
+--- a/src/main/drivers/serial_tcp.c
++++ b/src/main/drivers/serial_tcp.c
+@@ -45,6 +45,7 @@ extern int sitlTcpBasePort;
+ static const struct serialPortVTable tcpVTable; // Forward
+ static tcpPort_t tcpSerialPorts[SERIAL_PORT_COUNT];
+ static bool tcpPortInitialized[SERIAL_PORT_COUNT];
++static bool tcpPortReady[SERIAL_PORT_COUNT];    // set by the main thread, for the TCP thread
+ static bool tcpStart = false;
+ 
+ bool tcpIsStart(void)
+@@ -88,6 +89,20 @@ static void onAccept(dyad_Event *e)
+     dyad_addListener(e->remote, DYAD_EVENT_CLOSE, onClose, e->udata);
+ }
+ 
++static void tcpListen(tcpPort_t *s)
++{
++    const int id = s->id;
++    s->serv = dyad_newStream();
++    dyad_setNoDelay(s->serv, 1);
++    dyad_addListener(s->serv, DYAD_EVENT_ACCEPT, onAccept, s);
++
++    if (dyad_listenEx(s->serv, NULL, BASE_PORT + id + 1, 10) == 0) {
++        fprintf(stderr, "bind port %u for UART%u\n", (unsigned)BASE_PORT + id + 1, (unsigned)id + 1);
++    } else {
++        fprintf(stderr, "bind port %u for UART%u failed!!\n", (unsigned)BASE_PORT + id + 1, (unsigned)id + 1);
++    }
++}
++
+ static tcpPort_t* tcpReconfigure(tcpPort_t *s, int id)
+ {
+     if (tcpPortInitialized[id]) {
+@@ -114,15 +129,7 @@ static tcpPort_t* tcpReconfigure(tcpPort_t *s, int id)
+     s->clientCount = 0;
+     s->id = id;
+     s->conn = NULL;
+-    s->serv = dyad_newStream();
+-    dyad_setNoDelay(s->serv, 1);
+-    dyad_addListener(s->serv, DYAD_EVENT_ACCEPT, onAccept, s);
+-
+-    if (dyad_listenEx(s->serv, NULL, BASE_PORT + id + 1, 10) == 0) {
+-        fprintf(stderr, "bind port %u for UART%u\n", (unsigned)BASE_PORT + id + 1, (unsigned)id + 1);
+-    } else {
+-        fprintf(stderr, "bind port %u for UART%u failed!!\n", (unsigned)BASE_PORT + id + 1, (unsigned)id + 1);
+-    }
++    s->serv = NULL;     // tcpService() opens it
+     return s;
+ }
+ 
+@@ -156,6 +163,7 @@ serialPort_t *serTcpOpen(serialPortIdentifier_e identifier, serialReceiveCallbac
+     s->port.mode = mode;
+     s->port.baudRate = baudRate;
+     s->port.options = options;
++    __atomic_store_n(&tcpPortReady[id], true, __ATOMIC_RELEASE);
+ 
+     return (serialPort_t *)s;
+ }
+@@ -230,15 +238,32 @@ static void tcpWrite(serialPort_t *instance, uint8_t ch)
+         s->port.txBufferHead++;
+     }
+     pthread_mutex_unlock(&s->txLock);
++}
+ 
+-    tcpDataOut(s);
++// dyad is not thread safe: only the TCP thread uses it. It calls this before each dyad_update().
++void tcpService(void)
++{
++    for (int id = 0; id < SERIAL_PORT_COUNT; id++) {
++        if (__atomic_load_n(&tcpPortReady[id], __ATOMIC_ACQUIRE)) {
++            tcpPort_t *s = &tcpSerialPorts[id];
++            if (!s->serv) {
++                tcpListen(s);
++            }
++            tcpDataOut(s);
++        }
++    }
+ }
+ 
+ void tcpDataOut(tcpPort_t *instance)
+ {
+     tcpPort_t *s = (tcpPort_t *)instance;
+-    if (s->conn == NULL) return;
+     pthread_mutex_lock(&s->txLock);
++    if (s->conn == NULL) {
++        // Nobody listens
++        s->port.txBufferTail = s->port.txBufferHead;
++        pthread_mutex_unlock(&s->txLock);
++        return;
++    }
+ 
+     if (s->port.txBufferHead < s->port.txBufferTail) {
+         // send data till end of buffer
+diff --git a/src/main/drivers/serial_tcp.h b/src/main/drivers/serial_tcp.h
+index a391e10..3480706 100644
+--- a/src/main/drivers/serial_tcp.h
++++ b/src/main/drivers/serial_tcp.h
+@@ -47,6 +47,7 @@ serialPort_t *serTcpOpen(serialPortIdentifier_e id, serialReceiveCallbackPtr rxC
+ // tcpPort API
+ void tcpDataIn(tcpPort_t *instance, uint8_t* ch, int size);
+ void tcpDataOut(tcpPort_t *instance);
++void tcpService(void);
+ 
+ bool tcpIsStart(void);
+ bool* tcpGetUsed(void);
+diff --git a/src/platform/SIMULATOR/sitl.c b/src/platform/SIMULATOR/sitl.c
+index 6e1093c..1139ab6 100644
+--- a/src/platform/SIMULATOR/sitl.c
++++ b/src/platform/SIMULATOR/sitl.c
+@@ -27,6 +27,7 @@
+ 
+ #include <errno.h>
+ #include <time.h>
++#include <unistd.h>
+ 
+ #include "common/maths.h"
+ 
+@@ -203,6 +204,7 @@ static void gpxTrackClose(void)
+ }
+ 
+ static int udpBasePort = 9001;  // --udp-port
++static pid_t parentPid = 0;      // --exit-with-parent
+ int sitlTcpBasePort = 5760;     // --tcp-port: UART n is this + n
+ #define PORT_PWM_RAW    (udpBasePort)        // Out
+ #define PORT_PWM        (udpBasePort + 1)    // Out
+@@ -222,6 +224,7 @@ int targetParseArgs(int argc, char * argv[])
+ #endif
+             printf("  --udp-port <port>  First of the four simulator ports (default: %d)\n", udpBasePort);
+             printf("  --tcp-port <port>  UART n listens on this port + n (default: %d)\n", sitlTcpBasePort);
++            printf("  --exit-with-parent Stop when the program that started this ends\n");
+             printf("  --gpx              Write GPS track to sitl_track.gpx\n");
+             printf("  --help, -h         Show this help message\n");
+             exit(0);
+@@ -236,6 +239,8 @@ int targetParseArgs(int argc, char * argv[])
+             udpBasePort = atoi(argv[++i]);
+         } else if (strcmp(argv[i], "--tcp-port") == 0 && i + 1 < argc) {
+             sitlTcpBasePort = atoi(argv[++i]);
++        } else if (strcmp(argv[i], "--exit-with-parent") == 0) {
++            parentPid = getppid();
+         } else if (strcmp(argv[i], "--gpx") == 0) {
+             gpxEnabled = true;
+         } else {
+@@ -287,6 +292,11 @@ static void updateState(const fdm_packet* pkt)
+     static double last_timestamp = 0; // in seconds
+     static uint64_t last_realtime = 0; // in uS
+ 
++    // This thread starts before the sensors do: a packet that comes earlier has nowhere to go.
++    if (!virtualGyroDev || !virtualAccDev) {
++        return;
++    }
++
+     const uint64_t realtime_now = micros64_real();
+     if (!last_realtime || realtime_now > last_realtime + 500*1e3) { // 500ms timeout
+         last_timestamp = pkt->timestamp;
+@@ -563,6 +573,10 @@ static void* tcpThread(void* data)
+     dyad_setUpdateTimeout(0.01f);
+ 
+     while (workerRunning) {
++        if (parentPid && getppid() != parentPid) {
++            _exit(0);
++        }
++        tcpService();
+         dyad_update();
+     }
+ 
+@@ -684,28 +698,42 @@ uint64_t millis64_real(void)
+     return 1.0e3*((ts.tv_sec + (ts.tv_nsec*1.0e-9)) - (start_time.tv_sec + (start_time.tv_nsec*1.0e-9)));
+ }
+ 
++// The UDP threads ask for the time too. Without the lock, a thread that is interrupted here takes a
++// time from before `last`: the difference wraps, and the clock is centuries ahead from then on.
++static pthread_mutex_t clockLock = PTHREAD_MUTEX_INITIALIZER;
++
+ uint64_t micros64(void)
+ {
+     static uint64_t last = 0;
+     static uint64_t out = 0;
+-    uint64_t now = nanos64_real();
++
++    pthread_mutex_lock(&clockLock);
++    const uint64_t now = nanos64_real();
+ 
+     out += (now - last) * simRate;
+     last = now;
+ 
+-    return out / 1000;
++    const uint64_t result = out / 1000;
++    pthread_mutex_unlock(&clockLock);
++
++    return result;
+ }
+ 
+ uint64_t millis64(void)
+ {
+     static uint64_t last = 0;
+     static uint64_t out = 0;
+-    uint64_t now = nanos64_real();
++
++    pthread_mutex_lock(&clockLock);
++    const uint64_t now = nanos64_real();
+ 
+     out += (now - last) * simRate;
+     last = now;
+ 
+-    return out / (1000 * 1000);
++    const uint64_t result = out / (1000 * 1000);
++    pthread_mutex_unlock(&clockLock);
++
++    return result;
+ }
+ 
+ uint32_t micros(void)

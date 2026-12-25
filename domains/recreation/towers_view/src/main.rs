@@ -2,7 +2,7 @@
 //!
 //!   cargo run --release -p recreation_towers_view -- [--server ADDR] [--feed-port N] [--feed-size WxH]
 //!                                                    [--stop-with-stdin] [--hidden] [--place PLACE]
-//!   cargo run --release -p recreation_towers_view -- --fly blue:2 [--server ADDR] [--place PLACE]
+//!   cargo run --release -p recreation_towers_view -- --fly blue:2 [--server ADDR] [--place PLACE] [--tx15-serial DEV]
 //!   cargo run --release -p recreation_towers_view -- --export-map DIR [--place PLACE]
 //!   cargo run --release -p recreation_towers_view -- --capture DIR --at NAME=x,agl,z,tx,tagl,tz[,fov] ...
 //!
@@ -23,7 +23,8 @@
 //! the keys, a gamepad or a radio, read as the sim reads them (its keys and its controls.cfg,
 //! `SIM001_CONTROLS`; F2 sets up a radio). It draws only what the drone's seat is told: the drone
 //! and the enemy drones its camera sees, and, while the drone is in contact, the map of the team in a
-//! corner. See `cockpit.rs`. A winged drone only (not the fifth of
+//! corner. `--tx15-serial DEV` is a radio on its USB cable in serial mode, which sends its sticks and
+//! shows the drone's telemetry (see `serial.rs`). See `cockpit.rs`. A winged drone only (not the fifth of
 //! a team, the light quad), and one pilot to a drone.
 //!
 //! `--place` is where the game is played, as the game server's `--place` says: `valley` (the
@@ -41,6 +42,7 @@
 
 mod cockpit;
 mod feeds;
+mod serial;
 mod valley;
 
 use bevy::prelude::*;
@@ -109,7 +111,7 @@ fn main() {
         tips: vec!["Waiting for the valley. The drones appear when the game server sends them."],
     });
     if let Some(fly) = fly {
-        cockpit::plugin(&mut app, fly, &server);
+        cockpit::plugin(&mut app, fly, &server, arg("--tx15-serial"));
         app.run();
         return;
     }

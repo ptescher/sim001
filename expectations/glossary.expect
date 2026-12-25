@@ -21,8 +21,8 @@ Term: AUTO
   The mode of ArduPilot that flies the [[mission]] on the vehicle, one item after the other.
 
 Term: Betaflight
-  The open-source flight controller of small racing and freestyle quadcopters. The sim has its
-  own small version of Betaflight for the whoop, with the modes [[ANGLE]], [[HORIZON]] and [[ACRO]].
+  The open-source flight controller of small racing and freestyle quadcopters. The sim flies the
+  whoop with the real Betaflight, or with a small version of its own, in the modes [[ANGLE]], [[HORIZON]] and [[ACRO]].
 
 Term: Chase
   The view from just behind the plane, following it.

@@ -13,6 +13,7 @@
 //! Time is passed in (seconds), so the sim and the tests drive it the same way.
 
 mod handset;
+pub mod line;
 
 mod screen;
 pub use handset::{Handset, Message, Screen, StatusTexts};
@@ -32,6 +33,14 @@ pub const MAVLINK_RATE: f32 = 3000.0;
 const MAX_WAITING: usize = 6000;
 /// MAVLink's STATUSTEXT: what ArduPilot says (pre-arm checks, mode changes).
 const MAVLINK_STATUSTEXT: u32 = 253;
+
+/// A plane's sticks in the channels (µs) that a radio sends: roll, pitch, throttle (0 to 1), yaw.
+/// The order and the signs are ArduPlane's: CH2 high is nose up. `None` when the radio is lost.
+pub fn plane_sticks(rc: &[u16; 16]) -> Option<[f32; 4]> {
+    let axis = |us: u16| ((us as f32 - 1500.0) / 500.0).clamp(-1.0, 1.0);
+    let throttle = ((rc[2] as f32 - 1000.0) / 1000.0).clamp(0.0, 1.0);
+    (rc[2] > FAILSAFE_THROTTLE).then(|| [axis(rc[0]), axis(rc[1]), throttle, axis(rc[3])])
+}
 
 /// What the plane reports to the flight computer each time it sends telemetry.
 #[derive(Clone, Debug, Default)]

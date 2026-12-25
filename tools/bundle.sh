@@ -72,6 +72,14 @@ else
   echo "note: no native ArduPlane (ardupilot/build_native.sh): the bundle will need Docker for ArduPilot"
 fi
 
+if [ -x .betaflight/obj/betaflight_SITL ]; then
+  echo "== Betaflight SITL from .betaflight"
+  cp .betaflight/obj/betaflight_SITL "$BIN/"
+else
+  echo "note: no Betaflight (betaflight/build_native.sh): the whoop will fly on the sim's own small one"
+fi
+mkdir -p "$RES/betaflight"; cp -R betaflight/. "$RES/betaflight/"
+
 echo "== resources: maps, ArduPilot's files, docs, terrain map"
 mkdir -p "$RES/maps"
 for m in maps/*/; do
