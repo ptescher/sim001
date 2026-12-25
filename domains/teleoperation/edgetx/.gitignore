@@ -12,7 +12,11 @@
 /IMAGES/*
 !/IMAGES/T1S_*.png
 /MODELS/*
-!/MODELS/aero-6pos.yml
+!/MODELS/air65.yml
+!/MODELS/seeker3.yml
+!/MODELS/t1s-ranger.yml
+!/MODELS/t1s-vtol.yml
+!/MODELS/t2-cruza.yml
 /RADIO/*
 !/RADIO/.gitkeep
 /THEMES/*

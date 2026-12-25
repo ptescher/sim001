@@ -8895,6 +8895,7 @@ dependencies = [
  "image",
  "quick-xml",
  "sim001_cli",
+ "simulation_aircraft",
 ]
 
 [[package]]
