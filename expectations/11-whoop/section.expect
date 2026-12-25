@@ -8,8 +8,8 @@ Section: Flying a whoop
   controller is [[Betaflight]]. It does not need ArduPilot. The sim runs the real Betaflight if
   you build it: see [[The Air65 II and Betaflight]]. If not, the sim uses a small one of its own.
 
-  Fly it with a radio, and use the sim to practise for the real whoop. The radio connects as a
-  USB joystick: see [[Setting up your radio]]. Start with [[Your first whoop flight]].
+  Fly it with a radio, and use the sim to practise for the real whoop. The radio connects over
+  USB: see [[Setting up your radio]]. Start with [[Your first whoop flight]].
 
 Vocabulary:
   State: the whoop is armed | disarmed
@@ -22,7 +22,7 @@ Vocabulary:
     Say: move SA to off. On the keyboard, press B
 
   Phrase: the whoop has just started
-    Say: start the sim with the Air65 II. In [[The launcher]], click FLY, then WITHOUT ARDUPILOT, then AIR65 II (WHOOP), then LAUNCH. (From source, you can instead run `cargo run --release --bin sim001 -- --aircraft air65`.) The whoop is on the ground at the pilot box, there is no wind, and the view is FPV
+    Say: start the sim with the Air65 II. In [[The launcher]], click FLY, then WITHOUT ARDUPILOT, then AIR65 II (WHOOP), then LAUNCH. (From source, you can instead run `cargo run --release --bin sim001 -- --aircraft air65`.) The whoop is on the ground in front of you, there is no wind, and you see it from the pilot box. Press C twice for the view from its camera
     Given the flight controller is Betaflight
     And the plane is on the ground
     And the whoop is disarmed
@@ -30,7 +30,7 @@ Vocabulary:
     And the pitch stick is centred
     And the roll stick is centred
     And the flight mode is ANGLE
-    And the view is FPV
+    And the view is line of sight
     And the sim is running
 
   Phrase: the pilot lifts the whoop off

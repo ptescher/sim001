@@ -92,7 +92,7 @@ The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the mo
 
 The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6` or `radio.ch8` of `controls.cfg`.
 
-If you gave P2 to the view, turn it all the way up for the FPV view.
+The sim starts in the view from the pilot box. Press C twice for the FPV view. If you gave P2 to the view, you can turn it all the way up instead. P2 changes the view only when you turn it.
 
 #### The mode on the radio's screen
 

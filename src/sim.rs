@@ -261,6 +261,17 @@ fn expo(x: f32, e: f32) -> f32 {
     e * x * x * x + (1.0 - e) * x
 }
 
+/// Where the aircraft starts: a plane beside the pilot, and a whoop on the ground nearly 3 m in
+/// front, where the pilot sees it without looking at their feet.
+fn start(params: &AircraftParams) -> simulation_physics::Start {
+    let mut start = terrain::start();
+    if params.betaflight.is_some() {
+        start.pos += bevy::math::Quat::from_rotation_y(start.heading) * Vec3::NEG_Z * 2.2;
+        start.pos.y = terrain::ground_height(start.pos.x, start.pos.z);
+    }
+    start
+}
+
 impl SimCore {
     /// The sim's domain state now, to come back to with [`restore`](Self::restore).
     pub fn snapshot(&self) -> Snapshot {
@@ -331,7 +342,7 @@ impl SimCore {
     }
 
     pub fn new(params: AircraftParams, obstacles: Vec<Obstacle>, ap_enabled: bool, ap_port: u16) -> Self {
-        let state = FlightState::new(&params, &terrain::start());
+        let state = FlightState::new(&params, &start(&params));
         let parked = if ap_enabled {
             (0..PILOTS.len()).map(|i| FlightState::new(&params, &Self::field().hand(i))).collect()
         } else {
@@ -418,7 +429,7 @@ impl SimCore {
         if self.ap.enabled {
             // Nobody's autopilot restarts (it takes a minute): your plane is carried to the
             // pilot box, the computer pilots' to their places, and the countdown waits for them.
-            self.state.reset_to_hand(&self.params, &terrain::start());
+            self.state.reset_to_hand(&self.params, &start(&self.params));
             self.state.recharge();
             let planes = std::mem::take(&mut self.parked);
             let session = match kind {
@@ -468,7 +479,7 @@ impl SimCore {
     }
 
     pub fn reset(&mut self) {
-        self.state.reset_to_hand(&self.params, &terrain::start());
+        self.state.reset_to_hand(&self.params, &start(&self.params));
         // With a ground station attached it restarts ArduPilot on a reset (see the feed), so
         // snap straight back to the hand. Otherwise the plane is carried back, which keeps
         // ArduPilot's estimators consistent without a restart.
@@ -839,6 +850,19 @@ mod tests {
 
     fn in_mode(c: &mut SimCore, mode: &str) {
         c.ap.gcs = Some((Instant::now(), true, mode.into()));
+    }
+
+    /// The sim starts in the pilot's view: a whoop at the pilot's feet would be looked down on.
+    #[test]
+    fn the_whoop_starts_in_front_of_the_pilot() {
+        let whoop = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 0);
+        let p = terrain::pilot_pos();
+        let to = Vec3::new(whoop.state.pos.x - p.x, 0.0, whoop.state.pos.z - p.z);
+        let ahead = bevy::math::Quat::from_rotation_y(terrain::launch_heading()) * Vec3::NEG_Z;
+        assert!((2.5..4.0).contains(&to.length()), "{} m away", to.length());
+        assert!(to.normalize().dot(ahead) > 0.95, "straight ahead: {to}");
+        let (at, home) = (vtol().state.pos, terrain::start().pos);
+        assert_eq!((at.x, at.z), (home.x, home.z), "ArduPilot's home stays");
     }
 
     /// In a Q mode the throttle stick sets the climb rate, with the middle holding height: a

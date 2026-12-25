@@ -280,10 +280,6 @@ fn main() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
     app.add_plugins(EnginePlugin { raytracing, liveries, tips: TIPS.to_vec() });
-    // A whoop is flown through its goggles: from the pilot box it is a dot.
-    if params.betaflight.is_some() {
-        app.world_mut().resource_mut::<camera::CamState>().mode = camera::CamMode::Fpv;
-    }
     app.insert_resource(SharedSim(core.clone()))
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()
