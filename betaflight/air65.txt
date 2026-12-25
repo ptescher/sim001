@@ -1,0 +1,13 @@
+# The Air65 II's switches, for the simulated Betaflight (CLI commands). The rest is as Betaflight
+# has it. The pilot's own settings go in betaflight-air65.txt (see the manual, "Controls").
+# aux: slot, mode, AUX channel (from 0), from, to. ARM is 0, ANGLE 1, HORIZON 2, BEEPER 13.
+aux 0 0 0 1700 2100 0 0
+aux 1 1 1 900 1300 0 0
+aux 2 2 1 1300 1700 0 0
+aux 3 13 3 1700 2100 0 0
+# UART1 is for Betaflight Configurator, and UART4 for the sim.
+set msp_2_uart = UART4
+# The whoop has none of these.
+set mag_hardware = NONE
+set baro_hardware = NONE
+feature -GPS

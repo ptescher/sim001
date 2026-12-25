@@ -237,6 +237,19 @@ impl Choices {
         a
     }
 
+    /// The autopilot that will fly, and whether it is built.
+    fn flight_software(&self, arduplane: bool, betaflight: bool) -> (bool, &'static str) {
+        let whoop = self.target == Target::Sim && !self.flight_controller && self.hand_flown == "air65";
+        match (whoop, betaflight, arduplane) {
+            (true, true, _) => (true, "Betaflight built"),
+            (true, false, _) => {
+                (false, "Betaflight not built (betaflight/build_native.sh): the sim uses a small one of its own")
+            }
+            (false, _, true) => (true, "ArduPlane built"),
+            (false, _, false) => (false, "No native ArduPlane: the station runs it in Docker"),
+        }
+    }
+
     /// The aircraft has something that a radio on its serial line can talk to: ArduPilot, or the
     /// whoop's Betaflight.
     pub fn takes_serial(&self) -> bool {
@@ -339,6 +352,13 @@ fn arduplane_built() -> bool {
         Some(p) => std::path::Path::new(&p).exists(),
         None => ["", "-agent"].iter().any(|s| l.home.join(format!(".ardupilot{s}/build/sitl/bin/arduplane")).exists()),
     }
+}
+
+/// Whether the real Betaflight is there for the whoop (the bundle's, or betaflight/build_native.sh's).
+fn betaflight_built() -> bool {
+    let l = layout();
+    l.program("betaflight_SITL").is_some_and(|p| std::path::Path::new(&p).exists())
+        || l.home.join(".betaflight/obj/betaflight_SITL").exists()
 }
 
 /// Records where an element is painted, by id, for `--expect` (see [`button_bounds`]).
@@ -723,11 +743,8 @@ impl Launcher {
         } else {
             item(false, "No controls.cfg: the sim guesses the sticks".into())
         };
-        let ardupilot = if arduplane_built() {
-            item(true, "ArduPlane built".into())
-        } else {
-            item(false, "No native ArduPlane: the station runs it in Docker".into())
-        };
+        let (built, text) = self.choices.flight_software(arduplane_built(), betaflight_built());
+        let software = item(built, text.into());
         div()
             .flex()
             .flex_col()
@@ -735,7 +752,7 @@ impl Launcher {
             .p_2()
             .bg(c(BEZEL))
             .rounded(px(CONTROL_RADIUS))
-            .child(row().gap_x_4().text_size(px(12.0)).child(controllers).child(mapped).child(ardupilot))
+            .child(row().gap_x_4().text_size(px(12.0)).child(controllers).child(mapped).child(software))
             .child(
                 row()
                     .child(button("calibrate", "SET UP CONTROLLER", Style::Caution).on_click(cx.listener(
@@ -1169,6 +1186,19 @@ mod tests {
         c.flight_controller = false;
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger"]);
         assert_eq!(c.title(), "Simulator, T1-S Ranger");
+    }
+
+    /// The line above LAUNCH is about the autopilot that will fly: Betaflight for the whoop.
+    #[test]
+    fn the_launcher_says_which_autopilot_is_built() {
+        let whoop =
+            Choices { target: Target::Sim, flight_controller: false, hand_flown: "air65", ..Choices::default() };
+        assert_eq!(whoop.flight_software(false, true), (true, "Betaflight built"));
+        let (built, why) = whoop.flight_software(true, false);
+        assert!(!built && why.contains("betaflight/build_native.sh"));
+        let vtol = Choices { flight_controller: true, ..whoop };
+        assert_eq!(vtol.flight_software(true, false), (true, "ArduPlane built"));
+        assert!(vtol.flight_software(false, true).1.contains("Docker"));
     }
 
     #[test]

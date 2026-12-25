@@ -106,6 +106,19 @@ On its serial line the radio gets telemetry from the sim, as it does from the re
 
 Before you fly, lean the right stick forward with the whoop on the ground. The dot in the right box on the HUD must go up. If it goes down, do step 2 again.
 
+### The Air65 II and Betaflight
+
+The sim can fly the Air65 II with the real Betaflight (2026.12.2), as a program on your computer. Then the arming rules, the modes, the PID loop and the rates are Betaflight's own. The motors, the battery and the air are the sim's.
+
+1. In the folder of the repository, run `betaflight/build_native.sh` once. It takes about a minute.
+2. Start the launcher and choose the Air65 II. The line above LAUNCH says *Betaflight built*. Press LAUNCH.
+
+The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the middle of the screen gives Betaflight's reason. With Betaflight you cannot rewind the flight, and the high and low rates of the sim do nothing.
+
+**Use the settings of your own whoop.** Connect the real whoop to Betaflight Configurator, open the *CLI* tab, enter `diff all`, and save the text as `betaflight-air65.txt`. Put the file in the folder of the repository, or for the app in `~/Library/Application Support/SIM001`. The sim takes the PIDs, the filters, the rates and the switches from it when it starts. It leaves out what belongs to the real board, such as pins, ports and the motor protocol.
+
+**Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
+
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
 
 ## The commander app of Towers
