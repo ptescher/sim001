@@ -18,8 +18,8 @@ use teleoperation_core::{geo, link, vehicle};
 
 use geo::{Origin, TerrainMap};
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, point, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
+    px, size,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -187,10 +187,10 @@ fn main() {
             vehicle: vehicle.clone(),
         }
     });
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu { name: "SIM001 Ground Control".into(), items: vec![MenuItem::action("Quit", Quit)] }]);
+        cx.set_menus(vec![Menu::new("SIM001 Ground Control").items(vec![MenuItem::action("Quit", Quit)])]);
         let displays = screens::displays(cx);
         // The windows are frameless (content under a transparent title bar), so a layout
         // rectangle is the content rectangle.
@@ -216,46 +216,45 @@ fn main() {
         let console_bounds = rect_of(Pane::Console)
             .map(gpui_bounds)
             .unwrap_or_else(|| Bounds::centered(None, size(px(1840.0), px(1080.0)), cx));
-        let console = cx
-            .open_window(window_options("SIM001 Ground Control", console_bounds, (800.0, 540.0)), |window, cx| {
+        let (gcs_vehicle, gcs_terrain, gcs_sensor) = (vehicle.clone(), terrain.clone(), sensor.clone());
+        let battlefield = battlefield.clone();
+        let opening = cx.open_window(
+            window_options("SIM001 Ground Control", console_bounds, (800.0, 540.0)),
+            move |window, cx| {
                 screens::hide_window_buttons(window);
-                cx.new(|cx| {
-                    ui::app::Gcs::new(
-                        vehicle.clone(),
-                        tx,
-                        origin,
-                        terrain.clone(),
-                        sensor.clone(),
-                        battlefield.clone(),
-                        vtol,
-                        cx,
-                    )
-                })
-            })
-            .expect("open console window");
+                cx.new(|cx| ui::app::Gcs::new(gcs_vehicle, tx, origin, gcs_terrain, gcs_sensor, battlefield, vtol, cx))
+            },
+        );
 
-        if let Some(sensor) = sensor.clone() {
+        let opening_sensor = sensor.clone().map(|sensor| {
             let b = rect_of(Pane::Feed)
                 .map(gpui_bounds)
                 .unwrap_or_else(|| Bounds::centered(None, size(px(1280.0), px(760.0)), cx));
             let v = vehicle.clone();
-            cx.open_window(window_options("SIM001 Sensor", b, (320.0, 240.0)), |window, cx| {
+            cx.open_window(window_options("SIM001 Sensor", b, (320.0, 240.0)), move |window, cx| {
                 screens::hide_window_buttons(window);
                 cx.new(|cx| ui::sensor::SensorView::new(sensor, v, origin, cx))
             })
-            .expect("open sensor window");
-        }
+        });
 
-        if let Some(config) = expect {
-            expect::start(cx, console, config);
-        }
-
-        // Closing the console ends the session (and the sim it started).
-        let console_id = console.window_id();
-        cx.on_window_closed(move |cx| {
-            if !cx.windows().iter().any(|w| w.window_id() == console_id) {
-                cx.quit();
+        cx.spawn(async move |cx| {
+            let console = opening.await.expect("open console window");
+            if let Some(opening) = opening_sensor {
+                opening.await.expect("open sensor window");
             }
+            cx.update(|cx| {
+                // Closing the console ends the session (and the sim it started).
+                let console_id = console.window_id();
+                cx.on_window_closed(move |cx, closed| {
+                    if closed == console_id {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                if let Some(config) = expect {
+                    expect::start(cx, console, config);
+                }
+            });
         })
         .detach();
         cx.on_app_quit(move |_| {

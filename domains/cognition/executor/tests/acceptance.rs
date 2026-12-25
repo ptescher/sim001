@@ -625,12 +625,12 @@ fn bindings() -> Bindings<World> {
             w.other = w.other_kind.map(|k| Other::new(k, &w.plane));
         })
         .observe("the track of the other aircraft", |w| {
-            if w.other.as_ref().is_some_and(|o| o.silent) { "not heard" } else { "heard" }
+            if w.other.as_ref().is_some_and(|o| o.silent) { "lost" } else { "heard" }
         })
         .arrange("the track of the other aircraft", |_, _| {})
         .set("the track of the other aircraft", |w, v| {
             w.build();
-            let silent = v.as_str() == Some("not heard");
+            let silent = v.as_str() == Some("lost");
             w.other.iter_mut().for_each(|o| o.silent = silent);
         })
         .observe("the separation limit", |w| w.limits.separation as f64)
@@ -826,7 +826,7 @@ fn every_test_of_the_section_passes_with_no_window() {
     let a = suite();
     let section = a.suite.sections.iter().find(|s| s.slug == "cognition").expect("an cognition section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut driver(), &RunOptions::default());
+    let report = a.run(&mut driver(), &RunOptions { share_starts: false, ..Default::default() });
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {} {:?}", r.status, p.title, r.start.error);
@@ -855,7 +855,8 @@ fn the_section_documents_itself_with_pictures_of_the_flight() {
     let a = suite();
     let published = std::env::var("SIM001_DOCS").ok().map(std::path::PathBuf::from);
     let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("cognition_docs"));
-    let report = a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), ..Default::default() });
+    let report =
+        a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), share_starts: false, ..Default::default() });
     if published.is_some() {
         a.publish(&out, "cognition", &report).unwrap();
     } else {

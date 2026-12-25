@@ -69,7 +69,7 @@ impl Rig {
 
     /// A key went down: whether the camera took it (a key with Cmd or Ctrl is never the camera's).
     pub fn key_down(&mut self, key: &str, m: Modifiers) -> bool {
-        if m.secondary() || m.control {
+        if m.platform || m.control {
             return false;
         }
         match key {
@@ -174,7 +174,8 @@ impl Rig {
     pub fn scroll(&mut self, delta: ScrollDelta) {
         self.zoom(match delta {
             ScrollDelta::Pixels(p) => (-f32::from(p.y) * 0.004).exp(),
-            ScrollDelta::Lines(l) => WHEEL_STEP.powf(l.y),
+            // A page (Windows, with the wheel set to scroll a screen at a time) is one notch.
+            ScrollDelta::Lines(l) | ScrollDelta::Pages(l) => WHEEL_STEP.powf(l.y),
         });
     }
 }

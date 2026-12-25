@@ -11,4 +11,4 @@ path = "src/main.rs"
 [dependencies]
 sim001_cli.workspace = true
 image.workspace = true
-quick-xml = "0.41"
+quick-xml = "0.43"

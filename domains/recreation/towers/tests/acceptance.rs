@@ -861,7 +861,7 @@ fn bindings() -> Bindings<World> {
         .observe("the Red scout on the Blue map", |w| w.scout_seen())
         .observe("the Red scout on the Red map", |w| {
             let k = w.scout() % w.game.rules.drones;
-            if w.game.view(Team::Red).drones[k].spotted { "spotted" } else { "not spotted" }
+            if w.game.view(Team::Red).drones[k].spotted { "spotted" } else { "hidden" }
         })
         .observe("the age of the Red scout on the Blue map", |w| {
             w.game.maps[Team::Blue.index()].drones[w.scout()].map_or(0.0, |s| tenth(w.game.time - s.time))
@@ -1725,7 +1725,7 @@ fn every_test_of_the_section_passes_with_no_window() {
     let a = suite();
     let section = a.suite.sections.iter().find(|s| s.slug == "towers").expect("a towers section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut bindings(), &RunOptions::default());
+    let report = a.run(&mut bindings(), &RunOptions { share_starts: false, ..Default::default() });
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {} {:?}", r.status, p.title, r.start.error);
@@ -1773,7 +1773,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "alpine/06-scale.expect",
     ];
     let a = suite();
-    let report = a.run(&mut bindings(), &RunOptions::default());
+    let report = a.run(&mut bindings(), &RunOptions { share_starts: false, ..Default::default() });
     let by = expectation_story::coverage(&a.suite, &a.plans);
     let mut untested = vec![];
     for e in a.suite.expectations.iter().filter(|e| V4.iter().any(|f| e.span.file.ends_with(f))) {
@@ -1795,7 +1795,8 @@ fn the_section_documents_itself_with_pictures_of_the_map() {
     let a = suite();
     let published = std::env::var("SIM001_DOCS").ok().map(std::path::PathBuf::from);
     let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("towers_docs"));
-    let report = a.run(&mut bindings(), &RunOptions { docs_dir: Some(out.clone()), ..Default::default() });
+    let report =
+        a.run(&mut bindings(), &RunOptions { docs_dir: Some(out.clone()), share_starts: false, ..Default::default() });
     if published.is_some() {
         a.publish(&out, "towers", &report).unwrap();
     } else {

@@ -355,7 +355,7 @@ fn bindings() -> Bindings<World> {
         })
         .observe("the formations in the table", |w| w.table.as_ref().map_or(0.0, |t| t.names.len() as f64))
         .observe("the cells of the table", |w| {
-            if w.table.as_ref().is_some_and(|t| nash::mirrored(&t.cells)) { "mirrored" } else { "not mirrored" }
+            if w.table.as_ref().is_some_and(|t| nash::mirrored(&t.cells)) { "mirrored" } else { "unmirrored" }
         })
         .observe("the report of the table", |w| {
             let r = &w.table_report;
@@ -389,7 +389,7 @@ fn every_test_of_the_section_passes() {
     let ours = a.suite.subtree(section);
     // With SIM001_DOCS=DIR the results and pictures of the league's report go into the project's docs.
     let docs = std::env::var("SIM001_DOCS").ok().map(PathBuf::from);
-    let opts = RunOptions { docs_dir: docs.clone(), ..Default::default() };
+    let opts = RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() };
     let mut driver = bindings();
     let suite_time = suite_budget::Budget::from_env();
     let report = expectation_story::Report {

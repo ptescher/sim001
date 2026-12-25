@@ -28,6 +28,6 @@ Feature: The ground station gets the telemetry of the flight computer
 
   Expectation: Without the TX15 the ground station hears nothing
     Given the ground station telemetry is flowing
-    When the TX15 is not connected
+    When the TX15 is unplugged
     And 10 seconds pass
     Then the ground station telemetry is silent

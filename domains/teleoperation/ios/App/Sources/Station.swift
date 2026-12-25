@@ -5,7 +5,7 @@ final class StationModel: ObservableObject {
     @Published var link = "lost"
     @Published var vehicle = "disarmed"
     @Published var mode = "----"
-    @Published var home = "not set"
+    @Published var home = "unset"
     @Published var armButton = "ARM"
 
     private let station: T1SStation

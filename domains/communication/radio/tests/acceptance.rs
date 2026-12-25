@@ -197,7 +197,7 @@ fn every_test_of_the_section_passes() {
     let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
     let section = a.suite.sections.iter().find(|s| s.slug == "communication").expect("a communication section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut driver(), &RunOptions::default());
+    let report = a.run(&mut driver(), &RunOptions { share_starts: false, ..Default::default() });
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {}", r.status, p.title);
@@ -218,7 +218,8 @@ fn the_section_documents_itself_with_pictures_of_the_map() {
     // With SIM001_DOCS=DIR, the results and pictures go into the project's docs, beside the other runners'.
     let published = std::env::var("SIM001_DOCS").ok().map(std::path::PathBuf::from);
     let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("communication_docs"));
-    let report = a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), ..Default::default() });
+    let report =
+        a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), share_starts: false, ..Default::default() });
     if published.is_some() {
         a.publish(&out, "communication", &report).unwrap();
     } else {

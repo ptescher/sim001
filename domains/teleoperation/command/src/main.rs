@@ -9,8 +9,10 @@
 //!   cargo run --release -- --fly blue:2              fly the second Blue drone in a game of two computer commanders
 //!   cargo run --release -- --fly blue:2 --place alpine-winter   the same, in the Alpine Valley in winter
 
+mod bars;
 mod bench;
 mod cameras;
+mod draw_bench;
 mod expect;
 mod field;
 mod ground;
@@ -22,8 +24,8 @@ mod station;
 mod ui;
 
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px,
+    size,
 };
 use recreation_towers::Team;
 use recreation_towers::seat::{Join, PORT};
@@ -57,6 +59,8 @@ towers_app [options]
   --advisor NAME     the advisor beside your commander: lookahead (the default), none (the default with --expect, which puts its own proposals in the panel), or a command that
                      serves an advisor, such as towers_advisor --claude (costs money). Its proposals
                      are in the ADVISOR panel; press Y or click one to give that order
+  --bench-draw       what a draw of the window costs, on a game that nobody plays and in a window that is not
+                     shown (no server, no 3D view), and exit
   --only TEXT        with --expect: run only the tests whose title contains TEXT
   --docs DIR         with --expect: write the results and screenshots of the window to DIR (merged with the others')";
 
@@ -102,6 +106,13 @@ fn main() {
     } else {
         Join::Command(team)
     };
+    if flag("--bench-draw") {
+        if let Err(e) = draw_bench::run(gpui_platform::application()) {
+            eprintln!("--bench-draw: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let expect = flag("--expect");
     // Where the game is played, and which game there it is.
     let draw = arg("--draw").map(|d| {
@@ -228,7 +239,7 @@ fn main() {
     // The picture of the valley under the map, if it has been exported.
     let ground = ground::Ground::load(&server::map_dir(&rules)).map(Arc::new);
     let stop = server.clone();
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         // The server (and its drones) stop with the app.
         cx.on_action(move |_: &Quit, cx| {
             if let Some(s) = &stop {
@@ -237,7 +248,7 @@ fn main() {
             cx.quit()
         });
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu { name: "SIM001 Towers".into(), items: vec![MenuItem::action("Quit", Quit)] }]);
+        cx.set_menus(vec![Menu::new("SIM001 Towers").items(vec![MenuItem::action("Quit", Quit)])]);
         let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -252,14 +263,16 @@ fn main() {
             ..Default::default()
         };
         let (seat, cameras, battlefield, ground) = (seat.clone(), cameras.clone(), battlefield.clone(), ground.clone());
-        let window = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| ui::CommanderView::new(seat, cameras, battlefield, ground, window, cx))
-            })
-            .expect("open the window");
-        if let Some(config) = expect_config {
-            expect::start(cx, window, config);
-        }
+        let opening = cx.open_window(options, |window, cx| {
+            cx.new(|cx| ui::CommanderView::new(seat, cameras, battlefield, ground, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("open the window");
+            if let Some(config) = expect_config {
+                cx.update(|cx| expect::start(cx, window, config));
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     drop(server);

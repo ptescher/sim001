@@ -335,7 +335,7 @@ impl Vehicle {
         let own = self.sysid;
         let about_others = match msg {
             // A peer's position. The plane's own position is not traffic.
-            M::GLOBAL_POSITION_INT(_) => header.system_id != own,
+            M::GLOBAL_POSITION_INT(_) => header.system_id != u32::from(own),
             // What the receivers on the plane heard.
             M::ADSB_VEHICLE(_)
             | M::OPEN_DRONE_ID_BASIC_ID(_)
@@ -473,7 +473,7 @@ mod tests {
         })
     }
 
-    fn from(system_id: u8) -> MavHeader {
+    fn from(system_id: u32) -> MavHeader {
         MavHeader { system_id, component_id: 1, sequence: 0 }
     }
 

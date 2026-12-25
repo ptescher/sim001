@@ -9,12 +9,19 @@ exclude = ["domains/teleoperation/edgetx"]
 # The third-party crates more than one module uses, at one version (`name.workspace = true` in a
 # module; a module may add features).
 [workspace.dependencies]
-bevy = { version = "0.20.0", features = ["bevy_solari", "free_camera"] }
+bevy = { version = "0.20.1", features = ["bevy_solari", "free_camera"] }
 fastrand = "2"
+# Bevy's glam (0.34 is out, but Bevy 0.20 and wgpu 30 go together with 0.33).
 glam = "0.33"
+# The console, the commander app and the launcher. Upstream's main at a fixed commit, not 0.3.0: it
+# takes the window's next drawable off the main thread (gpui#728), so a slow frame of the 3D view
+# does not stall the app, and it replays cached views faster (gpui#648). `test-support` is for
+# `Window::render_to_image` (the apps' own screenshots); a release build pays nothing for it.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "9b5c8f97", features = ["test-support"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "9b5c8f97", features = ["font-kit", "wayland", "x11", "test-support"] }
 # Map packs (real places): aerial photos and land cover. Same version Bevy uses.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-mavlink = { version = "0.19", default-features = false, features = ["std", "dialect-common", "mav2-message-extensions"] }
+mavlink = { version = "0.21", default-features = false, features = ["std", "dialect-common", "mav2-message-extensions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Each program's arguments checked against its usage (tools/cli).
@@ -95,12 +102,6 @@ opt-level = 3
 # See vendor/bevy_solari/src/realtime/gbuffer_utils.wesl.
 [patch.crates-io]
 bevy_solari = { path = "vendor/bevy_solari" }
-# GPUI (the console, the command app and the launcher) with one change: `DispatchEventResult`
-# (what `Window::dispatch_event` returns) is public, so `--expect` can deliver mouse events the way
-# the platform does. See vendor/gpui/src/window.rs.
-gpui = { path = "vendor/gpui" }
-# xattr 0.2.3 with ENODATA for ENOATTR on Linux (vendor/xattr/src/sys/mod.rs): it does not build there otherwise.
-xattr = { path = "vendor/xattr" }
 
 # The on-board executor as a static library for the ArduPlane fork: no unwinding, small.
 # cargo build --profile embedded -p cognition_executor --features ffi-static

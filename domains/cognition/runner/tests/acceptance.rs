@@ -482,7 +482,7 @@ fn the_section_runs_in_sitl() {
         println!("not supported yet: {why}");
     }
     let published = std::env::var("SIM001_DOCS").ok().map(PathBuf::from);
-    let opts = RunOptions { docs_dir: published.clone(), ..Default::default() };
+    let opts = RunOptions { docs_dir: published.clone(), share_starts: false, ..Default::default() };
     let suite_time = suite_budget::Budget::from_env();
     let report = expectation_story::Report {
         results: a
