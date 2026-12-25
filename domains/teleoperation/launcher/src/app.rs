@@ -798,7 +798,7 @@ impl Launcher {
                 "The T1-S VTOL. The sim starts its own ArduPilot (native build or Docker); fly it with your radio."
             }
             (Target::Sim, false) if self.choices.hand_flown == "air65" => {
-                "The BETAFPV Air65 II, a 65 mm tiny whoop, in ANGLE (self-levelling), in still air and through its FPV camera. Fly it with your radio as a USB joystick."
+                "The BETAFPV Air65 II, a 65 mm tiny whoop, in still air and through its FPV camera. Fly it with your radio as a USB joystick. The arm switch and the flight modes are the real one's."
             }
             (Target::Sim, false) => "The plain T1-S Ranger: no flight controller, MANUAL only. Throw it and fly.",
             (Target::Station, true) => {

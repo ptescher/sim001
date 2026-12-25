@@ -22,6 +22,8 @@ pub enum Input {
     Game(Kind),
     /// M.
     Mode(FlightMode),
+    /// The arm switch of a quadcopter on Betaflight, on or off.
+    ArmSwitch(bool),
     /// High rates (true) or low.
     Rates(bool),
     /// Differential thrust on or off.

@@ -1,6 +1,6 @@
 //! The BETAFPV Air65 II: a 65 mm, one-cell, brushless tiny whoop with ducted 31 mm props, on an
-//! ExpressLRS receiver and a Betaflight flight controller. The sim flies it with a Betaflight-like
-//! ANGLE mode of its own (the root crate's `betaflight`), so it needs no ArduPilot.
+//! ExpressLRS receiver and a Betaflight flight controller. The sim flies it with a small
+//! Betaflight of its own (the root crate's `betaflight`), so it needs no ArduPilot.
 //!
 //! BETAFPV gives the wheelbase, the 0702 motors and the 31 mm props, and up to about 28 to 37 g of
 //! thrust a motor, depending on its KV and prop. The inertia, the drag, the current and the prop's
@@ -75,8 +75,8 @@ pub fn params() -> AircraftParams {
         flight_controller: false,
         betaflight: Some(Betaflight {
             angle_limit: 60f32.to_radians(),
-            yaw_centre: 70f32.to_radians(),
-            yaw_max: 670f32.to_radians(),
+            rate_centre: 70f32.to_radians(),
+            rate_max: 670f32.to_radians(),
             idle: 0.055,
             throttle_limit: 1.0,
         }),

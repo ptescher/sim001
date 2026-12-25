@@ -22,7 +22,7 @@ Term: AUTO
 
 Term: Betaflight
   The open-source flight controller of small racing and freestyle quadcopters. The sim has its
-  own small version of the [[ANGLE]] mode of Betaflight, for the whoop.
+  own small version of Betaflight for the whoop, with the modes [[ANGLE]], [[HORIZON]] and [[ACRO]].
 
 Term: Chase
   The view from just behind the plane, following it.
@@ -61,6 +61,10 @@ Term: HUD
   lines below it show the controller, the view, the throttle, the speeds, the height, the
   attitude, the battery and the wind. Messages such as CRASHED and PAUSED (P) appear in the
   middle.
+
+Term: HORIZON
+  A flight mode of the whoop, between [[ANGLE]] and [[ACRO]]. Near the centre of the sticks the
+  whoop becomes level, as in ANGLE. At full stick it flips, as in ACRO.
 
 Term: Home
   The point where you armed the plane. RTL brings the plane back to it. The map shows it.

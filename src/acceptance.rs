@@ -32,6 +32,8 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot resets the plane", KeyCode::KeyR),
     ("pilot rewinds", KeyCode::Backspace),
     ("pilot changes flight mode", KeyCode::KeyM),
+    ("pilot arms the whoop", KeyCode::KeyB),
+    ("pilot disarms the whoop", KeyCode::KeyB),
     ("pilot changes rates", KeyCode::KeyL),
     ("pilot toggles differential thrust", KeyCode::KeyX),
     ("pilot changes the view", KeyCode::KeyC),
@@ -74,6 +76,7 @@ const OBSERVED: &[&str] = &[
     "roll stick",
     "wings",
     "flight mode",
+    "whoop",
     "rates",
     "differential thrust",
     "view",
@@ -706,10 +709,11 @@ impl Driver for SimDriver {
             {
                 let sim = w.resource::<SharedSim>().0.clone();
                 let mut c = sim.lock().unwrap();
+                c.set_arm_switch(false);
                 c.reset();
                 c.state.snap_to_hand();
                 c.state.recharge();
-                // (The whoop has ANGLE only, and starts in the view from its camera.)
+                // (The whoop starts in ANGLE, and in the view from its camera.)
                 c.mode = if whoop { FlightMode::Angle } else { FlightMode::Manual };
                 c.high_rates = true;
                 c.diff_thrust = true;
@@ -756,9 +760,17 @@ impl Driver for SimDriver {
                 let mode = match name()?.as_str() {
                     "MANUAL" => FlightMode::Manual,
                     "ANGLE" => FlightMode::Angle,
+                    "HORIZON" => FlightMode::Horizon,
                     _ => FlightMode::Acro,
                 };
                 self.sim(move |c| c.mode = mode)
+            }
+            "whoop" => {
+                let armed = name()? == "armed";
+                self.sim(move |c| {
+                    c.set_arm_switch(false);
+                    c.set_arm_switch(armed);
+                })
             }
             "rates" => {
                 let high = name()? == "high";
@@ -938,6 +950,7 @@ impl Driver for SimDriver {
                     Value::from(if roll.abs() < LEVEL { "level" } else { "banked" })
                 }
                 "flight mode" => Value::from(c.mode.label()),
+                "whoop" => on_off(c.armed, "armed", "disarmed"),
                 "rates" => on_off(c.high_rates, "high", "low"),
                 "differential thrust" => on_off(c.diff_thrust, "on", "off"),
                 "view" => Value::from(match cam_mode {

@@ -15,6 +15,8 @@ pub enum FlightMode {
     Manual,
     /// Self-levelling: sticks command bank and pitch angles.
     Angle,
+    /// Betaflight only: self-levelling round the centre of the sticks, rates at their ends.
+    Horizon,
     /// Rate mode: sticks command roll/pitch rates, attitude is held when centred.
     Acro,
 }
@@ -23,7 +25,7 @@ impl FlightMode {
     pub fn next(self) -> Self {
         match self {
             FlightMode::Manual => FlightMode::Angle,
-            FlightMode::Angle => FlightMode::Acro,
+            FlightMode::Angle | FlightMode::Horizon => FlightMode::Acro,
             FlightMode::Acro => FlightMode::Manual,
         }
     }
@@ -31,6 +33,7 @@ impl FlightMode {
         match self {
             FlightMode::Manual => "MANUAL",
             FlightMode::Angle => "ANGLE",
+            FlightMode::Horizon => "HORIZON",
             FlightMode::Acro => "ACRO",
         }
     }
@@ -164,6 +167,9 @@ pub struct SimCore {
     pub obstacles: Vec<Obstacle>,
     pub sticks: Sticks,
     pub mode: FlightMode,
+    /// A quadcopter on Betaflight: its arm switch, and whether it is armed.
+    pub arm_switch: bool,
+    pub armed: bool,
     pub high_rates: bool,
     pub diff_thrust: bool,
     pub wind: WindSettings,
@@ -204,6 +210,8 @@ pub struct Snapshot {
     state: FlightState,
     sticks: Sticks,
     mode: FlightMode,
+    arm_switch: bool,
+    armed: bool,
     high_rates: bool,
     diff_thrust: bool,
     wind: WindSettings,
@@ -254,6 +262,8 @@ impl SimCore {
             state: self.state.clone(),
             sticks: self.sticks,
             mode: self.mode,
+            arm_switch: self.arm_switch,
+            armed: self.armed,
             high_rates: self.high_rates,
             diff_thrust: self.diff_thrust,
             wind: self.wind,
@@ -277,6 +287,8 @@ impl SimCore {
         self.state = s.state;
         self.sticks = s.sticks;
         self.mode = s.mode;
+        self.arm_switch = s.arm_switch;
+        self.armed = s.armed;
         self.high_rates = s.high_rates;
         self.diff_thrust = s.diff_thrust;
         self.wind = s.wind;
@@ -302,6 +314,7 @@ impl SimCore {
             Input::Recharge => self.state.recharge(),
             Input::Game(k) => self.toggle_game(*k),
             Input::Mode(m) => self.mode = *m,
+            Input::ArmSwitch(on) => self.set_arm_switch(*on),
             Input::Rates(high) => self.high_rates = *high,
             Input::DiffThrust(on) => self.diff_thrust = *on,
             Input::Wind(w) => self.wind = *w,
@@ -321,6 +334,8 @@ impl SimCore {
             sticks: Sticks::default(),
             // A quadcopter on Betaflight has no MANUAL: nothing but its flight controller holds it up.
             mode: if params.betaflight.is_some() { FlightMode::Angle } else { FlightMode::Manual },
+            arm_switch: false,
+            armed: false,
             high_rates: true,
             diff_thrust: true,
             // The breeze of the field would carry a 25 g whoop away: it starts in still air.
@@ -415,6 +430,14 @@ impl SimCore {
         self.game.as_ref().is_none_or(|g| g.may_launch())
     }
 
+    /// Move the arm switch of a quadcopter on Betaflight.
+    /// Like Betaflight, it arms only as the
+    /// switch goes on, with the throttle closed.
+    pub fn set_arm_switch(&mut self, on: bool) {
+        self.armed = on && (self.armed || (!self.arm_switch && self.sticks.throttle < betaflight::CLOSED));
+        self.arm_switch = on;
+    }
+
     /// The plane is thrown to fly. A quadcopter on Betaflight lifts itself off the ground.
     fn is_thrown(&self) -> bool {
         self.params.betaflight.is_none()
@@ -438,6 +461,8 @@ impl SimCore {
         self.resets = self.resets.wrapping_add(1);
         self.pid = PidState::default();
         self.launch_hold = 0.0;
+        // Nobody picks up an armed whoop. The switch stays where the pilot has it.
+        self.armed = false;
     }
 
     /// Wind at a point: mean wind with a boundary-layer profile plus turbulence.
@@ -451,7 +476,11 @@ impl SimCore {
         let st = &self.state;
         let rate = if self.high_rates { 1.0 } else { 0.65 };
         if let Some(bf) = &self.params.betaflight {
-            return betaflight::angle_mode(bf, &self.params, st, &s, rate, &mut self.pid.betaflight, dt);
+            if !self.armed {
+                self.pid.betaflight = Default::default();
+                return ActuatorCommands::default();
+            }
+            return betaflight::fly(self.mode, bf, &self.params, st, &s, rate, &mut self.pid.betaflight, dt);
         }
         let (roll, pitch, _) = physics::euler(st.rot);
         let (p, q, _r) = physics::body_rates(st.omega);
@@ -461,7 +490,7 @@ impl SimCore {
 
         let (ail, ele) = match self.mode {
             FlightMode::Manual => (expo(s.roll, 0.3) * rate, expo(s.pitch, 0.3) * rate),
-            FlightMode::Angle => {
+            FlightMode::Angle | FlightMode::Horizon => {
                 let tr = s.roll * 55f32.to_radians();
                 // Climb bias at high throttle, so a hands-off launch climbs away.
                 let tp = s.pitch * 35f32.to_radians() + (3.0 + 16.0 * (s.throttle - 0.5).max(0.0)).to_radians();
@@ -1099,6 +1128,7 @@ mod tests {
     /// The whoop in level flight, 50 m up.
     fn whoop_in_the_air() -> SimCore {
         let mut c = whoop();
+        c.set_arm_switch(true);
         run(&mut c, 0.1);
         c.state.pos.y += 50.0;
         c.sticks.throttle = 0.4;
@@ -1122,6 +1152,95 @@ mod tests {
         run(&mut c, 5.0);
         assert_eq!(c.state.phase, Phase::Flying);
         assert!(c.state.on_ground && c.state.pos.distance(at) < 0.02, "it moved {:.3} m", c.state.pos.distance(at));
+    }
+
+    /// The motors stay off until the whoop is armed, whatever the throttle, and stop when it is
+    /// disarmed, in the air too. Armed, they idle.
+    #[test]
+    fn the_whoops_motors_are_off_unless_it_is_armed() {
+        let off = |c: &SimCore| c.last_cmd.out.iter().all(|&o| o == 0.0);
+        let mut c = whoop();
+        c.sticks.throttle = 1.0;
+        run(&mut c, 1.0);
+        assert!(off(&c) && c.state.on_ground, "disarmed at full throttle");
+        c.sticks.throttle = 0.0;
+        c.set_arm_switch(true);
+        run(&mut c, 0.5);
+        let idle = c.params.betaflight.unwrap().idle;
+        assert!(c.armed && c.last_cmd.out[..4].iter().all(|&o| (o - idle).abs() < 1e-6), "armed, the motors idle");
+        assert!(c.state.on_ground && c.state.vel.length() < 0.02);
+        c.sticks.throttle = 0.6;
+        run(&mut c, 1.0);
+        assert!(!c.state.on_ground, "it lifts off");
+        c.set_arm_switch(false);
+        run(&mut c, 0.1);
+        assert!(!c.armed && off(&c), "disarmed in the air");
+    }
+
+    /// As with Betaflight, it does not arm with the throttle up: the switch has to go off, and on
+    /// again with the throttle closed. The same after a reset with the switch still on.
+    #[test]
+    fn the_whoop_arms_only_as_the_switch_goes_on_with_the_throttle_closed() {
+        let mut c = whoop();
+        c.sticks.throttle = 0.5;
+        c.set_arm_switch(true);
+        c.sticks.throttle = 0.0;
+        c.set_arm_switch(true);
+        assert!(!c.armed, "closing the throttle later does not arm it");
+        c.set_arm_switch(false);
+        c.set_arm_switch(true);
+        assert!(c.armed);
+        c.reset();
+        c.set_arm_switch(true);
+        assert!(!c.armed, "picked up, with the switch still on");
+        c.set_arm_switch(false);
+        c.set_arm_switch(true);
+        assert!(c.armed);
+    }
+
+    /// ACRO: full stick keeps rolling it, right over and round, and with the stick released it holds
+    /// the attitude it has.
+    #[test]
+    fn the_whoop_flips_in_acro_and_holds_its_attitude() {
+        let mut c = whoop_in_the_air();
+        c.mode = FlightMode::Acro;
+        c.sticks.roll = 1.0;
+        let mut turned = 0.0;
+        for _ in 0..600 {
+            c.step_standalone(1.0 / 600.0);
+            turned -= c.state.omega.z.to_degrees() / 600.0;
+        }
+        assert!((560.0..700.0).contains(&turned), "it rolled {turned:.0} degrees in a second");
+        c.sticks.roll = 0.0;
+        let mut c = whoop_in_the_air();
+        c.mode = FlightMode::Acro;
+        c.sticks.roll = 0.5;
+        run(&mut c, 0.25);
+        c.sticks.roll = 0.0;
+        run(&mut c, 0.3);
+        let held = attitude(&c).0;
+        assert!(held > 20.0, "it leans {held:.0}");
+        run(&mut c, 0.7);
+        assert!((attitude(&c).0 - held).abs() < 5.0, "{held:.0} became {:.0}", attitude(&c).0);
+    }
+
+    /// HORIZON: full stick flips it, as in ACRO, and with the stick released it becomes level, as in
+    /// ANGLE.
+    #[test]
+    fn the_whoop_flips_in_horizon_and_levels_without_the_stick() {
+        let mut c = whoop_in_the_air();
+        c.mode = FlightMode::Horizon;
+        c.sticks.pitch = -1.0;
+        let mut upside_down = false;
+        for _ in 0..600 {
+            c.step_standalone(1.0 / 600.0);
+            upside_down |= (c.state.rot * Vec3::Y).y < -0.9;
+        }
+        assert!(upside_down, "it went over");
+        c.sticks.pitch = 0.0;
+        run(&mut c, 1.2);
+        let (roll, pitch, _) = attitude(&c);
+        assert!(roll.abs() < 5.0 && pitch.abs() < 5.0, "{roll:.0} {pitch:.0}");
     }
 
     /// Full stick is the motors' full power: nothing limits the throttle.

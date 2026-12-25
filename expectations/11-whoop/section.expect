@@ -1,4 +1,4 @@
-# The BETAFPV Air65 II, flown by the sim's own Betaflight-like ANGLE mode (src/betaflight.rs).
+# The BETAFPV Air65 II, flown by the sim's own small Betaflight (src/betaflight.rs).
 # Run with `--aircraft air65 --expect`: no ArduPilot, so it runs as fast as the plain T1-S.
 
 Section: Flying a whoop
@@ -10,10 +10,20 @@ Section: Flying a whoop
   USB joystick: see [[Setting up your radio]]. Start with [[Your first whoop flight]].
 
 Vocabulary:
+  State: the whoop is armed | disarmed
+    Shows: armed: the top line of the HUD says ARMED, and the propellers turn slowly
+    Shows: disarmed: the top line of the HUD says DISARMED, and the motors are off
+
+  Event: the pilot arms the whoop
+    Say: close the throttle. Then move SA, the arm switch, to on. On the keyboard, press B
+  Event: the pilot disarms the whoop
+    Say: move SA to off. On the keyboard, press B
+
   Phrase: the whoop has just started
     Say: start the sim with the Air65 II. In [[The launcher]], click FLY, then WITHOUT ARDUPILOT, then AIR65 II (WHOOP), then LAUNCH. (From source, you can instead run `cargo run --release --bin sim001 -- --aircraft air65`.) The whoop is on the ground at the pilot box, there is no wind, and the view is FPV
     Given the flight controller is Betaflight
     And the plane is on the ground
+    And the whoop is disarmed
     And the throttle is 0 %
     And the pitch stick is centred
     And the roll stick is centred

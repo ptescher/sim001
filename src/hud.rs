@@ -1,9 +1,10 @@
 //! On-screen display: telemetry, warnings, stick gauges, help and controller debug.
 
 use crate::SharedSim;
+use crate::betaflight;
 use crate::camera::CamState;
 use crate::input::{Action, PilotInput, Profile};
-use crate::sim::wrap_deg;
+use crate::sim::{SimCore, wrap_deg};
 use crate::terrain;
 use crate::theme::{P, alpha, color, geometry};
 use bevy::prelude::*;
@@ -37,7 +38,8 @@ CONTROLS (keyboard)
   Shift / Ctrl     throttle up / down   1-5 = 20..100%   0 = cut
   Space            hand launch (or hold throttle >55%)
   R                reset to hand        V  fresh battery
-  M                flight mode (MANUAL / ANGLE / ACRO)
+  M                flight mode (MANUAL / ANGLE / ACRO; the whoop: ANGLE / HORIZON / ACRO)
+  B                the whoop: arm / disarm (with the throttle closed)
   L                low/high rates       X  differential thrust
   C                camera (LOS / chase / FPV)   Z  LOS auto-zoom
   G                pylon race   T  tag   (the same key again stops the game)
@@ -159,6 +161,27 @@ pub fn spawn_hud(commands: &mut Commands) {
     }
 }
 
+/// The top line for a quadcopter on Betaflight.
+fn whoop_line(c: &SimCore, beeper: bool) -> String {
+    format!(
+        "{} | {} | {} rates{}",
+        c.mode.label(),
+        if c.armed { "ARMED" } else { "DISARMED" },
+        if c.high_rates { "high" } else { "low" },
+        if beeper { " | BEEPER" } else { "" }
+    )
+}
+
+/// How to arm it, from where the switch and the throttle are.
+fn disarmed(c: &SimCore, radio: bool) -> &'static str {
+    match (radio, c.arm_switch, c.sticks.throttle < betaflight::CLOSED) {
+        (_, _, false) => "DISARMED\nClose the throttle to arm",
+        (true, true, _) => "DISARMED\nMove the arm switch (CH5) off, and on again",
+        (true, false, _) => "DISARMED\nArm with the arm switch (CH5)",
+        (false, ..) => "DISARMED\nPress B to arm",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_hud(
     time: Res<Time>,
@@ -198,6 +221,7 @@ pub fn update_hud(
     let cell = s.voltage / c.params.battery_cells;
     let thr = if c.ap.enabled { c.last_cmd.forward_throttle(&c.params) } else { c.sticks.throttle };
 
+    let beeper = c.params.betaflight.is_some() && input.radio_aux.is_some_and(|a| betaflight::beeper(a.ch8));
     let mode_line = if c.ap.enabled && c.direct {
         format!(
             "DIRECT (J) | {} | {} rates | ArduPilot {} (watching only)",
@@ -219,7 +243,7 @@ pub fn update_hud(
             if c.arm_switch_is_on() { "ARM SW ON" } else { "arm sw off" }
         )
     } else if c.params.betaflight.is_some() {
-        format!("{} | {} rates", c.mode.label(), if c.high_rates { "high" } else { "low" })
+        whoop_line(&c, beeper)
     } else {
         format!(
             "{} | {} rates | diff thrust {}",
@@ -330,6 +354,10 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "LOW BATTERY".into();
                 } else if agl > 120.0 {
                     center = "ABOVE 120 m".into();
+                } else if beeper {
+                    center = "BEEPER".into();
+                } else if c.params.betaflight.is_some() && !c.armed {
+                    center = disarmed(&c, input.radio_aux.is_some()).into();
                 }
             }
         }
@@ -357,5 +385,26 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
         let (x, y) = if d.0 == 0 { (st.yaw, st.throttle * 2.0 - 1.0) } else { (st.roll, -st.pitch) };
         node.left = px(42.0 + x.clamp(-1.0, 1.0) * 42.0);
         node.top = px(42.0 - y.clamp(-1.0, 1.0) * 42.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The whoop's HUD says the mode, whether it is armed and the beeper, and how to arm it.
+    #[test]
+    fn the_whoops_hud_says_its_mode_arming_and_beeper() {
+        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
+        assert_eq!(whoop_line(&c, false), "ANGLE | DISARMED | high rates");
+        assert!(disarmed(&c, true).contains("Arm with") && disarmed(&c, false).contains("Press B"));
+        c.sticks.throttle = 0.5;
+        c.set_arm_switch(true);
+        assert!(disarmed(&c, true).contains("Close the throttle"));
+        c.sticks.throttle = 0.0;
+        assert!(disarmed(&c, true).contains("off, and on again"));
+        c.set_arm_switch(false);
+        c.set_arm_switch(true);
+        assert_eq!(whoop_line(&c, true), "ANGLE | ARMED | high rates | BEEPER");
     }
 }

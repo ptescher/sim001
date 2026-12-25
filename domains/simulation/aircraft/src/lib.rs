@@ -225,9 +225,10 @@ pub struct ContactPoint {
 pub struct Betaflight {
     /// The lean at full stick in ANGLE (rad).
     pub angle_limit: f32,
-    /// The yaw rate per stick round the centre, and at full stick (rad/s).
-    pub yaw_centre: f32,
-    pub yaw_max: f32,
+    /// The turn rate per stick round the centre, and at full stick (rad/s): yaw always, and roll
+    /// and pitch in ACRO.
+    pub rate_centre: f32,
+    pub rate_max: f32,
     /// The motors' throttle with the stick closed (0..1).
     pub idle: f32,
     /// The motors' throttle at full stick (0..1): Betaflight's throttle limit. 1 is all they have.

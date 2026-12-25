@@ -1,19 +1,37 @@
-Feature: Self-levelling on the whoop
-  The whoop flies in [[ANGLE]]. The sticks set how far it leans, and the throttle stick sets
-  the power of the motors directly, up to 100 %. Nothing holds the height. Thus you move the
-  throttle all the time, as on the real whoop.
+Feature: Flying the whoop
+  The whoop has the switches and the modes that the Air65 II has when it leaves the factory. SA
+  (channel 5) arms it. SB (channel 6) picks the flight mode: low is [[ANGLE]], the middle is
+  [[HORIZON]] and high is [[ACRO]]. SD (channel 8) is the beeper: in the sim, the HUD shows
+  BEEPER. SC (channel 7) does nothing in the sim. Use ANGLE when you learn to fly.
 
-  The whoop has no throw and no arm switch in the sim. The motors stop when it is on the ground
-  and the throttle is closed. After a crash, press R.
+  The throttle stick sets the power of the motors directly, up to 100 %. Nothing holds the
+  height. Thus you move the throttle all the time, as on the real whoop. After a crash, press R,
+  then move SA to off and on again.
+
+  Expectation: The whoop arms with the throttle closed
+    The motors stay off until you arm the whoop. It does not arm while the throttle is open. If
+    the switch is on and the whoop is disarmed, close the throttle and move the switch to off and
+    on again.
+    Given the whoop is disarmed
+    And the throttle is 0 %
+    When the pilot arms the whoop
+    Then the whoop is armed
+
+  Expectation: The whoop disarms at any time
+    The motors stop immediately, in the air too. Disarm it after a landing and in a crash.
+    Given the whoop is armed
+    When the pilot disarms the whoop
+    Then the whoop is disarmed
 
   Expectation: The throttle lifts the whoop off
     The whoop hovers at approximately 40 % throttle. More throttle makes it climb.
     Given the plane is on the ground
+    And the whoop is armed
     When the pilot lifts the whoop off
     Then the plane is flying
 
   Expectation: The stick leans the whoop
-    Full stick is 60°. The whoop does not roll over.
+    In ANGLE, full stick is 60°. The whoop does not roll over.
     Given the plane is flying
     When the pilot rolls the plane to the left
     Then the wings are banked
@@ -25,9 +43,17 @@ Feature: Self-levelling on the whoop
     When the pilot releases the roll stick
     Then the wings are level
 
-  Expectation: The whoop stays in ANGLE
-    M does nothing on the whoop.
+  Expectation: HORIZON is the next mode of the whoop
+    Near the centre of the sticks it is like ANGLE. At full stick the whoop flips. With a radio,
+    SB picks the mode, and M does nothing.
     Given the flight controller is Betaflight
     And the flight mode is ANGLE
     When the pilot changes flight mode
-    Then the flight mode is ANGLE
+    Then the flight mode is HORIZON
+
+  Expectation: ACRO is the last mode of the whoop
+    The sticks set how fast it turns, and it does not become level.
+    Given the flight controller is Betaflight
+    And the flight mode is HORIZON
+    When the pilot changes flight mode
+    Then the flight mode is ACRO

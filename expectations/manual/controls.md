@@ -13,7 +13,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | Space | Throw the plane |
 | R | Pick the plane up again |
 | V | Fit a fresh battery |
-| M | Flight mode: MANUAL, ANGLE (self-levelling), ACRO (rate) |
+| M | Flight mode: MANUAL, ANGLE (self-levelling), ACRO (rate). On the Air65 II without a radio: ANGLE, HORIZON, ACRO |
 | L | Low and high rates |
 | X | Differential thrust on and off |
 | C | Camera: line of sight, chase, FPV |
@@ -27,7 +27,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | F4 | Radio and gamepad profile |
 | F11 | Full screen |
 | G / T | Start a pylon race or a game of tag. The same key stops it. |
-| B / N | With a flight controller: the arm switch, and the next mode |
+| B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II without a radio, B arms and disarms. |
 | J | Station: change between ArduPilot and Direct control |
 | Esc | Close help, the controller overlay or the calibration wizard |
 | Cmd+Q | Quit |
@@ -65,7 +65,18 @@ For the screen and the colours of the radio, there are two EdgeTX themes, SIM001
 
 ### The Air65 II with the radio
 
-The same model and the same mapping fly the whoop ([[Flying a whoop]]). It needs only the four sticks: SE and the six buttons do nothing. The right stick sets the lean, and the left stick sets the throttle and the yaw. If you gave P2 to the view, turn it all the way up for the FPV view.
+The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the model that you fly the real one with, not *T1S VTOL*: that model has other switches on these channels. The right stick sets the lean, and the left stick sets the throttle and the yaw.
+
+| Channel | Switch | What it does |
+| --- | --- | --- |
+| CH5 (AUX1) | SA | Arms the whoop from 1700 to 2100 µs. The throttle must be closed. |
+| CH6 (AUX2) | SB | ANGLE from 900 to 1300 µs, HORIZON from 1300 to 1700 µs, and ACRO above 1700 µs |
+| CH7 (AUX3) | SC | Nothing in the sim (turtle mode on the real whoop) |
+| CH8 (AUX4) | SD | The beeper from 1700 to 2100 µs: the HUD shows BEEPER |
+
+The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6` or `radio.ch8` of `controls.cfg`.
+
+If you gave P2 to the view, turn it all the way up for the FPV view.
 
 Before you fly, lean the right stick forward with the whoop on the ground. The dot in the right box on the HUD must go up. If it goes down, do step 2 again.
 

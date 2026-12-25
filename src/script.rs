@@ -18,6 +18,7 @@ pub struct ShotScript {
 /// Standalone demo: (time, step). "shot:<name>" saves a screenshot.
 const STEPS: &[(f32, &str)] = &[
     (7.0, "shot:01_los_held"),
+    (7.2, "arm"),
     (7.5, "launch"),
     (16.0, "shot:02_los_climb"),
     (16.5, "camera"),
@@ -88,6 +89,7 @@ pub fn run_script(
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
         } else {
             match *what {
+                "arm" if whoop => input.actions.push(Action::ApArm),
                 "launch" => input.actions.push(Action::Launch),
                 "camera" => input.actions.push(Action::Camera),
                 "exit" => {

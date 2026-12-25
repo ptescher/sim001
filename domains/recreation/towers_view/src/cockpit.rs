@@ -492,6 +492,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(bevy::time::TimePlugin)
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(100)))
+            .add_message::<bevy::input::gamepad::RawGamepadEvent>()
             .init_resource::<ButtonInput<KeyCode>>();
         let mut pads = visualization_pads::GcPads::default();
         pads.pad = Some(visualization_pads::PadSnapshot {
