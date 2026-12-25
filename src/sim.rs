@@ -323,7 +323,7 @@ impl SimCore {
             mode: if params.betaflight.is_some() { FlightMode::Angle } else { FlightMode::Manual },
             high_rates: true,
             diff_thrust: true,
-            // The breeze of the field would carry a 20 g whoop away: it starts in still air.
+            // The breeze of the field would carry a 25 g whoop away: it starts in still air.
             wind: if params.betaflight.is_some() {
                 WindSettings { speed: 0.0, from_dir: 20.0f32.to_radians(), turbulence: 0.0 }
             } else {

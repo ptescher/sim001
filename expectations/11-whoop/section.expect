@@ -3,7 +3,7 @@
 
 Section: Flying a whoop
   The BETAFPV Air65 II is a tiny whoop: a quadcopter 65 mm across, with a guard round each
-  propeller and one battery cell. It weighs about 20 g with a 300 mAh battery. Its flight
+  propeller and one battery cell. It weighs about 25 g with a 300 mAh battery. Its flight
   controller is [[Betaflight]], which the sim has built in. It does not need ArduPilot.
 
   Fly it with a radio, and use the sim to practise for the real whoop. The radio connects as a

@@ -13,7 +13,7 @@ use glam::Vec3;
 use std::f32::consts::PI;
 
 /// Take-off weight with a 300 mAh 1S pack (kg).
-pub const MASS: f32 = 0.020;
+pub const MASS: f32 = 0.025;
 /// Half the distance between neighbouring motors (m): 65 mm on the diagonal.
 pub const ARM: f32 = 0.023;
 pub const MOTOR_Y: f32 = 0.004;
@@ -56,7 +56,7 @@ pub fn params() -> AircraftParams {
         .collect();
     AircraftParams {
         mass: MASS,
-        inertia: Vec3::new(8.0e-6, 1.2e-5, 6.0e-6),
+        inertia: Vec3::new(1.0e-5, 1.5e-5, 7.5e-6),
         surfaces: vec![],
         motors,
         outputs: vec![Output { kind: OutputKind::Motor, invert: false }; 4],
@@ -64,8 +64,8 @@ pub fn params() -> AircraftParams {
         fuselage_cda: Vec3::new(0.004, 0.005, 0.004),
         spin_damping: Vec3::new(1.0e-6, 1.5e-6, 1.0e-6),
         contacts,
-        contact_stiffness: 80.0,
-        contact_damping: 0.6,
+        contact_stiffness: 100.0,
+        contact_damping: 0.75,
         servo_rate: 0.0,
         battery_cells: 1.0,
         battery_hv: true,
@@ -92,6 +92,7 @@ mod tests {
     fn it_is_a_light_quad_with_power_to_spare() {
         let p = params();
         assert_eq!((p.motors.len(), p.surfaces.len(), p.battery_cells), (4, 0, 1.0));
+        assert_eq!(p.mass, 0.025, "25 g with the battery");
         let thrust: f32 = p.motors.iter().map(|m| m.static_thrust).sum();
         assert!((4.0..8.0).contains(&(thrust / (p.mass * 9.81))));
         assert_eq!(p.motors.iter().map(|m| m.reaction).sum::<f32>(), 0.0, "level thrust leaves no yaw torque");
