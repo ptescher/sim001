@@ -917,7 +917,12 @@ impl Launcher {
                 .child(note(explain))
                 .children(
                     self.choices.serial_radio().filter(|_| target != Target::Towers).map(|r| {
-                        let load = if fc { "sticks, telemetry and MAVLink" } else { "sticks and telemetry" };
+                        // The whoop's own model of the radio has no such widget until the pilot adds it.
+                        let load = if fc {
+                            "sticks, telemetry and MAVLink"
+                        } else {
+                            "sticks and telemetry, if the SIM001FC widget is on its model's screen. Without it, plug the radio in again and choose USB Joystick"
+                        };
                         note(format!("The {} on {} carries the {load}.", r.name, r.path))
                     }),
                 )

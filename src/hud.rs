@@ -172,6 +172,15 @@ fn whoop_line(c: &SimCore, beeper: bool) -> String {
     )
 }
 
+/// The radio on the whoop's serial line: `None` without one, else whether its channels arrive.
+fn serial_line(c: &SimCore) -> Option<bool> {
+    let rc = c.params.betaflight.and(c.uart_rc.as_ref())?;
+    Some(betaflight::receive(rc).is_some())
+}
+
+/// What to do when the radio is on the line and says nothing.
+const QUIET: &str = "NO STICKS FROM THE RADIO\nPlug it in again and choose USB Joystick,\nor put the SIM001FC widget on this model's screen";
+
 /// How to arm it, from where the switch and the throttle are.
 fn disarmed(c: &SimCore, radio: bool) -> &'static str {
     match (radio, c.arm_switch, c.sticks.throttle < betaflight::CLOSED) {
@@ -257,7 +266,11 @@ pub fn update_hud(
             format!("Radio: {}{}", input.source, if input.radio.calibrated { "" } else { " (uncalibrated: F2)" })
         }
         Some(Profile::Gamepad) => format!("Gamepad: {}", input.source),
-        None => "Keyboard (connect TX15/gamepad any time)".into(),
+        None => match serial_line(&c) {
+            Some(true) => "Radio on its serial line".into(),
+            Some(false) => "Keyboard (the radio's serial line is quiet)".into(),
+            None => "Keyboard (connect TX15/gamepad any time)".into(),
+        },
     };
     let render_line = format!(
         "{} {:.0}%{} | {:.0} fps",
@@ -356,6 +369,8 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "ABOVE 120 m".into();
                 } else if beeper {
                     center = "BEEPER".into();
+                } else if serial_line(&c) == Some(false) && input.profile.is_none() && !c.armed {
+                    center = QUIET.into();
                 } else if c.params.betaflight.is_some() && !c.armed {
                     center = disarmed(&c, input.radio_aux.is_some()).into();
                 }
@@ -406,5 +421,16 @@ mod tests {
         c.set_arm_switch(false);
         c.set_arm_switch(true);
         assert_eq!(whoop_line(&c, true), "ANGLE | ARMED | high rates | BEEPER");
+    }
+
+    /// A radio plugged in as a serial port that sends no channels is not a missing radio.
+    #[test]
+    fn a_quiet_serial_line_is_told_from_no_radio() {
+        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
+        assert_eq!(serial_line(&c), None);
+        c.uart_rc = Some(aviation_computer::FlightComputer::new().channels(0.0));
+        assert_eq!(serial_line(&c), Some(false));
+        c.uart_rc = Some([1000; 16]);
+        assert_eq!(serial_line(&c), Some(true));
     }
 }
