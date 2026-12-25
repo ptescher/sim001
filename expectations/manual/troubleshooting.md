@@ -7,7 +7,8 @@ Find your problem in the first column.
 | The ARM button reads *ARM: NOT READY* | ArduPilot needs about a minute after the start. Wait until the button reads ARM. |
 | The first start of the station takes a long time | The station builds the ArduPlane SITL image the first time. This takes about 15 minutes. After that it starts in a few seconds. |
 | The station says Docker is not running | Start Docker Desktop. The station also starts it when it can. Or build ArduPlane natively with `ardupilot/build_native.sh`. |
-| The sim does not see my radio | Choose *USB Joystick (HID)* when EdgeTX asks. Press F3 in the sim to see the raw axes. A radio in serial mode (VCP set to LUA) is not a joystick: see [[The launcher]]. |
+| The sim does not see my radio | Choose *USB Joystick (HID)* when EdgeTX asks. Press F3 in the sim to see the raw axes. A radio in serial mode (VCP set to LUA) is not a joystick: use *TX15 ON SERIAL* in [[The launcher]]. |
+| The HUD says NO STICKS FROM THE RADIO | The radio is in serial mode, but the model that is chosen on it has no *SIM001FC* widget. Add the widget in *Screen setup* of the model. |
 | The sticks move the wrong way, or on the wrong axis | Press F2 and calibrate again. To turn one direction round, change its scale to −1 in `controls.cfg`. |
 | A switch or a button does nothing | The axis in `controls.cfg` is a guess. Press F3, use the switch, and put the axis that changes on the matching line. |
 | The Switch Pro Controller gives phantom presses | Run with `--debug-input` to print what the sim reads. The sim reads this controller directly over HID, so do not use another tool with it at the same time. |

@@ -178,14 +178,16 @@ fn whoop_line(c: &SimCore, beeper: bool) -> String {
     )
 }
 
-/// The radio on the whoop's serial line: `None` without one, else whether its channels arrive.
+/// The radio on the serial line: `None` without one, else whether its channels arrive.
 fn serial_line(c: &SimCore) -> Option<bool> {
-    let rc = c.params.betaflight.and(c.uart_rc.as_ref())?;
-    Some(betaflight::receive(rc).is_some())
+    if c.uart_quiet {
+        return Some(false);
+    }
+    c.uart_rc.filter(|_| !c.uart_stand_in).map(|rc| aviation_computer::plane_sticks(&rc).is_some())
 }
 
 /// What to do when the radio is on the line and says nothing.
-const QUIET: &str = "NO STICKS FROM THE RADIO\nPlug it in again and choose USB Joystick,\nor put the SIM001FC widget on this model's screen";
+const QUIET: &str = "NO STICKS FROM THE RADIO: THE KEYBOARD FLIES\nOn the radio, put the SIM001FC widget on a screen of this model\n(Model, Screen setup)";
 
 /// How to arm it, from where the switch and the throttle are.
 fn disarmed(c: &SimCore, radio: bool) -> String {
@@ -285,7 +287,7 @@ pub fn update_hud(
         Some(Profile::Gamepad) => format!("Gamepad: {}", input.source),
         None => match serial_line(&c) {
             Some(true) => "Radio on its serial line".into(),
-            Some(false) => "Keyboard (the radio's serial line is quiet)".into(),
+            Some(false) => "Keyboard (the radio is on its serial line, but sends no sticks)".into(),
             None => "Keyboard (connect TX15/gamepad any time)".into(),
         },
     };
@@ -386,13 +388,21 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "ABOVE 120 m".into();
                 } else if beeper {
                     center = "BEEPER".into();
-                } else if serial_line(&c) == Some(false) && input.profile.is_none() && !c.armed {
-                    center = QUIET.into();
                 } else if c.params.betaflight.is_some() && !c.armed {
                     center = disarmed(&c, input.radio_aux.is_some());
                 }
             }
         }
+    }
+    let armed = c.armed || c.ap.vehicle().is_some_and(|(armed, _)| armed);
+    if c.uart_quiet
+        && input.profile.is_none()
+        && input.wizard.is_none()
+        && !armed
+        && s.phase != Phase::Crashed
+        && s.vel.length() < 0.5
+    {
+        center = if s.phase == Phase::Held { format!("{center}\n\n{QUIET}") } else { QUIET.into() };
     }
     **texts.p1() = Text::new(center);
 
@@ -460,9 +470,14 @@ mod tests {
     fn a_quiet_serial_line_is_told_from_no_radio() {
         let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
         assert_eq!(serial_line(&c), None);
-        c.uart_rc = Some(aviation_computer::FlightComputer::new().channels(0.0));
+        c.uart_quiet = true;
         assert_eq!(serial_line(&c), Some(false));
+        c.uart_quiet = false;
         c.uart_rc = Some([1000; 16]);
         assert_eq!(serial_line(&c), Some(true));
+        c.uart_rc = Some(aviation_computer::FlightComputer::new().channels(0.0));
+        assert_eq!(serial_line(&c), Some(false), "lost");
+        c.uart_stand_in = true;
+        assert_eq!(serial_line(&c), None, "the tests' stand-in is the keyboard");
     }
 }

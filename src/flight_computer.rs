@@ -14,6 +14,7 @@
 
 use crate::betaflight;
 use crate::sim::SimCore;
+use aviation_computer::line::{BAUD, Line, nonblocking, open_device, read_some, write_all};
 use aviation_computer::{FlightComputer, Handset, Screen, Vehicle};
 use communication_traffic::Position;
 use simulation_physics as physics;
@@ -52,116 +53,6 @@ pub fn write_screen(path: &std::path::Path, screen: &Screen) -> std::io::Result<
 
 const TICK: Duration = Duration::from_millis(4);
 
-/// One end of a serial line.
-pub enum Line {
-    Tcp(TcpStream),
-    #[cfg(unix)]
-    Device(std::fs::File),
-}
-
-impl Read for Line {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Line::Tcp(s) => s.read(buf),
-            #[cfg(unix)]
-            Line::Device(f) => f.read(buf),
-        }
-    }
-}
-
-impl Write for Line {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            Line::Tcp(s) => s.write(buf),
-            #[cfg(unix)]
-            Line::Device(f) => f.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Line::Tcp(s) => s.flush(),
-            #[cfg(unix)]
-            Line::Device(f) => f.flush(),
-        }
-    }
-}
-
-/// CRSF runs at 420 000 baud.
-pub const BAUD: u32 = 420_000;
-
-/// The line in raw mode (no echo, no line editing, no CR/NL translation: CRSF is binary) and
-/// non-blocking, as the loop that reads it expects. On macOS the speed is set too; elsewhere the
-/// device keeps the speed it has (a pseudo-terminal has none).
-#[cfg(unix)]
-fn open_device(path: &str) -> std::io::Result<Line> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
-        .open(path)?;
-    let fd = f.as_raw_fd();
-    // SAFETY: fd is open; termios is plain data.
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut t) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        libc::cfmakeraw(&mut t);
-        t.c_cflag |= libc::CLOCAL | libc::CREAD;
-        t.c_cc[libc::VMIN] = 0;
-        t.c_cc[libc::VTIME] = 0;
-        if libc::tcsetattr(fd, libc::TCSANOW, &t) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    #[cfg(target_os = "macos")]
-    // SAFETY: fd is open; IOSSIOSPEED takes a pointer to a speed_t.
-    unsafe {
-        const IOSSIOSPEED: libc::c_ulong = 0x8004_5402;
-        let speed: libc::speed_t = BAUD as libc::speed_t;
-        // A pseudo-terminal has no speed to set: ignore the failure.
-        let _ = libc::ioctl(fd, IOSSIOSPEED, &speed);
-    }
-    Ok(Line::Device(f))
-}
-
-#[cfg(not(unix))]
-fn open_device(path: &str) -> std::io::Result<Line> {
-    Err(std::io::Error::new(ErrorKind::Unsupported, format!("serial devices ({path}) need a Unix system")))
-}
-
-fn nonblocking(l: Line) -> Line {
-    if let Line::Tcp(s) = &l {
-        let _ = (s.set_nonblocking(true), s.set_nodelay(true));
-    }
-    l
-}
-
-/// Reads what is waiting; `Ok(None)` is a line that has hung up.
-fn read_some(l: &mut Line, buf: &mut [u8]) -> Option<usize> {
-    match l.read(buf) {
-        Ok(0) if matches!(l, Line::Tcp(_)) => None,
-        Ok(n) => Some(n),
-        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut) => Some(0),
-        Err(_) => None,
-    }
-}
-
-fn write_all(l: &mut Line, mut bytes: &[u8]) -> bool {
-    while !bytes.is_empty() {
-        match l.write(bytes) {
-            Ok(0) => return false,
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
-            Err(_) => return false,
-        }
-    }
-    true
-}
-
 pub struct Config {
     /// `tcp:PORT` or a serial device.
     pub line: String,
@@ -187,6 +78,9 @@ pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
     let whoop = c.params.betaflight.is_some();
     let (armed, mode) = if whoop {
         (c.armed, betaflight::telemetry_name(c.mode).to_string())
+    } else if !c.ap.enabled {
+        // Nothing arms the plane without an autopilot: its motors are always live.
+        (true, c.mode.label().to_string())
     } else {
         c.ap.vehicle().map(|(a, m)| (a, m.to_string())).unwrap_or((false, "-".into()))
     };
@@ -254,7 +148,10 @@ pub fn spawn(core: Core, cfg: Config) -> std::io::Result<Option<SocketAddr>> {
                 (None, None) => return,
             };
             run(&core, &cfg, nonblocking(line), ground_station.as_ref());
-            core.lock().unwrap().uart_rc = None;
+            {
+                let mut c = core.lock().unwrap();
+                (c.uart_rc, c.uart_quiet) = (None, false);
+            }
             if listener.is_none() {
                 // A serial device that went away (the radio was unplugged and plugged in again)
                 // is a dead descriptor: open it again when it is back, and say so.
@@ -294,8 +191,11 @@ fn run(core: &Core, cfg: &Config, mut line: Line, ground_station: Option<&TcpLis
     let on_radio = false;
     let mut fc = FlightComputer::with_mavlink_rate(mavlink_rate(on_radio, cfg.mavlink_rate));
     let mut autopilot: Option<TcpStream> = None;
-    // The whoop has no ArduPilot: one that runs here is another sim's.
-    let mut next_connect = if core.lock().unwrap().params.betaflight.is_some() { f64::INFINITY } else { 0.0 };
+    // Without ArduPilot in this sim, one that runs here is another sim's.
+    let mut next_connect = if core.lock().unwrap().ap.enabled { 0.0 } else { f64::INFINITY };
+    // The radio has sent its channels at least once. Until then the pilot's other controls fly;
+    // from then on a line gone quiet is a lost radio.
+    let mut spoken = false;
     let mut buf = [0u8; 4096];
     let (mut heard, mut sent, mut next_report, mut was_up) = (0usize, 0usize, 2.0, false);
     loop {
@@ -379,7 +279,9 @@ fn run(core: &Core, cfg: &Config, mut line: Line, ground_station: Option<&TcpLis
         }
         let v = {
             let mut c = core.lock().unwrap();
-            c.uart_rc = Some(fc.channels(now));
+            spoken |= fc.link_up(now);
+            c.uart_rc = spoken.then(|| fc.channels(now));
+            c.uart_quiet = !spoken;
             vehicle(&c, &cfg.home)
         };
         // ArduPilot's own heartbeat says the mode best: the console's report only comes when the
@@ -402,6 +304,7 @@ fn run(core: &Core, cfg: &Config, mut line: Line, ground_station: Option<&TcpLis
 /// plane), puts the pilot's controls on the line as the TX15 would, and passes the MAVLink that
 /// comes down to the relay, and what the relay sends to the line. Returns where it listens.
 pub fn tx15(core: Core, line: &str) -> std::io::Result<SocketAddr> {
+    core.lock().unwrap().uart_stand_in = true;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let uart = line.strip_prefix("tcp:").unwrap_or(line).to_string();
@@ -660,5 +563,49 @@ mod tests {
         let rc = c.rc_channels();
         assert!(rc[0] >= 1995, "the roll stick went through the UART: {rc:?}");
         assert!(c.uart_rc.is_some());
+    }
+
+    /// A radio that is plugged in and says nothing leaves the keyboard to fly: ArduPilot does not
+    /// hear a lost radio before there was one. When it speaks it flies, and then a loss is a loss.
+    #[test]
+    fn a_silent_radio_leaves_the_keyboard_to_fly() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let params = (simulation_aircraft::find("seeker3").unwrap().params)();
+        let core: Core = Arc::new(std::sync::Mutex::new(SimCore::new(params, vec![], true, 9002)));
+        let home = Position::new(-35.363261, 149.16523, 584.0);
+        let cfg = Config { line: format!("tcp:{port}"), autopilot: "127.0.0.1:1".into(), home, mavlink_rate: None };
+        spawn(core.clone(), cfg).unwrap();
+        let mut radio = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        {
+            let mut c = core.lock().unwrap();
+            c.sticks.roll = 1.0;
+            assert_eq!(c.rc_channels()[0], 2000, "the keys reach ArduPilot");
+            assert!(c.uart_quiet);
+        }
+        let mut handset = Handset::new();
+        handset.channels = [1500; 16];
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(400) {
+            radio.write_all(&handset.to_line(start.elapsed().as_secs_f64())).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let c = core.lock().unwrap();
+            assert!(c.rc_channels()[0].abs_diff(1500) < 3 && !c.uart_quiet, "the radio flies");
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        let c = core.lock().unwrap();
+        assert!(c.rc_channels()[2] <= aviation_computer::FAILSAFE_THROTTLE, "and its loss is a failsafe");
+    }
+
+    /// The plane without a flight controller says its mode, too.
+    #[test]
+    fn a_plane_without_an_autopilot_has_telemetry() {
+        let home = Position::new(-35.363261, 149.16523, 584.0);
+        let c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 9002);
+        let v = vehicle(&c, &home);
+        assert_eq!((v.armed, v.mode.as_str()), (true, "MANUAL"));
+        assert!(v.volts > 10.0);
     }
 }

@@ -231,6 +231,9 @@ impl Choices {
                 a
             }
         };
+        if let Some(r) = self.serial_radio() {
+            a.extend(["--tx15-serial".into(), r.path.clone()]);
+        }
         if let Some(place) = self.towers_place.arg() {
             a.extend(["--place".into(), place.into()]);
         }
@@ -250,10 +253,9 @@ impl Choices {
         }
     }
 
-    /// The aircraft has something that a radio on its serial line can talk to: ArduPilot, or the
-    /// whoop's Betaflight.
+    /// Someone flies with sticks: everywhere but in the commander's and the spectator's seats of Towers.
     pub fn takes_serial(&self) -> bool {
-        self.flight_controller || (self.target == Target::Sim && self.hand_flown == "air65")
+        self.target != Target::Towers || self.seat == TowersSeat::Pilot
     }
 
     /// The TX15 that flies on its serial line, if one is plugged in and chosen.
@@ -719,12 +721,13 @@ impl Launcher {
                 .child(text)
         };
         let mut found: Vec<String> = self.devices.iter().map(|d| d.name.clone()).collect();
-        found.extend(
-            self.choices
-                .serial
-                .iter()
-                .map(|r| if r.radio { format!("{} (serial: telemetry and MAVLink)", r.name) } else { r.name.clone() }),
-        );
+        found.extend(self.choices.serial.iter().map(|r| {
+            if r.radio {
+                format!("{} (serial: sticks and telemetry, from the SIM001FC widget)", r.name)
+            } else {
+                r.name.clone()
+            }
+        }));
         let controllers = if found.is_empty() {
             item(false, "No radio or gamepad: plug in the TX15 (USB joystick mode) or a controller".into())
         } else {
@@ -933,14 +936,12 @@ impl Launcher {
                 })
                 .child(note(explain))
                 .children(
-                    self.choices.serial_radio().filter(|_| target != Target::Towers).map(|r| {
-                        // The whoop's own model of the radio has no such widget until the pilot adds it.
-                        let load = if fc {
-                            "sticks, telemetry and MAVLink"
-                        } else {
-                            "sticks and telemetry, if the SIM001FC widget is on its model's screen. Without it, plug the radio in again and choose USB Joystick"
-                        };
-                        note(format!("The {} on {} carries the {load}.", r.name, r.path))
+                    self.choices.serial_radio().map(|r| {
+                        let load = if fc && target != Target::Towers { "sticks, telemetry and MAVLink" } else { "sticks and telemetry" };
+                        note(format!(
+                            "The {} on {} carries the {load}. The model that is chosen on the radio must have the SIM001FC widget on a screen.",
+                            r.name, r.path
+                        ))
                     }),
                 )
                 .child(self.place_pictures(cx))
@@ -1206,11 +1207,15 @@ mod tests {
         let whoop =
             Choices { target: Target::Sim, flight_controller: false, hand_flown: "air65", ..Choices::default() };
         assert_eq!(whoop.sim_args(), ["--aircraft", "air65"]);
-        // Betaflight talks to a radio on its serial line too; the Ranger has nothing that does.
+        // Every aircraft takes a radio on its serial line.
         let wired = Choices { serial: vec![tx15()], ..whoop.clone() };
         assert_eq!(wired.sim_args(), ["--aircraft", "air65", "--flight-computer", "/dev/cu.usbmodem1"]);
         let ranger = Choices { hand_flown: "t1s-ranger", ..wired };
-        assert_eq!(ranger.sim_args(), ["--aircraft", "t1s-ranger"]);
+        assert_eq!(ranger.sim_args(), ["--aircraft", "t1s-ranger", "--flight-computer", "/dev/cu.usbmodem1"]);
+        let pilot = Choices { target: Target::Towers, seat: TowersSeat::Pilot, ..ranger.clone() };
+        assert_eq!(pilot.towers_args()[..4], ["--fly", "blue:2", "--tx15-serial", "/dev/cu.usbmodem1"]);
+        let commander = Choices { seat: TowersSeat::Commander, ..pilot };
+        assert!(!commander.towers_args().contains(&"--tx15-serial".to_string()));
         assert_eq!(whoop.title(), "Simulator, BETAFPV Air65 II");
         let station = Choices { target: Target::Station, ..whoop.clone() };
         assert_eq!(station.station_args(false), ["--station", "--direct"], "the station flies the VTOL");
@@ -1315,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tx15_on_serial_carries_the_line_only_with_ardupilot() {
+    fn a_tx15_on_serial_carries_the_line() {
         let mut c = Choices { serial: vec![tx15()], ..Choices::default() };
         assert_eq!(c.station_args(false), ["--station", "--tx15-serial", "/dev/cu.usbmodem1"]);
         c.target = Target::Sim;
@@ -1324,7 +1329,7 @@ mod tests {
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol"]);
         c.use_serial = true;
         c.flight_controller = false;
-        assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger"], "the Ranger has no flight computer");
+        assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger", "--flight-computer", "/dev/cu.usbmodem1"]);
     }
 
     #[test]

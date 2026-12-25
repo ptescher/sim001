@@ -516,6 +516,12 @@ fn sim_update(
     if whoop && let Some((sticks, aux)) = c.uart_rc.as_ref().and_then(betaflight::receive) {
         (input.sticks, input.radio_aux) = (sticks, Some(aux));
     }
+    // The other planes, too. (A stand-in for the radio sends the sim's own sticks: those stay.)
+    let on_line = c.uart_rc.filter(|_| !whoop && !c.uart_stand_in);
+    let on_line = on_line.and_then(|rc| Some((rc, aviation_computer::plane_sticks(&rc)?)));
+    if let Some((_, [roll, pitch, throttle, yaw])) = on_line {
+        input.sticks = input::Sticks { roll, pitch, throttle, yaw };
+    }
     // (A hook, the tests' stand-in pilot, holds the sticks itself.)
     if c.hook.is_none() && input.sticks != c.sticks {
         put(&mut c, replay::Input::Sticks(input.sticks));
@@ -523,6 +529,10 @@ fn sim_update(
     c.pilot_radio = input.profile == Some(input::Profile::Radio);
     c.radio_arm = input.radio_arm;
     c.radio_mode = input.radio_mode;
+    if let Some((rc, _)) = on_line {
+        // (ArduPilot's arm switch, RC5_OPTION 153, is on above 1800.)
+        (c.pilot_radio, c.radio_arm) = (true, Some(rc[4] > 1800));
+    }
     if whoop {
         if let Some(link) = &mut c.whoop_link {
             link.aux = input.radio_aux;
@@ -687,7 +697,11 @@ mod tests {
 
     impl Whoop {
         fn new() -> Self {
-            let params = (simulation_aircraft::find("air65").unwrap().params)();
+            Self::with("air65")
+        }
+
+        fn with(aircraft: &str) -> Self {
+            let params = (simulation_aircraft::find(aircraft).unwrap().params)();
             let mut input = PilotInput::load();
             (input.wizard, input.calibrate_on_start) = (None, false);
             let mut app = App::new();
@@ -764,5 +778,23 @@ mod tests {
         assert!(!w.frame(None, 0.0, Some(Action::ApArm)).0);
         let modes: Vec<_> = (0..3).map(|_| w.frame(None, 0.0, Some(Action::Mode)).1).collect();
         assert_eq!(modes, ["HORIZON", "ACRO", "ANGLE"]);
+    }
+
+    /// Every plane is flown by a radio on its serial line. CH2 is ArduPlane's: high is nose up.
+    #[test]
+    fn a_radio_on_its_serial_line_flies_the_ranger() {
+        let mut w = Whoop::with("t1s-ranger");
+        let mut rc = [1500; 16];
+        (rc[0], rc[1], rc[2], rc[3]) = (2000, 1250, 1600, 1000);
+        w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
+        w.frame(None, 0.0, None);
+        let s = w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks;
+        assert_eq!((s.roll, s.pitch, s.yaw), (1.0, -0.5, -1.0));
+        assert!((s.throttle - 0.6).abs() < 1e-3);
+        // Lost: the keys have it.
+        rc[2] = aviation_computer::FAILSAFE_THROTTLE;
+        w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
+        w.frame(None, 0.2, None);
+        assert_eq!(w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks.throttle, 0.2);
     }
 }
