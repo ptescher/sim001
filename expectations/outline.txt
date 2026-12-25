@@ -22,6 +22,7 @@ Part: Getting started
 Part: Learn to fly
   Section: The simulator
   Section: Flying with a flight controller
+  Section: Flying a whoop
   Section: Flying a VTOL
   Section: Setting up the radio
   Section: Flying with a radio

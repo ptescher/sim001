@@ -12,6 +12,7 @@
 //! path of a serial device (a USB-serial adapter to the radio, or a real UART).
 //! [`tx15`] is the other end of a virtual line: the TX15 stand-in for `--radio`.
 
+use crate::betaflight;
 use crate::sim::SimCore;
 use aviation_computer::{FlightComputer, Handset, Screen, Vehicle};
 use communication_traffic::Position;
@@ -183,7 +184,12 @@ pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
     let s = &c.state;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let p = home.moved(-s.pos.z, s.pos.x, s.pos.y);
-    let (armed, mode) = c.ap.vehicle().map(|(a, m)| (a, m.to_string())).unwrap_or((false, "-".into()));
+    let whoop = c.params.betaflight.is_some();
+    let (armed, mode) = if whoop {
+        (c.armed, betaflight::telemetry_name(c.mode).to_string())
+    } else {
+        c.ap.vehicle().map(|(a, m)| (a, m.to_string())).unwrap_or((false, "-".into()))
+    };
     let soc = (1.0 - s.used_mah / c.params.battery_capacity_mah).clamp(0.0, 1.0);
     Vehicle {
         armed,
@@ -202,7 +208,8 @@ pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
         airspeed: s.airspeed,
         climb: s.vel.y,
         heading: heading.to_degrees().rem_euclid(360.0),
-        sats: 12,
+        // The whoop has no GPS.
+        sats: if whoop { 0 } else { 12 },
     }
 }
 
@@ -287,7 +294,8 @@ fn run(core: &Core, cfg: &Config, mut line: Line, ground_station: Option<&TcpLis
     let on_radio = false;
     let mut fc = FlightComputer::with_mavlink_rate(mavlink_rate(on_radio, cfg.mavlink_rate));
     let mut autopilot: Option<TcpStream> = None;
-    let mut next_connect = 0.0;
+    // The whoop has no ArduPilot: one that runs here is another sim's.
+    let mut next_connect = if core.lock().unwrap().params.betaflight.is_some() { f64::INFINITY } else { 0.0 };
     let mut buf = [0u8; 4096];
     let (mut heard, mut sent, mut next_report, mut was_up) = (0usize, 0usize, 2.0, false);
     loop {
@@ -459,6 +467,24 @@ mod tests {
         assert_eq!(mavlink_rate(false, None), aviation_computer::MAVLINK_RATE);
         assert_eq!(mavlink_rate(true, None), 1000.0);
         assert_eq!(mavlink_rate(true, Some(20_000.0)), 20_000.0);
+    }
+
+    /// The whoop reports itself in Betaflight's words. ACRO is `AIR` there, because air mode is on.
+    #[test]
+    fn the_whoop_reports_betaflights_modes() {
+        use crate::sim::FlightMode;
+        let params = (simulation_aircraft::find("air65").unwrap().params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        let home = Position::new(-35.363261, 149.16523, 584.0);
+        let mut report = |mode, on| {
+            c.mode = mode;
+            c.set_arm_switch(on);
+            let v = vehicle(&c, &home);
+            (v.mode, v.armed, v.sats)
+        };
+        assert_eq!(report(FlightMode::Angle, false), ("ANGL".into(), false, 0));
+        assert_eq!(report(FlightMode::Horizon, true), ("HOR".into(), true, 0));
+        assert_eq!(report(FlightMode::Acro, true), ("AIR".into(), true, 0));
     }
 
     #[test]

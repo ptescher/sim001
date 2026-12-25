@@ -31,6 +31,14 @@ radio.arm = Other(65588), 0.0000, 1.0000
 # button 1 to 6: QHOVER, QLOITER, FBWA, CRUISE, AUTO and QRTL.
 radio.mode = Other(65591), 0.0000, 1.0000
 
+# ---- The switches of the Air65 II (flown by the sim's own Betaflight) -----------------------
+# Channels 5, 6 and 8, as the Air65 II reads them: arm (SA), flight mode (SB) and beeper (SD).
+# These are the axes of a TX15 on a Mac, and the sim uses them without these lines too. CH6 has
+# -1.0000 because it arrives turned round: with it, the switch low is low (ANGLE).
+radio.ch5 = Other(65588), 0.0000, 1.0000
+radio.ch6 = RightStickY, 0.0000, -1.0000
+radio.ch8 = Other(65591), 0.0000, 1.0000
+
 # ---- The two knobs (optional) ----------------------------------------------------------------
 # P1 (CH11) zooms the line-of-sight camera: all the way down is wide, all the way up is narrow.
 # With a zoom knob, the automatic zoom is off. P2 (CH12) picks the view in thirds: line of sight,

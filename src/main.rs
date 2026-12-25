@@ -38,6 +38,7 @@ mod acceptance;
 // The 3D view is the visualization domain's engine; the sim is one of its sources.
 use visualization_engine::{camera, loading, mapgen, mesh_util, model, terrain, theme};
 mod ardupilot;
+mod betaflight;
 mod feed;
 mod flight_computer;
 mod games;
@@ -131,7 +132,7 @@ fn main() {
     println!("aircraft: {}", aircraft.title);
     let mut params = (aircraft.params)();
     // Flown from the sticks (--direct), a plane that starts on the ground is thrown, as the plain T1-S is.
-    if flag("--direct") {
+    if flag("--direct") && params.flight_controller {
         params.start = simulation_aircraft::StartStyle::Hand;
     }
     let ap_port: u16 = args
@@ -145,7 +146,7 @@ fn main() {
     let mut ap_enabled = flag("--ardupilot");
     if ap_enabled && !params.flight_controller {
         eprintln!(
-            "--ardupilot: the {} has no flight controller (only a receiver and ESCs), so ArduPilot has nothing to fly",
+            "--ardupilot: the {} has no flight controller that runs ArduPilot, so it has nothing to fly",
             aircraft.title
         );
         std::process::exit(1);
@@ -257,6 +258,10 @@ fn main() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
     app.add_plugins(EnginePlugin { raytracing, liveries, tips: TIPS.to_vec() });
+    // A whoop is flown through its goggles: from the pilot box it is a dot.
+    if params.betaflight.is_some() {
+        app.world_mut().resource_mut::<camera::CamState>().mode = camera::CamMode::Fpv;
+    }
     app.insert_resource(SharedSim(core.clone()))
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()
@@ -376,7 +381,7 @@ fn main() {
             &mut app,
             suite,
             docs,
-            params.flight_controller,
+            &params,
             ap_enabled && !direct,
             aircraft.id,
             services.into_inner().unwrap(),
@@ -400,7 +405,7 @@ fn take_obstacles(obstacles: Res<Obstacles>, sim: Res<SharedSim>) {
     sim.0.lock().unwrap().obstacles = obstacles.0.clone();
 }
 
-fn pose(s: &simulation_physics::FlightState) -> Pose {
+fn pose(s: &simulation_physics::FlightState, whoop: bool) -> Pose {
     Pose {
         pos: s.pos,
         rot: s.rot,
@@ -408,6 +413,7 @@ fn pose(s: &simulation_physics::FlightState) -> Pose {
         spool: s.spool.clone(),
         tilt: s.tilt.clone(),
         crashed: s.phase == simulation_physics::Phase::Crashed,
+        whoop,
     }
 }
 
@@ -417,11 +423,11 @@ fn publish_scene(sim: Res<SharedSim>, input: Res<PilotInput>, mut scene: ResMut<
     let c = sim.0.lock().unwrap();
     for (i, slot) in scene.vehicles.iter_mut().enumerate() {
         *slot = match i {
-            0 => Some(pose(&c.state)),
+            0 => Some(pose(&c.state, c.params.betaflight.is_some())),
             // With ArduPilot their planes are on the field between games too.
             i => match &c.game {
-                Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state)),
-                None => c.parked.get(i - 1).map(pose),
+                Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state, false)),
+                None => c.parked.get(i - 1).map(|s| pose(s, false)),
             },
         };
     }
@@ -469,6 +475,7 @@ fn sim_update(
     sim: Res<SharedSim>,
     mut acc: Local<f32>,
     mut recorder: Local<Option<replay::Recorder>>,
+    mut had_radio: Local<bool>,
     scale: Option<Res<acceptance::TimeScale>>,
 ) {
     let mut c = sim.0.lock().unwrap();
@@ -481,6 +488,11 @@ fn sim_update(
         Some(r) => r.input(c, i),
         None => c.apply(&i),
     };
+    let whoop = c.params.betaflight.is_some();
+    // On its serial line the radio is the whoop's receiver, and no controller of the computer's.
+    if whoop && let Some((sticks, aux)) = c.uart_rc.as_ref().and_then(betaflight::receive) {
+        (input.sticks, input.radio_aux) = (sticks, Some(aux));
+    }
     // (A hook, the tests' stand-in pilot, holds the sticks itself.)
     if c.hook.is_none() && input.sticks != c.sticks {
         put(&mut c, replay::Input::Sticks(input.sticks));
@@ -488,13 +500,41 @@ fn sim_update(
     c.pilot_radio = input.profile == Some(input::Profile::Radio);
     c.radio_arm = input.radio_arm;
     c.radio_mode = input.radio_mode;
+    if whoop {
+        for i in betaflight::follow(&c, input.radio_aux, *had_radio) {
+            put(&mut c, i);
+        }
+    }
+    *had_radio = input.radio_aux.is_some();
+    // With a radio its switches arm the whoop and pick the mode; without one, B and M do.
+    let whoop_keys = whoop && input.radio_aux.is_none();
 
     for a in input.actions.clone() {
         match a {
             Action::Launch => put(&mut c, replay::Input::Throw),
             Action::Race => put(&mut c, replay::Input::Game(recreation_games::Kind::Race)),
             Action::Tag => put(&mut c, replay::Input::Game(recreation_games::Kind::Tag)),
-            Action::Reset => put(&mut c, replay::Input::Reset),
+            Action::Reset => {
+                if whoop_keys {
+                    put(&mut c, replay::Input::ArmSwitch(false));
+                }
+                put(&mut c, replay::Input::Reset);
+            }
+            Action::ApArm if whoop_keys => {
+                // B is a push button: a try that was refused starts again from off.
+                let on = !c.armed;
+                put(&mut c, replay::Input::ArmSwitch(false));
+                if on {
+                    put(&mut c, replay::Input::ArmSwitch(true));
+                }
+            }
+            Action::Mode if whoop_keys => {
+                let next = betaflight::next_mode(c.mode);
+                put(&mut c, replay::Input::Mode(next));
+            }
+            Action::ApArm | Action::Mode if whoop => {
+                input.notice = "The switches of the radio arm the whoop and pick the mode".into();
+            }
             // Self-levelling and rate hold are a flight controller's: a plane without one stays in MANUAL.
             Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => {
                 let next = c.mode.next();
@@ -526,7 +566,8 @@ fn sim_update(
             }
             Action::Recharge => {
                 put(&mut c, replay::Input::Recharge);
-                input.notice = "Fresh 4S 1800 mAh pack".into();
+                input.notice =
+                    format!("Fresh {:.0}S {:.0} mAh pack", c.params.battery_cells, c.params.battery_capacity_mah);
             }
             Action::ApArm => c.ap.arm_switch = !c.ap.arm_switch,
             Action::ApMode | Action::Mode => {
@@ -606,4 +647,94 @@ fn install_controller_mappings() {
     }
     // SAFETY: called first thing in main, before any other threads exist.
     unsafe { std::env::set_var("SDL_GAMECONTROLLERCONFIG", mappings.join("\n")) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use input::{AuxChannels, Sticks};
+
+    /// The sim with the whoop on the ground, and what the pilot does with a radio or the keys.
+    struct Whoop(App);
+
+    impl Whoop {
+        fn new() -> Self {
+            let params = (simulation_aircraft::find("air65").unwrap().params)();
+            let mut input = PilotInput::load();
+            (input.wizard, input.calibrate_on_start) = (None, false);
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .init_resource::<ButtonInput<KeyCode>>()
+                .insert_resource(SharedSim(Arc::new(Mutex::new(SimCore::new(params, vec![], false, 9002)))))
+                .insert_resource(input)
+                .add_systems(Update, sim_update);
+            Self(app)
+        }
+
+        /// One frame; then armed or not, and the mode.
+        fn frame(&mut self, aux: Option<(u16, u16)>, throttle: f32, key: Option<Action>) -> (bool, &'static str) {
+            let mut input = self.0.world_mut().resource_mut::<PilotInput>();
+            input.sticks = Sticks { throttle, ..Default::default() };
+            input.radio_aux = aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch8: 1000 });
+            input.actions = key.into_iter().collect();
+            self.0.update();
+            let c = self.0.world().resource::<SharedSim>().0.lock().unwrap();
+            (c.armed, c.mode.label())
+        }
+    }
+
+    /// The radio's switches arm the whoop and pick its mode; the keys B and M do nothing then, and
+    /// after a reset the switch has to go off and on.
+    #[test]
+    fn a_radio_arms_the_whoop_and_picks_its_mode() {
+        let mut w = Whoop::new();
+        assert_eq!(w.frame(Some((1000, 1000)), 0.0, None), (false, "ANGLE"));
+        assert_eq!(w.frame(Some((1000, 1000)), 0.0, Some(Action::ApArm)), (false, "ANGLE"));
+        assert_eq!(w.frame(Some((1000, 1000)), 0.0, Some(Action::Mode)), (false, "ANGLE"));
+        assert_eq!(w.frame(Some((2000, 1000)), 0.5, None), (false, "ANGLE"), "the throttle is open");
+        assert_eq!(w.frame(Some((1000, 1500)), 0.0, None), (false, "HORIZON"));
+        assert_eq!(w.frame(Some((2000, 2000)), 0.0, None), (true, "ACRO"));
+        assert_eq!(w.frame(Some((2000, 1000)), 0.0, Some(Action::Reset)), (false, "ANGLE"));
+        assert_eq!(w.frame(Some((2000, 1000)), 0.0, None), (false, "ANGLE"));
+        w.frame(Some((1000, 1000)), 0.0, None);
+        assert!(!w.frame(Some((2000, 1000)), 0.4, None).0);
+        w.frame(Some((1000, 1000)), 0.0, None);
+        assert!(w.frame(Some((2000, 1000)), 0.0, None).0);
+        assert!(!w.frame(None, 0.0, None).0, "unplugged, it disarms");
+    }
+
+    /// The radio on its serial line (`--flight-computer`) flies the whoop as the real one's receiver
+    /// does: AETR, with CH2 high for nose down, and the switches. A line gone quiet disarms it.
+    #[test]
+    fn a_radio_on_the_serial_line_flies_the_whoop() {
+        let mut w = Whoop::new();
+        let mut line = |ch: [u16; 6]| {
+            let mut rc = [1000u16; 16];
+            rc[..6].copy_from_slice(&ch);
+            w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
+            let (armed, mode) = w.frame(None, 0.7, None);
+            (armed, mode, w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks)
+        };
+        assert_eq!(line([1500, 1500, 1000, 1500, 1000, 1000]), (false, "ANGLE", Sticks::default()));
+        assert_eq!(line([1500, 1500, 1000, 1500, 2000, 1500]), (true, "HORIZON", Sticks::default()));
+        let flown = Sticks { roll: 1.0, pitch: -0.5, throttle: 0.6, yaw: -1.0 };
+        assert_eq!(line([2000, 1750, 1600, 1000, 2000, 2000]), (true, "ACRO", flown));
+        let quiet = aviation_computer::FlightComputer::new().channels(0.0);
+        w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(quiet);
+        assert_eq!(w.frame(None, 0.7, None), (false, "ACRO"), "no link: disarmed, in the mode it had");
+    }
+
+    /// Without a radio B arms and disarms, one press each, and M goes round the modes.
+    #[test]
+    fn the_keyboard_arms_the_whoop_and_picks_its_mode() {
+        let mut w = Whoop::new();
+        assert!(!w.frame(None, 0.5, Some(Action::ApArm)).0, "the throttle is open");
+        assert!(w.frame(None, 0.0, Some(Action::ApArm)).0, "one press");
+        assert!(w.frame(None, 0.0, None).0);
+        assert!(!w.frame(None, 0.0, Some(Action::Reset)).0);
+        assert!(w.frame(None, 0.0, Some(Action::ApArm)).0, "one press after a reset");
+        assert!(!w.frame(None, 0.0, Some(Action::ApArm)).0);
+        let modes: Vec<_> = (0..3).map(|_| w.frame(None, 0.0, Some(Action::Mode)).1).collect();
+        assert_eq!(modes, ["HORIZON", "ACRO", "ANGLE"]);
+    }
 }

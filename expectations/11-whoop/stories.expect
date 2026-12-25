@@ -1,0 +1,17 @@
+Story: Your first whoop flight
+  As a pilot with a new whoop
+  I want to lift off, lean and become level again
+  So that I can practise before I fly the real one
+
+  In this tutorial you arm the whoop, lift it off, lean it to the left and let it become level. Use
+  small movements of the throttle. The whoop is light and has much power.
+
+  Scenario: Lift off, lean and become level
+    When the pilot arms the whoop
+    Then the whoop is armed
+    When the pilot lifts the whoop off
+    Then the plane is flying
+    When the pilot rolls the plane to the left
+    Then the wings are banked
+    When the pilot releases the roll stick
+    Then the wings are level

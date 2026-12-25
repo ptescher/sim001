@@ -9,12 +9,13 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `--aircraft t1s-vtol` | The T1-S VTOL with its own ArduPilot. This is the default. |
 | `--aircraft t1s-ranger` | The plain T1-S Ranger, with no flight controller |
 | `--aircraft seeker3` | The DeepSpace Seeker 3 quadcopter, with its own ArduPilot |
+| `--aircraft air65` | The BETAFPV Air65 II whoop, with the flight modes of Betaflight and no ArduPilot |
 | `--raytrace` | Ray-traced shadows, global illumination and reflections |
 | `--map NAME` | A real place: `cypress` or `berkeley` |
 | `--fullscreen` | Start in borderless full screen |
 | `--ardupilot` | Use the sim as the physics of an ArduPlane SITL that you start yourself |
 | `--direct` | With ArduPilot: your sticks fly the plane through the sim's own modes |
-| `--flight-computer PORT` | Read the radio from the flight computer on a serial port. The sim ignores the USB controller. |
+| `--flight-computer PORT` | Read the radio on a serial port, and send telemetry back to it. The sim ignores the USB controller. |
 | `--feed [PORT]`, `--feed-size WxH` | Stream the sensor camera over TCP (default port 5600) |
 | `--window-rect x,y,w,h`, `--title-bar N` | Place the window |
 | `--exit-with-parent` | Quit when the program that started the sim quits |

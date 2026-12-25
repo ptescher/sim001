@@ -509,7 +509,7 @@ pub fn step(
     let q = 0.5 * RHO * air_body.length();
     force += -air_body * p.fuselage_cda * q;
     // A little extra rotational damping from the fuselage and booms.
-    torque += -s.omega * Vec3::new(0.0004, 0.0006, 0.0002) * (1.0 + s.airspeed * 0.05);
+    torque += -s.omega * p.spin_damping * (1.0 + s.airspeed * 0.05);
 
     // Ground contacts (computed in world frame).
     let mut world_force = s.rot * force;
@@ -544,7 +544,7 @@ pub fn step(
                     crash(s, "Prop strike");
                     return;
                 }
-                let fn_mag = (2500.0 * pen - 45.0 * vn).max(0.0);
+                let fn_mag = (p.contact_stiffness * pen - p.contact_damping * vn).max(0.0);
                 let vt = v - n * vn;
                 let mu = if ground.is_runway(wp.x, wp.z) { 0.30 } else { 0.55 };
                 let ft = -vt / vt.length().max(0.3) * mu * fn_mag;

@@ -64,7 +64,10 @@ pub fn params() -> AircraftParams {
         outputs: vec![Output { kind: OutputKind::Motor, invert: false }; 4],
         // Flow along the body's X (side), Y (from above) and Z (head on).
         fuselage_cda: Vec3::new(0.005, 0.012, 0.003),
+        spin_damping: Vec3::new(0.0004, 0.0006, 0.0002),
         contacts,
+        contact_stiffness: 2500.0,
+        contact_damping: 45.0,
         servo_rate: 600.0 * crate::t1s_ranger::geom::DEG,
         battery_cells: 4.0,
         battery_hv: false,
@@ -72,6 +75,7 @@ pub fn params() -> AircraftParams {
         battery_resistance: 0.04,
         start: StartStyle::Ground { rest_height: 0.022 },
         flight_controller: true,
+        betaflight: None,
         // The mode channel: climb-rate hover, position hold, guided, auto, the way home, land.
         rc_modes: vec!["QHOVER", "QLOITER", "GUIDED", "AUTO", "QRTL", "QLAND"],
     }

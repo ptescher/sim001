@@ -106,7 +106,7 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | W/S, A/D (or arrows) | pitch (S = nose up), roll |
 | Q/E | rudder (V-tail mix + differential thrust) |
 | Shift/Ctrl, 1-5, 0 | throttle up/down, preset 20-100%, cut |
-| M | flight mode: MANUAL / ANGLE (self-level) / ACRO (rate) |
+| M | flight mode: MANUAL / ANGLE (self-level) / ACRO (rate); on the Air65 II without a radio: ANGLE / HORIZON / ACRO |
 | L / X | low-high rates / differential thrust on-off |
 | C / Z | camera: line-of-sight from the pilot box, chase, FPV (nose cam, 20° up) / LOS auto-zoom |
 | `[` `]` `,` `.` `/` | wind speed, wind direction, turbulence |

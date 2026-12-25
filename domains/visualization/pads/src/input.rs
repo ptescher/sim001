@@ -9,9 +9,9 @@
 //! keys, the same `controls.cfg` and the same gamepad mapping (`InputPlugin`, then `PilotInput`).
 
 use crate::{GcPads, PadSnapshot};
-use bevy::input::gamepad::{AxisSettings, GamepadAxis, GamepadButton, GamepadInput, GamepadSettings};
+use bevy::input::gamepad::{AxisSettings, GamepadAxis, GamepadButton, GamepadInput, GamepadSettings, RawGamepadEvent};
 use bevy::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 pub const CONFIG_PATH: &str = "controls.cfg";
@@ -97,6 +97,17 @@ impl AxisMap {
     }
 }
 
+/// The radio's switches as a Betaflight quadcopter's receiver gets them, in µs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuxChannels {
+    /// AUX1: the arm switch.
+    pub ch5: u16,
+    /// AUX2: the flight mode.
+    pub ch6: u16,
+    /// AUX4: the beeper.
+    pub ch8: u16,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThrottleMap {
     pub axis: GamepadAxis,
@@ -116,6 +127,10 @@ pub struct RadioConfig {
     pub arm: Option<AxisMap>,
     /// The channel the pilot gave to ArduPilot mode: it goes to the autopilot as it is.
     pub mode: Option<AxisMap>,
+    /// Channels 5, 6 and 8, for a Betaflight quadcopter (see [`AuxChannels`]).
+    pub ch5: AxisMap,
+    pub ch6: AxisMap,
+    pub ch8: AxisMap,
     /// A knob for the line-of-sight camera's zoom, and one that picks the camera view.
     pub zoom: Option<AxisMap>,
     pub view: Option<AxisMap>,
@@ -136,6 +151,11 @@ impl Default for RadioConfig {
             buttons: HashMap::new(),
             arm: None,
             mode: None,
+            // CH5 = HID Ry, CH6 = HID Rz, CH7 = Slider, CH8 = Dial.
+            ch5: AxisMap { axis: GamepadAxis::Other(0x0001_0034), center: 0.0, scale: 1.0 },
+            // (gilrs takes Rz for the Y axis of a stick, and turns it round.)
+            ch6: AxisMap { axis: GamepadAxis::RightStickY, center: 0.0, scale: -1.0 },
+            ch8: AxisMap { axis: GamepadAxis::Other(0x0001_0037), center: 0.0, scale: 1.0 },
             zoom: None,
             view: None,
             names: ["tx15", "edgetx", "radiomaster", "opentx", "frsky", "jumper", "tx16", "boxer", "zorro"]
@@ -212,6 +232,8 @@ pub struct PilotInput {
     /// What the radio's arm switch and mode channel read this frame, if the pilot gave it them.
     pub radio_arm: Option<bool>,
     pub radio_mode: Option<u16>,
+    /// The radio's switches for a Betaflight quadcopter, while a radio flies.
+    pub radio_aux: Option<AuxChannels>,
     /// The radio's zoom and view knobs, 0 to 1, if the pilot gave it them.
     pub radio_zoom: Option<f32>,
     pub radio_view: Option<f32>,
@@ -241,6 +263,7 @@ impl PilotInput {
             only_pad: None,
             radio_arm: None,
             radio_mode: None,
+            radio_aux: None,
             radio_zoom: None,
             radio_view: None,
             calibrate_on_start: std::env::args().any(|a| a == "--calibrate"),
@@ -370,6 +393,9 @@ fn parse_config(text: &str, radio: &mut RadioConfig, pad: &mut GamepadConfig) {
             }
             "radio.arm" => radio.arm = axis_map(v),
             "radio.mode" => radio.mode = axis_map(v),
+            "radio.ch5" => radio.ch5 = axis_map(v).unwrap_or(radio.ch5),
+            "radio.ch6" => radio.ch6 = axis_map(v).unwrap_or(radio.ch6),
+            "radio.ch8" => radio.ch8 = axis_map(v).unwrap_or(radio.ch8),
             "radio.zoom" => radio.zoom = axis_map(v),
             "radio.view" => radio.view = axis_map(v),
             "radio.names" => {
@@ -411,6 +437,9 @@ fn config_text(radio: &RadioConfig, pad: &GamepadConfig) -> String {
     }
     if let Some(m) = &radio.mode {
         let _ = writeln!(s, "radio.mode = {}", am(m));
+    }
+    for (name, m) in [("ch5", &radio.ch5), ("ch6", &radio.ch6), ("ch8", &radio.ch8)] {
+        let _ = writeln!(s, "radio.{name} = {}", am(m));
     }
     if let Some(m) = &radio.zoom {
         let _ = writeln!(s, "radio.zoom = {}", am(m));
@@ -470,18 +499,33 @@ fn smooth_key(cur: f32, neg: bool, pos: bool, dt: f32) -> f32 {
     cur + (target - cur).clamp(-rate * dt, rate * dt)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     pads: Query<(Entity, &Gamepad, Option<&Name>)>,
     gc: Res<GcPads>,
     mut input: ResMut<PilotInput>,
+    mut raw: MessageReader<RawGamepadEvent>,
+    mut heard: Local<HashSet<(Entity, GamepadAxis)>>,
     mut last_debug: Local<String>,
 ) {
     let dt = time.delta_secs().min(0.1);
     input.actions.clear();
     input.pad_view = None;
     let input = &mut *input;
+
+    // Which channels each controller has reported. Bevy gives an axis that it has not heard the
+    // value 0, a channel's middle.
+    for e in raw.read() {
+        match e {
+            RawGamepadEvent::Connection(c) => heard.retain(|(pad, _)| *pad != c.gamepad),
+            RawGamepadEvent::Axis(a) => {
+                heard.insert((a.gamepad, a.axis));
+            }
+            RawGamepadEvent::Button(_) => {}
+        }
+    }
 
     // Keyboard actions.
     let key_actions = [
@@ -651,6 +695,7 @@ pub fn read_input(
     let mut sticks = input.kb;
     input.radio_arm = None;
     input.radio_mode = None;
+    input.radio_aux = None;
     input.radio_zoom = None;
     input.radio_view = None;
     input.source = "keyboard".into();
@@ -665,7 +710,10 @@ pub fn read_input(
                 Profile::Radio => {
                     let r = &input.radio;
                     let t = &r.throttle;
-                    let raw_t = pad.get_unclamped(t.axis).unwrap_or(t.low);
+                    // A radio's channel at the bottom is 0 on USB, and macOS reports changes from
+                    // 0: one that has not been heard is at the bottom.
+                    let heard = |a: GamepadAxis| heard.contains(&(e, a));
+                    let raw_t = pad.get_unclamped(t.axis).filter(|_| heard(t.axis)).unwrap_or(t.low);
                     let thr = ((raw_t - t.low) / (t.high - t.low)).clamp(0.0, 1.0);
                     sticks.roll = (r.roll.read(pad) + input.kb.roll).clamp(-1.0, 1.0);
                     // Radio stick forward = nose down.
@@ -681,8 +729,12 @@ pub fn read_input(
                     }
                     input.radio_arm = arm;
                     input.radio_mode = mode;
+                    let us = |m: AxisMap| channel_pwm(if heard(m.axis) { m.read(pad) } else { -1.0 });
+                    input.radio_aux = Some(AuxChannels { ch5: us(r.ch5), ch6: us(r.ch6), ch8: us(r.ch8) });
                     input.radio_zoom = r.zoom.map(|m| knob(m.read(pad)));
-                    input.radio_view = r.view.map(|m| knob(m.read(pad)));
+                    // Not heard yet, it picks no view (its middle is the chase camera).
+                    input.radio_view =
+                        r.view.filter(|m| pad.get_unclamped(m.axis).is_some()).map(|m| knob(m.read(pad)));
                 }
                 Profile::Gamepad => {
                     let snap = PadSnapshot {
@@ -1004,5 +1056,126 @@ mod switch_tests {
         assert!(radio.zoom.is_some() && radio.view.is_some(), "the two knobs");
         assert!(radio.names.iter().any(|n| n == "tx15"));
         assert_eq!(pad.stick_mode, 2);
+    }
+
+    /// A program with the sim's input layer and a TX15 plugged in as a USB joystick, mapped by the
+    /// example controls file. `axes` is what the radio has sent.
+    fn tx15(axes: &[(GamepadAxis, f32)]) -> App {
+        use bevy::input::InputPlugin as BevyInput;
+        use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, BevyInput)).insert_resource(GcPads::new(false));
+        let mut input = PilotInput::load();
+        input.calibrate_on_start = false;
+        input.radio = RadioConfig::default();
+        parse_config(include_str!("../../../../controls.cfg.example"), &mut input.radio, &mut input.gamepad);
+        app.insert_resource(input)
+            .add_systems(PreUpdate, configure_new_gamepads.after(bevy::input::InputSystems))
+            .add_systems(Update, read_input);
+        let pad = app.world_mut().spawn_empty().id();
+        app.world_mut().write_message(GamepadConnectionEvent::new(
+            pad,
+            GamepadConnection::Connected {
+                name: "Radiomaster TX15 Joystick".into(),
+                vendor_id: None,
+                product_id: None,
+            },
+        ));
+        app.update();
+        for &(axis, v) in axes {
+            app.world_mut().write_message(bevy::input::gamepad::RawGamepadEvent::Axis(
+                RawGamepadAxisChangedEvent::new(pad, axis, v),
+            ));
+        }
+        app.update();
+        app
+    }
+
+    /// The example file has the axes that the sim uses without it.
+    #[test]
+    fn the_example_file_and_the_sim_agree_on_the_aux_channels() {
+        let (mut radio, d) = (RadioConfig::default(), RadioConfig::default());
+        radio.ch6.scale = 0.0;
+        parse_config(include_str!("../../../../controls.cfg.example"), &mut radio, &mut GamepadConfig::default());
+        assert_eq!((radio.ch5, radio.ch6, radio.ch8), (d.ch5, d.ch6, d.ch8));
+    }
+
+    /// The TX15 as a USB joystick, with the example mapping: every stick goes the way the pilot
+    /// moves it, and the throttle is where the stick is, from none to all of it.
+    #[test]
+    fn a_tx15_joystick_moves_the_sticks_the_way_the_pilot_does() {
+        // The TX15 sends the elevator stick low when it is forward.
+        let app = tx15(&[
+            (GamepadAxis::LeftStickX, 0.5),
+            (GamepadAxis::LeftStickY, 1.0),
+            (GamepadAxis::Other(65587), -0.25),
+            (GamepadAxis::RightStickX, 1.0),
+        ]);
+        let input = app.world().resource::<PilotInput>();
+        assert_eq!(input.profile, Some(Profile::Radio));
+        let s = input.sticks;
+        assert_eq!((s.roll, s.yaw, s.throttle), (0.5, -0.25, 1.0));
+        assert_eq!(s.pitch, 1.0);
+        let down = tx15(&[(GamepadAxis::RightStickX, -1.0)]);
+        assert_eq!(down.world().resource::<PilotInput>().sticks.throttle, 0.0);
+    }
+
+    /// What gilrs makes of an EdgeTX channel (0 to 2047 for 988 to 2012 µs) on a Mac: CH6 is the
+    /// HID usage Rz, which it takes for a stick's Y axis and turns round.
+    fn sent(ch: u8, us: f32) -> (GamepadAxis, f32) {
+        let v = ((us - 1500.0) / 500.0).clamp(-1.0, 1.0);
+        match ch {
+            5 => (GamepadAxis::Other(0x0001_0034), v),
+            6 => (GamepadAxis::RightStickY, -v),
+            8 => (GamepadAxis::Other(0x0001_0037), v),
+            _ => unreachable!(),
+        }
+    }
+
+    fn aux(axes: &[(GamepadAxis, f32)]) -> AuxChannels {
+        tx15(axes).world().resource::<PilotInput>().radio_aux.expect("a radio flies")
+    }
+
+    /// Channels 5, 6 and 8 arrive as the radio sends them: low is low on CH6 too.
+    #[test]
+    fn a_tx15s_switches_arrive_as_the_radio_sends_them() {
+        let low = aux(&[sent(5, 1000.0), sent(6, 1000.0), sent(8, 1000.0)]);
+        assert_eq!(low, AuxChannels { ch5: 1000, ch6: 1000, ch8: 1000 });
+        assert_eq!(aux(&[sent(6, 1500.0)]).ch6, 1500);
+        let high = aux(&[sent(5, 2000.0), sent(6, 2000.0), sent(8, 2000.0)]);
+        assert_eq!(high, AuxChannels { ch5: 2000, ch6: 2000, ch8: 2000 });
+    }
+
+    /// A channel that is at the bottom when the radio is plugged in may never be reported (macOS
+    /// reports changes, from 0). It reads low, not in the middle: disarmed, ANGLE, throttle closed.
+    #[test]
+    fn a_channel_that_has_not_been_heard_is_low() {
+        let app = tx15(&[]);
+        let input = app.world().resource::<PilotInput>();
+        assert_eq!(input.radio_aux, Some(AuxChannels { ch5: 1000, ch6: 1000, ch8: 1000 }));
+        assert_eq!(input.sticks.throttle, 0.0);
+        // Heard in the middle, it is in the middle.
+        assert_eq!(aux(&[sent(6, 1000.0), sent(6, 1500.0)]).ch6, 1500);
+    }
+
+    /// The three channels are in the config file, and a file without them has the TX15's.
+    #[test]
+    fn the_aux_channels_are_saved_and_read_back() {
+        let mut radio = RadioConfig::default();
+        parse_config("radio.ch6 = Other(7), 0.1, -1.0\n", &mut radio, &mut GamepadConfig::default());
+        assert_eq!(radio.ch6, AxisMap { axis: GamepadAxis::Other(7), center: 0.1, scale: -1.0 });
+        assert_eq!(radio.ch5, RadioConfig::default().ch5);
+        let mut again = RadioConfig::default();
+        parse_config(&config_text(&radio, &GamepadConfig::default()), &mut again, &mut GamepadConfig::default());
+        assert_eq!((again.ch5, again.ch6, again.ch8), (radio.ch5, radio.ch6, radio.ch8));
+    }
+
+    /// The view knob picks no view until the radio has said where it is: the program keeps the
+    /// view it starts in.
+    #[test]
+    fn a_view_knob_that_has_not_been_heard_picks_nothing() {
+        let view = |axes: &[(GamepadAxis, f32)]| tx15(axes).world().resource::<PilotInput>().radio_view;
+        assert_eq!(view(&[]), None);
+        assert_eq!(view(&[(GamepadAxis::Other(65595), 1.0)]), Some(1.0));
     }
 }

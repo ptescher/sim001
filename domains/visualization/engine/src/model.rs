@@ -2,7 +2,7 @@
 
 use crate::foam::{GRAIN_MEAN, foam_normal, foam_texture, world_uv};
 use crate::mesh_util::{GeoBuilder, PanelSpec, airfoil_panel, cuboid, loft};
-use crate::{Pose, Scene};
+use crate::{Look, Pose, Scene};
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 use simulation_aircraft::t1s_ranger::geom::*;
@@ -36,10 +36,9 @@ pub struct TiltVis(pub usize, pub usize);
 #[derive(Component)]
 pub struct RearRotor(pub usize);
 
-/// One look of a plane: the T1-S (`false`) or the Seeker 3 quadcopter (`true`). Only the one that
-/// the pose calls for is shown.
+/// One look of a plane. Only the one that the pose calls for is shown.
 #[derive(Component)]
-pub struct Variant(pub usize, pub bool);
+pub struct Variant(pub usize, pub Look);
 
 /// A propeller: the plane and the motor.
 #[derive(Component)]
@@ -486,10 +485,63 @@ pub fn spawn_plane(
     }
 
     // The T1-S is one variant of the plane, hidden for a quadcopter, which has its own.
-    let wing = commands.spawn((Variant(plane, false), Transform::IDENTITY, Visibility::default())).id();
+    let wing = commands.spawn((Variant(plane, Look::T1s), Transform::IDENTITY, Visibility::default())).id();
     commands.entity(wing).add_children(&children);
     let quad = spawn_quad(commands, meshes, materials, &m, plane);
     commands.entity(root).add_children(&[wing, quad]);
+    // Only you fly the whoop.
+    if plane == 0 {
+        let whoop = spawn_whoop(commands, meshes, materials, &m, plane);
+        commands.entity(root).add_child(whoop);
+    }
+}
+
+/// The BETAFPV Air65 II, from `simulation_aircraft::air65`'s layout: four ducts round the props,
+/// the battery under the frame and a canopy with the camera on top.
+fn spawn_whoop(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    m: &Mats,
+    plane: usize,
+) -> Entity {
+    use simulation_aircraft::air65::{BOTTOM, LAYOUT, MOTOR_Y, PROP_RADIUS};
+    let root = commands.spawn((Variant(plane, Look::Whoop), Transform::IDENTITY, Visibility::default())).id();
+    let mut parts: Vec<Entity> = Vec::new();
+    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let mut add = |commands: &mut Commands, mesh: Handle<Mesh>, mat: &Handle<StandardMaterial>, t: Transform| {
+        parts.push(commands.spawn(rt(mesh, mat.clone(), t)).id());
+    };
+    // The frame's plate, the battery along it, and the canopy.
+    let frame = meshes.add(cuboid(Vec3::new(0.026, 0.002, 0.026)));
+    add(commands, frame, &m.black, Transform::from_xyz(0.0, -0.002, 0.0));
+    let battery = meshes.add(cuboid(Vec3::new(0.011, 0.0075, 0.056)));
+    add(commands, battery, &m.accent, Transform::from_xyz(0.0, BOTTOM + 0.005, 0.002));
+    let canopy = meshes.add(cuboid(Vec3::new(0.017, 0.016, 0.022)));
+    let tilt = Transform::from_xyz(0.0, 0.009, -0.003).with_rotation(Quat::from_rotation_x(0.35));
+    add(commands, canopy, &m.white, tilt);
+    let glass = meshes.add(cuboid(Vec3::new(0.008, 0.008, 0.003)));
+    add(commands, glass, &m.glass, tilt * Transform::from_xyz(0.0, 0.001, -0.012));
+    // Each duct: a thin wall round the prop, and a strut across it that holds the motor.
+    let duct = meshes.add(Extrusion::new(Annulus::new(PROP_RADIUS + 0.001, PROP_RADIUS + 0.0022), 0.011));
+    let strut = meshes.add(cuboid(Vec3::new(2.0 * PROP_RADIUS + 0.002, 0.0015, 0.002)));
+    let bell = meshes.add(loft(&[(-0.004, 0.0045, 0.0045, 0.0), (0.004, 0.0045, 0.0045, 0.0)], 0.0, 14, true));
+    let mut motors = Vec::new();
+    for (i, &(x, z, _, ccw)) in LAYOUT.iter().enumerate() {
+        add(commands, duct.clone(), &m.black, Transform::from_xyz(x, 0.0, z).with_rotation(upright));
+        let across = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4 * -(x * z).signum());
+        add(commands, strut.clone(), &m.black, Transform::from_xyz(x, -0.005, z).with_rotation(across));
+        let motor = commands
+            .spawn((Transform::from_xyz(x, MOTOR_Y - 0.003, z).with_rotation(upright), Visibility::default()))
+            .id();
+        let mut on_motor = vec![commands.spawn(rt(bell.clone(), m.metal.clone(), Transform::IDENTITY)).id()];
+        on_motor.extend(spawn_rotor(commands, meshes, materials, m, plane, i, Vec3::ZERO, ccw, PROP_RADIUS));
+        commands.entity(motor).add_children(&on_motor);
+        motors.push(motor);
+    }
+    parts.extend(motors);
+    commands.entity(root).add_children(&parts);
+    root
 }
 
 /// The DeepSpace Seeker 3: a deadcat quad, from `simulation_aircraft::seeker3`'s layout.
@@ -501,7 +553,7 @@ fn spawn_quad(
     plane: usize,
 ) -> Entity {
     use simulation_aircraft::seeker3::{LAYOUT, MOTOR_Y, PROP_RADIUS};
-    let root = commands.spawn((Variant(plane, true), Transform::IDENTITY, Visibility::default())).id();
+    let root = commands.spawn((Variant(plane, Look::Seeker3), Transform::IDENTITY, Visibility::default())).id();
     let mut parts: Vec<Entity> = Vec::new();
     fn add(
         parts: &mut Vec<Entity>,
@@ -667,8 +719,8 @@ pub fn sync_plane(
         }
     }
     for (v, mut t) in &mut variants {
-        let quad = state(v.0).is_some_and(Pose::is_quad);
-        t.scale = Vec3::splat(if quad == v.1 { 1.0 } else { 1e-4 });
+        let look = state(v.0).map_or(Look::T1s, Pose::look);
+        t.scale = Vec3::splat(if look == v.1 { 1.0 } else { 1e-4 });
     }
     for (cs, mut t) in &mut surfaces {
         // Surfaces are modelled "trailing edge down = positive"; rotating about an axis
@@ -700,7 +752,8 @@ pub fn sync_plane(
         // Real rpm would alias at display rate; show a slowed-down spin and let the
         // translucent disc carry the "fast" look.
         let quad = s.is_quad();
-        let dir = if (quad && p.1 >= 2) || (!quad && p.1 == 1) { -1.0 } else { 1.0 };
+        let whoop_ccw = s.whoop && simulation_aircraft::air65::LAYOUT.get(p.1).is_some_and(|l| !l.3);
+        let dir = if whoop_ccw || (quad && !s.whoop && p.1 >= 2) || (!quad && p.1 == 1) { -1.0 } else { 1.0 };
         let a = &mut angles[p.0][p.1];
         *a = (*a + dir * s.spool.get(p.1).copied().unwrap_or(0.0).sqrt() * 21.0 * time.delta_secs())
             % std::f32::consts::TAU;

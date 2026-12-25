@@ -24,9 +24,10 @@ Vocabulary:
   State: the wings are level | banked
     Shows: banked: the plane banks, and the roll reading on the ATT line of the HUD moves away from 0
     Shows: level: the wings become level, and the roll reading on the ATT line of the HUD goes back to near 0
-  State: the flight controller is fitted | missing
+  State: the flight controller is fitted | missing | Betaflight
+    Shows: Betaflight: the top line of the HUD says ARMED or DISARMED
     Shows: missing: the plane has only a receiver and two ESCs, so the sticks move the control surfaces directly
-  State: the flight mode is MANUAL | ANGLE | ACRO
+  State: the flight mode is MANUAL | ANGLE | HORIZON | ACRO
     Set: press M on the keyboard until the flight mode is {value}
     Shows: the top line of the HUD starts with {value}
   State: the rates are low | high

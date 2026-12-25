@@ -86,6 +86,8 @@ local telemetry = {
   airspeed = 0, groundspeed = 0, climb = 0, heading = 0, alt = 0, sats = 0, lat = 0, lon = 0,
   homeAlt = nil, homeLat = nil, homeLon = nil, last = 0, frames = 0, forwarded = 0,
 }
+-- For the FLTMODE widget: the radio's widgets share one Lua state.
+SIM001FC_TELEMETRY = telemetry
 local messages = {}          -- the last ArduPilot STATUSTEXT lines, newest last: { severity, text }
 local mav = ""               -- MAVLink bytes from the plane, until whole messages are in them
 local pending = ""

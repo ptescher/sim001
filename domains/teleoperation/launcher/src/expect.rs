@@ -10,7 +10,7 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, Launcher, Target, TowersPlace, TowersSeat};
+use crate::app::{self, HAND_FLOWN, Launcher, Target, TowersPlace, TowersSeat};
 use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
@@ -44,6 +44,7 @@ const SLIDE: Duration = Duration::from_millis(300);
 const STATES: &[&str] = &[
     "the launch target",
     "the flight controller choice",
+    "the hand-flown plane choice",
     "the place choice",
     "the ray tracing choice",
     "the red team",
@@ -78,6 +79,7 @@ const ARRANGED: &[&str] = &[
     "the Towers seat",
     "the Towers place choice",
     "the flight controller choice",
+    "the hand-flown plane choice",
     "the place choice",
     "the ray tracing choice",
     "the launch button",
@@ -92,6 +94,7 @@ const ARRANGED: &[&str] = &[
 const SETTABLE: &[&str] = &[
     "the launch target",
     "the flight controller choice",
+    "the hand-flown plane choice",
     "the place choice",
     "the ray tracing choice",
     "the red team",
@@ -140,6 +143,7 @@ fn click(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
 struct Seen {
     target: Target,
     flight_controller: bool,
+    hand_flown: &'static str,
     map: Option<String>,
     scene: &'static str,
     raytrace: bool,
@@ -161,6 +165,7 @@ impl Seen {
         Seen {
             target: l.choices.target,
             flight_controller: l.choices.flight_controller,
+            hand_flown: l.choices.hand_flown,
             map: l.choices.map.clone(),
             scene: l.choices.scene,
             raytrace: l.choices.raytrace,
@@ -227,6 +232,9 @@ impl Seen {
             "the flight controller choice" => {
                 s(if self.flight_controller { "WITH ARDUPILOT" } else { "WITHOUT ARDUPILOT" })
             }
+            "the hand-flown plane choice" => {
+                s(HAND_FLOWN.iter().find(|(id, ..)| *id == self.hand_flown).map_or("none", |(_, name, _)| *name))
+            }
             "the place choice" => Ok(Value::from(match (&self.map, self.scene) {
                 (Some(m), _) => m.to_uppercase(),
                 (None, "winter") => "ALPINE WINTER".into(),
@@ -262,6 +270,8 @@ impl Seen {
                 "the T1-S VTOL"
             } else if self.has("--aircraft t1s-ranger") {
                 "the T1-S Ranger"
+            } else if self.has("--aircraft air65") {
+                "the Air65 II"
             } else {
                 "none"
             }),
@@ -390,6 +400,11 @@ impl LauncherDriver {
             self.choose(var, value)?;
             return self.choose(&target, &back);
         }
+        // The hand-flown planes are on screen only with FLY and WITHOUT ARDUPILOT: what a plain start
+        // needs is there already.
+        if is("the hand-flown plane choice", &var.subject) && seen.read(&var.subject).is_ok_and(|v| text(&v) == want) {
+            return Ok(());
+        }
         let id = match var.subject.to_lowercase().as_str() {
             "the launch target" => match want.as_str() {
                 "FLY" => "t-sim",
@@ -406,6 +421,10 @@ impl LauncherDriver {
                 "cams".to_string()
             }
             "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
+            "the hand-flown plane choice" => match HAND_FLOWN.iter().find(|(_, name, _)| *name == want) {
+                Some((_, _, button)) => button.to_string(),
+                None => return Err(format!("the launcher has no plane called {want}")),
+            },
             "the towers place choice" => match TowersPlace::ALL.into_iter().find(|p| p.name() == want) {
                 Some(p) => p.id().to_string(),
                 None => return Err(format!("no place of Towers is called {want}")),

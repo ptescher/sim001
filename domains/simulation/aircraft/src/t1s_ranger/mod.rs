@@ -171,7 +171,10 @@ pub fn params() -> AircraftParams {
             Output { kind: OutputKind::Motor, invert: false },
         ],
         fuselage_cda: Vec3::new(0.018, 0.026, 0.0042),
+        spin_damping: Vec3::new(0.0004, 0.0006, 0.0002),
         contacts,
+        contact_stiffness: 2500.0,
+        contact_damping: 45.0,
         servo_rate: 600.0 * DEG,
         battery_cells: 4.0,
         battery_hv: false,
@@ -180,6 +183,7 @@ pub fn params() -> AircraftParams {
         start: crate::StartStyle::Hand,
         // The plain PNP plane has a receiver and two ESCs.
         flight_controller: false,
+        betaflight: None,
         rc_modes: vec![],
     }
 }

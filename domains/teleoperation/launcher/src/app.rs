@@ -50,6 +50,8 @@ pub struct Choices {
     pub flight_controller: bool,
     /// The plane flown with ArduPilot (one of [`PLANES`]).
     pub plane: &'static str,
+    /// The plane that the sim flies without ArduPilot (one of [`HAND_FLOWN`]).
+    pub hand_flown: &'static str,
     pub raytrace: bool,
     pub fullscreen: bool,
     /// Skip rebuilding before the start.
@@ -132,6 +134,10 @@ pub const PLANES: [(&str, &str, &str); 3] = [
     ("seeker3", "SEEKER 3 (LIGHT QUAD)", "plane-seeker3"),
 ];
 
+/// The planes that the sim flies without ArduPilot, by `--aircraft` id, name and button.
+pub const HAND_FLOWN: [(&str, &str, &str); 2] =
+    [("t1s-ranger", "T1-S RANGER", "plane-t1s-ranger"), ("air65", "AIR65 II (WHOOP)", "plane-air65")];
+
 impl Default for Choices {
     /// What the launcher opens on: the station with ArduPilot, in the Alpine Valley.
     fn default() -> Choices {
@@ -139,6 +145,7 @@ impl Default for Choices {
             target: Target::Station,
             flight_controller: true,
             plane: PLANES[0].0,
+            hand_flown: HAND_FLOWN[0].0,
             raytrace: false,
             fullscreen: false,
             no_build: false,
@@ -168,7 +175,7 @@ impl Choices {
     pub fn sim_args(&self) -> Vec<String> {
         let mut a: Vec<String> = vec![];
         a.push("--aircraft".into());
-        a.push(if self.flight_controller { self.plane } else { "t1s-ranger" }.into());
+        a.push(if self.flight_controller { self.plane } else { self.hand_flown }.into());
         a.extend(self.place_args());
         if self.raytrace {
             a.push("--raytrace".into());
@@ -230,9 +237,15 @@ impl Choices {
         a
     }
 
-    /// The TX15 the station will use on its serial line, if one is plugged in and chosen.
+    /// The aircraft has something that a radio on its serial line can talk to: ArduPilot, or the
+    /// whoop's Betaflight.
+    pub fn takes_serial(&self) -> bool {
+        self.flight_controller || (self.target == Target::Sim && self.hand_flown == "air65")
+    }
+
+    /// The TX15 that flies on its serial line, if one is plugged in and chosen.
     pub fn serial_radio(&self) -> Option<&SerialRadio> {
-        if !self.use_serial || !self.flight_controller {
+        if !self.use_serial || !self.takes_serial() {
             return None;
         }
         self.serial.iter().find(|r| r.radio)
@@ -251,7 +264,10 @@ impl Choices {
                 "seeker3" => "Simulator, Seeker 3 with ArduPilot",
                 _ => "Simulator, T1-S VTOL with ArduPilot",
             },
-            (Target::Sim, false) => "Simulator, T1-S Ranger",
+            (Target::Sim, false) => match self.hand_flown {
+                "air65" => "Simulator, BETAFPV Air65 II",
+                _ => "Simulator, T1-S Ranger",
+            },
             (Target::Station, true) => "Ground station with ArduPilot",
             (Target::Station, false) => "Ground station, sticks direct",
         }
@@ -787,6 +803,9 @@ impl Launcher {
             (Target::Sim, true) => {
                 "The T1-S VTOL. The sim starts its own ArduPilot (native build or Docker); fly it with your radio."
             }
+            (Target::Sim, false) if self.choices.hand_flown == "air65" => {
+                "The BETAFPV Air65 II, a 65 mm tiny whoop, in still air and through its FPV camera. Fly it with your radio as a USB joystick, or on its serial line to get telemetry on the radio. The arm switch and the flight modes are the real one's."
+            }
             (Target::Sim, false) => "The plain T1-S Ranger: no flight controller, MANUAL only. Throw it and fly.",
             (Target::Station, true) => {
                 "The sim, ArduPilot SITL and the ground control console, tiled over your displays. Uses the native ArduPlane when there is one (ardupilot/build_native.sh, or the bundle), else Docker."
@@ -816,7 +835,7 @@ impl Launcher {
                         t.choices.fullscreen = !t.choices.fullscreen
                     })
                 }))
-                .children((fc && self.choices.serial.iter().any(|r| r.radio)).then(|| {
+                .children((self.choices.takes_serial() && self.choices.serial.iter().any(|r| r.radio)).then(|| {
                     self.choice("ser", "TX15 ON SERIAL", self.choices.use_serial, cx, |t| {
                         t.choices.use_serial = !t.choices.use_serial
                     })
@@ -857,6 +876,13 @@ impl Launcher {
                         l.child(self.choice(button, name, self.choices.plane == id, cx, move |t| t.choices.plane = id))
                     }))
                 })
+                .when(target == Target::Sim && !fc, |d| {
+                    d.child(HAND_FLOWN.iter().fold(row(), |l, &(id, name, button)| {
+                        l.child(self.choice(button, name, self.choices.hand_flown == id, cx, move |t| {
+                            t.choices.hand_flown = id
+                        }))
+                    }))
+                })
                 .when(target == Target::Towers, |d| {
                     let seat = self.choices.seat;
                     d.child(row()
@@ -891,7 +917,8 @@ impl Launcher {
                 .child(note(explain))
                 .children(
                     self.choices.serial_radio().filter(|_| target != Target::Towers).map(|r| {
-                        note(format!("The {} on {} carries the sticks, telemetry and MAVLink.", r.name, r.path))
+                        let load = if fc { "sticks, telemetry and MAVLink" } else { "sticks and telemetry" };
+                        note(format!("The {} on {} carries the {load}.", r.name, r.path))
                     }),
                 )
                 .child(self.place_pictures(cx))
@@ -1137,6 +1164,23 @@ mod tests {
         c.flight_controller = false;
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-ranger"]);
         assert_eq!(c.title(), "Simulator, T1-S Ranger");
+    }
+
+    #[test]
+    fn the_whoop_is_flown_in_the_sim_without_ardupilot() {
+        let whoop =
+            Choices { target: Target::Sim, flight_controller: false, hand_flown: "air65", ..Choices::default() };
+        assert_eq!(whoop.sim_args(), ["--aircraft", "air65"]);
+        // Betaflight talks to a radio on its serial line too; the Ranger has nothing that does.
+        let wired = Choices { serial: vec![tx15()], ..whoop.clone() };
+        assert_eq!(wired.sim_args(), ["--aircraft", "air65", "--flight-computer", "/dev/cu.usbmodem1"]);
+        let ranger = Choices { hand_flown: "t1s-ranger", ..wired };
+        assert_eq!(ranger.sim_args(), ["--aircraft", "t1s-ranger"]);
+        assert_eq!(whoop.title(), "Simulator, BETAFPV Air65 II");
+        let station = Choices { target: Target::Station, ..whoop.clone() };
+        assert_eq!(station.station_args(false), ["--station", "--direct"], "the station flies the VTOL");
+        let vtol = Choices { flight_controller: true, ..whoop };
+        assert_eq!(vtol.sim_args(), ["--aircraft", "t1s-vtol"], "with ArduPilot it is one of its planes");
     }
 
     #[test]

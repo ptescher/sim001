@@ -7,6 +7,7 @@
 
 use glam::Vec3;
 
+pub mod air65;
 pub mod seeker3;
 pub mod t1s_ranger;
 pub mod t1s_vtol;
@@ -44,6 +45,7 @@ pub const AIRCRAFT: &[Aircraft] = &[
     Aircraft { id: "t1s-ranger", title: "HEEWING T1-S Ranger", params: t1s_ranger::params },
     Aircraft { id: "t2-cruza", title: "HEEWING T2 Cruza VTOL", params: t2_cruza::params },
     Aircraft { id: "seeker3", title: "DeepSpace Seeker 3", params: seeker3::params },
+    Aircraft { id: "air65", title: "BETAFPV Air65 II", params: air65::params },
 ];
 
 /// The plane to fly when none is asked for.
@@ -218,6 +220,21 @@ pub struct ContactPoint {
     pub prop: Option<usize>,
 }
 
+/// The settings of a small quadcopter's Betaflight flight controller, which the sim runs itself.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Betaflight {
+    /// The lean at full stick in ANGLE (rad).
+    pub angle_limit: f32,
+    /// The turn rate per stick round the centre, and at full stick (rad/s): yaw always, and roll
+    /// and pitch in ACRO.
+    pub rate_centre: f32,
+    pub rate_max: f32,
+    /// The motors' throttle with the stick closed (0..1).
+    pub idle: f32,
+    /// The motors' throttle at full stick (0..1): Betaflight's throttle limit. 1 is all they have.
+    pub throttle_limit: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct AircraftParams {
     pub mass: f32,
@@ -229,7 +246,13 @@ pub struct AircraftParams {
     pub outputs: Vec<Output>,
     /// Fuselage drag area (Cd*A) for flow along body X, Y, Z.
     pub fuselage_cda: Vec3,
+    /// How the body resists turning about X, Y, Z (N m per rad/s).
+    pub spin_damping: Vec3,
     pub contacts: Vec<ContactPoint>,
+    /// Each contact point's spring (N/m) and damper (N s/m) against the ground. They have to suit
+    /// the mass: too stiff for a light plane, and it shakes itself off the ground.
+    pub contact_stiffness: f32,
+    pub contact_damping: f32,
     pub servo_rate: f32,
     pub battery_cells: f32,
     /// High-voltage LiPo cells (LiHV): 4.35 V full instead of 4.2 V.
@@ -237,9 +260,11 @@ pub struct AircraftParams {
     pub battery_capacity_mah: f32,
     pub battery_resistance: f32,
     pub start: StartStyle,
-    /// The plane carries a flight controller. Without one there is only a receiver and ESCs: no
+    /// The plane carries a flight controller that ArduPilot runs on. Without one there is only a receiver and ESCs: no
     /// ArduPilot, no telemetry, no self-levelling modes, just the sticks moving the surfaces.
     pub flight_controller: bool,
+    /// The plane is a quadcopter on Betaflight, which the sim runs itself (no ArduPilot).
+    pub betaflight: Option<Betaflight>,
     /// The ArduPilot modes on the radio's mode switch, in the order of FLTMODE1 to FLTMODE6 (and
     /// so the PWMs 1165, 1295, 1425, 1555, 1685 and 1815 µs). Empty without a flight controller.
     pub rc_modes: Vec<&'static str>,
