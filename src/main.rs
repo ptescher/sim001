@@ -279,7 +279,7 @@ fn main() {
     if expect.is_some() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
-    app.add_plugins(EnginePlugin { raytracing, liveries, tips: TIPS.to_vec() });
+    app.add_plugins(EnginePlugin { raytracing, title: aircraft.title.into(), liveries, tips: TIPS.to_vec() });
     app.insert_resource(SharedSim(core.clone()))
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()

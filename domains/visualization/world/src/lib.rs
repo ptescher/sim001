@@ -8,6 +8,7 @@ pub mod environment;
 pub mod farms;
 pub mod lakeside;
 pub mod paragliding;
+pub mod picture;
 pub mod railway;
 pub mod realsite;
 pub mod recreation;

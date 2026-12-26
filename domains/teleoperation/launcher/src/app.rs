@@ -11,8 +11,8 @@ use gpui::{
     SharedString, Stateful, StyledImage, Window, canvas, div, ease_out_quint, img, prelude::*, px, relative,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use teleoperation_core::debug::{self, Level, LogFile};
 
@@ -328,22 +328,21 @@ pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
     t
 }
 
-/// The picture of a place (assets/places, made by its capture.sh), by its tile's id.
+/// The picture of a place, by its tile's id: the ones built in, or a real place's own
+/// (`maps/NAME/preview.jpg`). Each is read once.
 fn picture(id: &str) -> Option<Arc<Image>> {
-    static PICTURES: OnceLock<HashMap<&'static str, Arc<Image>>> = OnceLock::new();
-    let all = PICTURES.get_or_init(|| {
-        let jpeg = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b.to_vec()));
-        HashMap::from([
-            ("map-none", jpeg(include_bytes!("../assets/places/valley.jpg"))),
-            ("scene-winter", jpeg(include_bytes!("../assets/places/winter.jpg"))),
-            ("map-cypress", jpeg(include_bytes!("../assets/places/cypress.jpg"))),
-            ("map-berkeley", jpeg(include_bytes!("../assets/places/berkeley.jpg"))),
-            ("place-towers", jpeg(include_bytes!("../assets/places/towers.jpg"))),
-            ("towers-alpine", jpeg(include_bytes!("../assets/places/valley.jpg"))),
-            ("towers-winter", jpeg(include_bytes!("../assets/places/winter.jpg"))),
-        ])
-    });
-    all.get(id).cloned()
+    use visualization_world::picture::{TOWERS, VALLEY, WINTER, of_map};
+    static PICTURES: Mutex<BTreeMap<String, Option<Arc<Image>>>> = Mutex::new(BTreeMap::new());
+    let read = || {
+        let jpeg = match id {
+            "map-none" | "towers-alpine" => VALLEY.to_vec(),
+            "scene-winter" | "towers-winter" => WINTER.to_vec(),
+            "place-towers" => TOWERS.to_vec(),
+            _ => of_map(&layout().home.join("maps").join(id.strip_prefix("map-")?))?,
+        };
+        Some(Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg)))
+    };
+    PICTURES.lock().unwrap().entry(id.to_string()).or_insert_with(read).clone()
 }
 
 /// Whether the native ArduPlane is there (the bundle's, or ardupilot/build_native.sh's); without
@@ -1267,6 +1266,10 @@ mod tests {
         let ids: Vec<String> = place_tiles(Target::Towers, &maps).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["place-towers", "towers-alpine", "towers-winter"]);
         assert!(ids.iter().all(|id| picture(id).is_some()), "each place of Towers has its picture");
+        for t in place_tiles(Target::Sim, &maps) {
+            assert!(picture(&t.id).is_some(), "{} has its picture", t.name);
+        }
+        assert!(picture("map-nowhere").is_none(), "a place without a picture has a plain tile");
     }
 
     #[test]

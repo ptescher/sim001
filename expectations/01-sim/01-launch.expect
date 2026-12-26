@@ -3,6 +3,15 @@ Feature: Hand launch
   field. You can also press Space. R picks the plane up again: the sim carries it back to
   your hand, and then you can throw it again. [[Your first throw]] shows each step.
 
+  Expectation: The loading screen shows what you fly and where
+    The sim makes the scenery first, which takes some seconds. The loading screen shows the plane
+    and the place that you chose, so you can see immediately if one of them is wrong.
+    Given the flight controller is missing
+    When the scenery is ready
+    Then the plane on the loading screen is T1-S Ranger
+    And the place on the loading screen is Alpine Valley
+    And the picture on the loading screen is the place
+
   Expectation: Throttle up throws the plane
     This is the launch that you use at the field. Hold the throttle above 55 % for a short
     time, and the plane goes.

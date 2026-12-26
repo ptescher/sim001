@@ -10,6 +10,8 @@ simulation_aircraft = { path = "../../simulation/aircraft" }
 simulation_physics = { path = "../../simulation/physics" }
 illustration_theme = { path = "../../illustration/theme" }
 bevy.workspace = true
+# The places' pictures (JPEG).
+image.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

@@ -11,6 +11,8 @@ gpui = "0.2.2"
 hidapi = "2"
 # The shared look (the console, the sim's HUD and the docs use it too).
 illustration_theme = { path = "../../illustration/theme" }
+# The pictures of the places (no renderer in it).
+visualization_world = { path = "../../visualization/world" }
 # The debug log: the files the console and ArduPlane write, read here (the same code the console writes them with).
 teleoperation_core = { path = "../core" }
 # Acceptance tests (`--expect`): see github.com/ptescher/expectation and expectations/10-launcher.

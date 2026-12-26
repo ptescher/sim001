@@ -9587,6 +9587,7 @@ dependencies = [
  "sim001_cli",
  "suite_budget",
  "teleoperation_core",
+ "visualization_world",
 ]
 
 [[package]]
@@ -10370,6 +10371,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "illustration_theme",
+ "image",
  "libc",
  "simulation_aircraft",
  "simulation_physics",
