@@ -514,6 +514,10 @@ impl SimCore {
         self.throttle_first = false;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
         self.armed = false;
+        // A whoop's battery lasts minutes: each flight starts on a fresh one.
+        if self.params.betaflight.is_some() {
+            self.state.recharge();
+        }
         if let Some(link) = &mut self.whoop_link {
             // A radio's switch counts again once it has been off; the B key's goes off by itself.
             let radio = link.aux.is_some() || self.uart_rc.is_some();
@@ -1353,6 +1357,42 @@ mod tests {
         run(&mut c, 1.2);
         let (roll, pitch, _) = attitude(&c);
         assert!(roll.abs() < 5.0 && pitch.abs() < 5.0, "{roll:.0} {pitch:.0}");
+    }
+
+    /// BETAFPV lists 4:30 to 5:00 for the Air65 II on 320 mAh, and reviewers get about 4 minutes on
+    /// 300 mAh: some hovering, mostly brisk flying, and a full-throttle climb now and then.
+    #[test]
+    fn a_whoop_battery_lasts_four_to_five_minutes() {
+        let mut c = whoop_in_the_air();
+        c.state.pos.y += 50.0;
+        let (height, dt) = (c.state.pos.y, 1.0 / 600.0);
+        let mut t = 0.0f32;
+        while t < 900.0 && c.state.used_mah < c.params.battery_capacity_mah {
+            let hold = (0.45 + 0.08 * (height - c.state.pos.y) - 0.12 * c.state.vel.y).clamp(0.0, 1.0);
+            // Every 20 s: hover 5 s, cruise 10 s, go fast 4 s, climb 1 s.
+            (c.sticks.pitch, c.sticks.throttle) = match t % 20.0 {
+                0.0..5.0 => (0.0, hold),
+                5.0..15.0 => (-0.5, hold),
+                15.0..19.0 => (-0.75, hold),
+                _ => (0.0, 1.0),
+            };
+            // Round and round, so that it stays near.
+            c.sticks.yaw = 0.3;
+            c.step_standalone(dt);
+            t += dt;
+            assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
+        }
+        assert!((4.0..5.0).contains(&(t / 60.0)), "the battery lasts {:.1} minutes", t / 60.0);
+    }
+
+    /// Every flight of a whoop starts on a fresh battery. A T1-S keeps its battery: V changes it.
+    #[test]
+    fn a_reset_fits_a_fresh_battery_in_the_whoop_only() {
+        for (mut c, used) in [(whoop(), 0.0), (plain(), 200.0)] {
+            c.state.used_mah = 200.0;
+            c.reset();
+            assert_eq!(c.state.used_mah, used);
+        }
     }
 
     /// Full stick is the motors' full power: nothing limits the throttle.
