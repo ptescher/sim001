@@ -65,6 +65,6 @@ Feature: Flying the whoop
   Expectation: A reset fits a fresh battery in the whoop
     Each flight of the whoop starts with a full battery. V also fits a fresh battery.
     Given the flight controller is Betaflight
-    And the battery is 50 %
+    And the battery is at most 50 %
     When the pilot resets the plane
     Then the battery is at least 99 %
