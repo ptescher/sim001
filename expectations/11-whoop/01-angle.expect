@@ -8,6 +8,9 @@ Feature: Flying the whoop
   height. Thus you move the throttle all the time, as on the real whoop. After a crash, the sim puts
   the whoop back after 20 seconds, or immediately if you press R. Then move SA to off and on again.
 
+  A battery lasts four to five minutes, as on the real whoop. Fast flight empties it sooner. Land
+  when the HUD says LOW BATTERY.
+
   Expectation: The whoop arms with the throttle closed
     The motors stay off until you arm the whoop. It does not arm while the throttle is open. If
     the switch is on and the whoop is disarmed, close the throttle and move the switch to off and
@@ -58,3 +61,10 @@ Feature: Flying the whoop
     And the flight mode is HORIZON
     When the pilot changes flight mode
     Then the flight mode is ACRO
+
+  Expectation: A reset fits a fresh battery in the whoop
+    Each flight of the whoop starts with a full battery. V also fits a fresh battery.
+    Given the flight controller is Betaflight
+    And the battery is 50 %
+    When the pilot resets the plane
+    Then the battery is at least 99 %

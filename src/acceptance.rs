@@ -786,7 +786,12 @@ impl Driver for SimDriver {
                 c.state.phase == Phase::Flying && c.state.on_ground && c.state.vel.length() < 0.5
             }),
             "wings" if name()? == "level" => Ok(()),
-            "battery" if value.as_f64().is_some_and(|b| b >= 99.0) => self.sim(|c| c.state.recharge()),
+            "battery" => {
+                let percent = value.as_f64().ok_or("the battery needs a number")? as f32;
+                // (A limit such as "at least 99 %" is a full battery.)
+                let left = if percent >= 99.0 { 1.0 } else { percent / 100.0 };
+                self.sim(move |c| c.state.used_mah = (1.0 - left) * c.params.battery_capacity_mah)
+            }
             "flight mode" => {
                 let mode = match name()?.as_str() {
                     "MANUAL" => FlightMode::Manual,
