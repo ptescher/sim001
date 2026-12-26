@@ -69,4 +69,6 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
 | `trees.bin` | The trees grown from the canopy |
 | `buildings.txt`, `runway.txt` | OSM footprints as oriented boxes |
 
+Beside `map.txt`, `preview.jpg` is a picture of the place from the air (16:9). The launcher shows it under Place, and the loading screen fills with it. It is tracked, unlike the pack. `domains/visualization/world/places/capture.sh` takes it; without one, the place has a plain tile and a plain loading screen.
+
 Positions are metres north and east of home, the same origin ArduPilot uses, so the sim, SITL and the ground station all agree. The pack format is in `domains/visualization/mappack/src/lib.rs`.

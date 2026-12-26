@@ -10,7 +10,7 @@
 use crate::camera::{CamMode, CamState};
 use crate::hud::HudState;
 use crate::input::PilotInput;
-use crate::loading::AppState;
+use crate::loading::{AppState, Shown};
 use crate::sim::{FlightMode, SimCore, Sticks};
 use crate::{SharedSim, SimSet};
 use bevy::app::AppExit;
@@ -69,6 +69,7 @@ const FLOWN: &[&str] = &[
     "whoop drifts into a tree",
     "whoop flies fast into a tree",
     "reset countdown ends",
+    "scenery is ready",
 ];
 
 /// States the driver can read (all of them), and the ones it can put in place directly.
@@ -96,6 +97,9 @@ const OBSERVED: &[&str] = &[
     "lap count",
     "cut count",
     "chaser",
+    "plane on the loading screen",
+    "place on the loading screen",
+    "picture on the loading screen",
 ];
 const STICKS: &[&str] = &["throttle", "pitch stick", "roll stick"];
 /// Wings within this many degrees of level count as level.
@@ -578,6 +582,8 @@ impl SimDriver {
                 };
                 self.press(key)
             }
+            // The sim answers the tests from then on (see `serve`).
+            "scenery is ready" => self.call(|_| ()),
             "countdown ends" => self
                 .until(10.0, "GO", |c| c.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::CountingDown { .. }))),
             "pilot flies a lap" => {
@@ -996,6 +1002,20 @@ impl Driver for SimDriver {
                 "takeoff steps" => on_off(steps, "shown", "hidden"),
                 "sim" => on_off(c.paused, "paused", "running"),
                 "flight controller" => Value::from(fitted(&c.params)),
+                // What the loading screen had on it: it is gone by the time a test runs.
+                "plane on the loading screen" => {
+                    let title = &w.resource::<Shown>().title;
+                    // The spec's names leave out the maker.
+                    let names = ["T1-S Ranger", "T1-S VTOL", "T2 Cruza", "Seeker 3", "Air65 II"];
+                    let name = names.iter().find(|n| title.contains(**n));
+                    Value::from(*name.ok_or_else(|| format!("the loading screen says {title:?}"))?)
+                }
+                "place on the loading screen" => Value::from(match w.resource::<Shown>().place.as_str() {
+                    "Alpine Valley" => "Alpine Valley",
+                    "Alpine Winter" => "Alpine Winter",
+                    _ => "another place",
+                }),
+                "picture on the loading screen" => on_off(w.resource::<Shown>().picture, "the place", "missing"),
                 "autopilot" => match c.ap.vehicle() {
                     Some((armed, _)) => Value::from(if armed { "armed" } else { "disarmed" }),
                     None => return Err("ArduPilot is not reporting (its heartbeat is missing)".into()),

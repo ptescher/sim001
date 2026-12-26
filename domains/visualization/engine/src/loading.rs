@@ -68,6 +68,9 @@ pub struct Loading {
 
 #[derive(Component)]
 struct LoadingRoot;
+/// The picture of the place, behind everything; its width over its height.
+#[derive(Component)]
+struct LoadingPicture(f32);
 #[derive(Component)]
 struct LoadingBar;
 #[derive(Component)]
@@ -76,17 +79,31 @@ struct LoadingStage;
 struct LoadingTip;
 
 const TREES_PER_FRAME: usize = 800;
+/// The heading of the loading screen: the plane that is flown, or what the view is for.
+#[derive(Resource, Clone, Default)]
+pub struct Title(pub String);
+
 /// Shown one at a time on the loading screen, five seconds each.
 #[derive(Resource, Clone, Default)]
 pub struct Tips(pub Vec<&'static str>);
 
-pub fn loading_plugin(app: &mut App) {
-    app.init_state::<AppState>()
-        .add_systems(Startup, start_loading)
-        .add_systems(Update, (advance_loading, update_loading_ui).chain().run_if(resource_exists::<Loading>));
+/// What the loading screen has on it. It outlives the screen, for the acceptance tests.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub title: String,
+    pub place: String,
+    /// A picture of the place fills the screen.
+    pub picture: bool,
 }
 
-fn start_loading(mut commands: Commands) {
+pub fn loading_plugin(app: &mut App) {
+    app.init_state::<AppState>().add_systems(Startup, start_loading).add_systems(
+        Update,
+        (advance_loading, cover_window, update_loading_ui).chain().run_if(resource_exists::<Loading>),
+    );
+}
+
+fn start_loading(mut commands: Commands, mut images: ResMut<Assets<Image>>, title: Res<Title>) {
     let shared = Arc::new(Mutex::new(Shared { stage: "Starting".into(), ..default() }));
     let worker = shared.clone();
     std::thread::Builder::new()
@@ -127,7 +144,7 @@ fn start_loading(mut commands: Commands) {
         started: Instant::now(),
         shown_fraction: 0.0,
     });
-    spawn_loading_ui(&mut commands);
+    open_screen(&mut commands, &mut images, &title.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -338,21 +355,65 @@ fn set_stage(shared: &Arc<Mutex<Shared>>, f: f32, s: &str) {
     g.stage = s.to_string();
 }
 
-fn spawn_loading_ui(commands: &mut Commands) {
+/// The picture as the UI draws it; none if the file is not a picture.
+fn decode(jpeg: &[u8]) -> Option<Image> {
+    use bevy::asset::RenderAssetUsages;
+    match image::load_from_memory(jpeg) {
+        Ok(p) => Some(Image::from_dynamic(p, true, RenderAssetUsages::RENDER_WORLD)),
+        Err(e) => {
+            warn!("the picture of the place: {e}");
+            None
+        }
+    }
+}
+
+/// The loading screen, with the picture of the place that is flown.
+fn open_screen(commands: &mut Commands, images: &mut Assets<Image>, title: &str) {
+    let picture = visualization_world::picture::of_site().and_then(|jpeg| decode(&jpeg)).map(|p| {
+        let aspect = p.width() as f32 / p.height() as f32;
+        (images.add(p), aspect)
+    });
+    spawn_loading_ui(commands, title, picture);
+}
+
+/// How big a picture of this shape (width over height) is drawn to cover a window, its ends or
+/// its top and bottom cut off.
+fn cover(window: Vec2, aspect: f32) -> Vec2 {
+    let width = window.x.max(window.y * aspect);
+    Vec2::new(width, width / aspect)
+}
+
+/// Keeps the picture over the whole window, in its own shape, whatever size the window is.
+fn cover_window(root: Query<&ComputedNode, With<LoadingRoot>>, mut pictures: Query<(&LoadingPicture, &mut Node)>) {
+    let Ok(root) = root.single() else { return };
+    let window = root.size() * root.inverse_scale_factor();
+    for (picture, mut node) in &mut pictures {
+        let size = cover(window, picture.0);
+        let corner = (window - size) / 2.0;
+        (node.width, node.height) = (px(size.x), px(size.y));
+        (node.left, node.top) = (px(corner.x), px(corner.y));
+    }
+}
+
+fn spawn_loading_ui(commands: &mut Commands, title: &str, picture: Option<(Handle<Image>, f32)>) {
     let text = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
-    commands.spawn((
+    let shown = Shown { title: title.into(), place: terrain::site_title(), picture: picture.is_some() };
+    let mut root = commands.spawn((
         LoadingRoot,
         Node {
             position_type: PositionType::Absolute,
             width: percent(100.0),
             height: percent(100.0),
             flex_direction: FlexDirection::Column,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            row_gap: px(14.0),
+            // Low on the left, so that the picture shows the place.
+            justify_content: JustifyContent::FlexEnd,
+            align_items: AlignItems::FlexStart,
+            padding: UiRect::all(px(56.0)),
+            row_gap: px(10.0),
+            overflow: Overflow::clip(),
             ..default()
         },
-        // The attitude indicator's sky and ground either side of the console, in the shared
+        // Behind the picture, and all there is without one. The attitude indicator's sky and ground either side of the console, in the shared
         // theme's colours (see crate::theme).
         BackgroundGradient::from(LinearGradient::to_bottom(vec![
             color(P.sky).into(),
@@ -360,39 +421,59 @@ fn spawn_loading_ui(commands: &mut Commands) {
             color(P.ground).into(),
         ])),
         GlobalZIndex(i32::MAX - 1),
-        children![
-            (Text::new("HEEWING T1-S Ranger"), text(44.0), TextColor(color(P.text))),
-            (Text::new(terrain::site_title().to_lowercase()), text(18.0), TextColor(color(P.muted))),
-            (
+    ));
+    if let Some((image, aspect)) = picture {
+        let node = Node { position_type: PositionType::Absolute, ..default() };
+        root.with_child((LoadingPicture(aspect), ImageNode::new(image), node));
+    }
+    root.with_children(|c| {
+        // Darkens the picture under the text.
+        let clear = color(P.canvas).with_alpha(0.0);
+        let half = color(P.canvas).with_alpha(0.72);
+        let dark = color(P.canvas).with_alpha(0.94);
+        c.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0.0),
+                bottom: px(0.0),
+                width: percent(100.0),
+                height: px(420.0),
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![clear.into(), half.into(), dark.into()])),
+        ));
+        c.spawn((Text::new(shown.title.clone()), text(44.0), TextColor(color(P.text))));
+        c.spawn((Text::new(shown.place.clone()), text(24.0), TextColor(color(P.text))));
+        c.spawn((
+            Node {
+                width: px(520.0),
+                height: px(10.0),
+                margin: UiRect::top(px(18.0)),
+                border_radius: BorderRadius::all(px(5.0)),
+                ..default()
+            },
+            BackgroundColor(color(P.screen)),
+            children![(
+                LoadingBar,
                 Node {
-                    width: px(520.0),
-                    height: px(10.0),
-                    margin: UiRect::top(px(26.0)),
+                    width: percent(0.0),
+                    height: percent(100.0),
                     border_radius: BorderRadius::all(px(5.0)),
                     ..default()
                 },
-                BackgroundColor(color(P.screen)),
-                children![(
-                    LoadingBar,
-                    Node {
-                        width: percent(0.0),
-                        height: percent(100.0),
-                        border_radius: BorderRadius::all(px(5.0)),
-                        ..default()
-                    },
-                    BackgroundColor(color(P.ok)),
-                )],
-            ),
-            (LoadingStage, Text::new(""), text(15.0), TextColor(color(P.text))),
-            (
-                LoadingTip,
-                Text::new(""),
-                text(14.0),
-                TextColor(color(P.muted)),
-                Node { margin: UiRect::top(px(40.0)), max_width: px(640.0), ..default() },
-            ),
-        ],
-    ));
+                BackgroundColor(color(P.ok)),
+            )],
+        ));
+        c.spawn((LoadingStage, Text::new(""), text(15.0), TextColor(color(P.text))));
+        c.spawn((
+            LoadingTip,
+            Text::new(""),
+            text(14.0),
+            TextColor(color(P.text)),
+            Node { margin: UiRect::top(px(8.0)), max_width: px(760.0), ..default() },
+        ));
+    });
+    commands.insert_resource(shown);
 }
 
 #[allow(clippy::type_complexity)]
@@ -403,7 +484,9 @@ fn update_loading_ui(
     tips: Res<Tips>,
     mut bar: Query<&mut Node, With<LoadingBar>>,
     mut texts: ParamSet<(Query<&mut Text, With<LoadingStage>>, Query<&mut Text, With<LoadingTip>>)>,
-    mut root: Query<(Entity, &mut BackgroundGradient), With<LoadingRoot>>,
+    root: Query<Entity, With<LoadingRoot>>,
+    mut gradients: Query<&mut BackgroundGradient>,
+    mut pictures: Query<&mut ImageNode, With<LoadingPicture>>,
     mut colors: Query<&mut TextColor>,
     children: Query<&Children>,
     mut bgs: Query<&mut BackgroundColor>,
@@ -433,16 +516,20 @@ fn update_loading_ui(
     // Fade out, then remove the overlay and this resource.
     if let Phase::Fading { since } = loading.phase {
         let a = 1.0 - (since.elapsed().as_secs_f32() / 0.6).clamp(0.0, 1.0);
-        for (root_e, mut grad) in &mut root {
-            let BackgroundGradient(gs) = &mut *grad;
-            for g in gs.iter_mut() {
-                if let Gradient::Linear(lg) = g {
-                    for stop in lg.stops.iter_mut() {
-                        stop.color = stop.color.with_alpha(a);
+        for root_e in &root {
+            for e in std::iter::once(root_e).chain(children.iter_descendants(root_e)) {
+                if let Ok(mut gradient) = gradients.get_mut(e) {
+                    for g in &mut gradient.0 {
+                        if let Gradient::Linear(g) = g {
+                            for stop in &mut g.stops {
+                                stop.color = stop.color.with_alpha(stop.color.alpha().min(a));
+                            }
+                        }
                     }
                 }
-            }
-            for e in children.iter_descendants(root_e) {
+                if let Ok(mut picture) = pictures.get_mut(e) {
+                    picture.color = picture.color.with_alpha(a);
+                }
                 if let Ok(mut c) = colors.get_mut(e) {
                     c.0 = c.0.with_alpha(c.0.alpha().min(a));
                 }
@@ -454,6 +541,51 @@ fn update_loading_ui(
                 commands.entity(root_e).despawn();
                 commands.remove_resource::<Loading>();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The loading screen of an app with no window.
+    fn screen(title: &str) -> App {
+        let mut app = App::new();
+        app.insert_resource(Assets::<Image>::default()).insert_resource(Title(title.into()));
+        app.add_systems(Startup, |mut commands: Commands, mut images: ResMut<Assets<Image>>, title: Res<Title>| {
+            open_screen(&mut commands, &mut images, &title.0);
+        });
+        app.update();
+        app
+    }
+
+    #[test]
+    fn the_screen_names_the_plane_and_the_place_over_its_picture() {
+        let mut app = screen("BETAFPV Air65 II");
+        let texts: Vec<String> = app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect();
+        assert!(texts.contains(&"BETAFPV Air65 II".to_string()), "{texts:?}");
+        assert!(texts.contains(&"Alpine Valley".to_string()), "{texts:?}");
+        let handle = app.world_mut().query_filtered::<&ImageNode, With<LoadingPicture>>().single(app.world());
+        let handle = handle.expect("a picture").image.clone();
+        let size = app.world().resource::<Assets<Image>>().get(&handle).expect("its image").size();
+        assert_eq!(size.x * 9, size.y * 16);
+        let shown = app.world().resource::<Shown>();
+        assert_eq!((shown.title.as_str(), shown.picture), ("BETAFPV Air65 II", true));
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_read_is_left_out() {
+        assert!(decode(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn the_picture_covers_a_window_of_any_shape() {
+        let wide = 16.0 / 9.0;
+        for window in [Vec2::new(1600.0, 900.0), Vec2::new(900.0, 900.0), Vec2::new(3440.0, 1440.0)] {
+            let size = cover(window, wide);
+            assert!(size.x >= window.x - 0.01 && size.y >= window.y - 0.01, "{window} by {size}");
+            assert!((size.x / size.y - wide).abs() < 1e-3);
         }
     }
 }

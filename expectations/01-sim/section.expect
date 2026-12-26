@@ -56,6 +56,14 @@ Vocabulary:
     Shows: running: PAUSED (P) goes away, and the flight continues from the point where it stopped
   State: the battery is 0..100 %
     Shows: at least 99 %: the BAT reading on the HUD is approximately 100 % again
+  # The screen while the sim makes the scenery (domains/visualization/engine/src/loading.rs).
+  State: the plane on the loading screen is T1-S Ranger | T1-S VTOL | T2 Cruza | Seeker 3 | Air65 II
+    Shows: T1-S Ranger: the loading screen says HEEWING T1-S Ranger
+    Shows: Air65 II: the loading screen says BETAFPV Air65 II
+  State: the place on the loading screen is Alpine Valley | Alpine Winter | another place
+    Shows: Alpine Valley: under the name of the plane, the loading screen says Alpine Valley
+  State: the picture on the loading screen is the place | missing
+    Shows: the place: a picture of the place fills the loading screen
   # The games of the section Pylon race and tag. Without one, you fly freely.
   State: the game is free flight | a race | tag
     Shows: free flight: the game panel, the pylons and the other planes go away
@@ -68,6 +76,8 @@ Vocabulary:
     Shows: running: the game panel says GO, and its clock starts
     Shows: stopped: the clock on the game panel stops, and the game panel shows the results
 
+  Event: the scenery is ready
+    Say: wait until the sim makes the scenery
   Event: the pilot throws the plane
     Say: press Space to throw the plane
   Event: the pilot resets the plane

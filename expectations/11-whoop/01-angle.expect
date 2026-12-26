@@ -8,6 +8,13 @@ Feature: Flying the whoop
   height. Thus you move the throttle all the time, as on the real whoop. After a crash, the sim puts
   the whoop back after 20 seconds, or immediately if you press R. Then move SA to off and on again.
 
+  Expectation: The loading screen shows the whoop
+    Given the flight controller is Betaflight
+    When the scenery is ready
+    Then the plane on the loading screen is Air65 II
+    And the place on the loading screen is Alpine Valley
+    And the picture on the loading screen is the place
+
   Expectation: The whoop arms with the throttle closed
     The motors stay off until you arm the whoop. It does not arm while the throttle is open. If
     the switch is on and the whoop is disarmed, close the throttle and move the switch to off and
