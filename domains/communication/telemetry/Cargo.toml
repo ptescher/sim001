@@ -8,4 +8,3 @@ description = "Communication domain: MAVLink messages about other aircraft (posi
 communication_remoteid = { path = "../remoteid" }
 communication_traffic = { path = "../traffic" }
 mavlink.workspace = true
-num-traits = "0.2"

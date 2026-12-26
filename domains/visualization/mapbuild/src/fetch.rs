@@ -46,7 +46,7 @@ fn cached(key: &str, fetch: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(240)).user_agent(UA).build()
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(240))).user_agent(UA).build().into()
 }
 
 fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
@@ -58,7 +58,7 @@ fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
         match agent().get(url).call() {
             Ok(resp) => {
                 let mut b = Vec::new();
-                resp.into_reader().read_to_end(&mut b).map_err(|e| e.to_string())?;
+                resp.into_body().into_reader().read_to_end(&mut b).map_err(|e| e.to_string())?;
                 // ArcGIS reports errors as JSON with a 200.
                 if b.starts_with(b"{") {
                     last = String::from_utf8_lossy(&b[..b.len().min(300)]).into_owned();
@@ -236,10 +236,10 @@ way[\"building\"]({lat0},{lon0},{lat1},{lon1}););out tags geom;"
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_secs(5));
                 }
-                match agent().post(ep).send_form(&[("data", &q)]) {
+                match agent().post(ep).send_form([("data", &q)]) {
                     Ok(resp) => {
                         let mut b = Vec::new();
-                        match resp.into_reader().read_to_end(&mut b) {
+                        match resp.into_body().into_reader().read_to_end(&mut b) {
                             Ok(_) if b.starts_with(b"{") => return Ok(b),
                             Ok(_) => last = format!("{ep}: not JSON"),
                             Err(e) => last = format!("{ep}: {e}"),

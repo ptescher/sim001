@@ -416,8 +416,8 @@ mod tests {
         let all: Vec<Vec3> = b.at.iter().flatten().copied().collect();
         let low = all.iter().map(|p| p.y).fold(f32::MAX, f32::min);
         assert!((low + 0.5).abs() < 0.01, "the middle hangs 0.5 m down ({low:.2})");
-        for c in 0..4 {
-            assert!(b.at[c].len() >= 6, "colour {c} has its share");
+        for (c, at) in b.at.iter().enumerate().take(4) {
+            assert!(at.len() >= 6, "colour {c} has its share");
         }
         assert!(b.at[WARM].is_empty());
     }

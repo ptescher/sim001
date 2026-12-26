@@ -332,7 +332,7 @@ pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
 fn picture(id: &str) -> Option<Arc<Image>> {
     static PICTURES: OnceLock<HashMap<&'static str, Arc<Image>>> = OnceLock::new();
     let all = PICTURES.get_or_init(|| {
-        let jpeg = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b.to_vec()));
+        let jpeg = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::JPEG, b.to_vec()));
         HashMap::from([
             ("map-none", jpeg(include_bytes!("../assets/places/valley.jpg"))),
             ("scene-winter", jpeg(include_bytes!("../assets/places/winter.jpg"))),

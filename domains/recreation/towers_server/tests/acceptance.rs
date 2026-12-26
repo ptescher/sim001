@@ -530,7 +530,7 @@ fn the_server_plays_a_game_with_arduplane() {
     }
     // With SIM001_DOCS=DIR the results and pictures of the map go into the project's docs.
     let docs = std::env::var("SIM001_DOCS").ok().map(PathBuf::from);
-    let opts = RunOptions { docs_dir: docs.clone(), ..Default::default() };
+    let opts = RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() };
     let suite_time = suite_budget::Budget::from_env();
     let report = expectation_story::Report {
         results: a

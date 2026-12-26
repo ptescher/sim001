@@ -5,7 +5,7 @@ Feature: Takeoff and return
   you armed it.
 
   Expectation: +TKOF puts a takeoff first
-    Given the takeoff is not planned
+    Given the takeoff is unplanned
     When the operator adds a takeoff
     Then the plan goes up by 1
     And the takeoff is planned
@@ -16,7 +16,7 @@ Feature: Takeoff and return
     Then the plan stays the same
 
   Expectation: On an empty plan the takeoff is also the last item
-    Given the takeoff is not planned
+    Given the takeoff is unplanned
     And the plan has 0 items
     When the operator adds a takeoff
     Then the plan has 1 item

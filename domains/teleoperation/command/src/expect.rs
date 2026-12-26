@@ -15,7 +15,7 @@ use expectation_model::{Event, Value, Variable};
 use expectation_story::Status as TestStatus;
 use gpui::{
     App, AppContext as _, Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, TouchPhase, Window,
     WindowHandle, point, px,
 };
 use recreation_towers::seat::Join;
@@ -189,10 +189,10 @@ fn click(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
 }
 
 /// A key pressed (`down`) or let go, as the platform would deliver it.
-fn key(window: &mut Window, cx: &mut App, key: &str, down: bool) {
+fn key(window: &mut Window, cx: &mut App, key: &'static str, down: bool) {
     let keystroke = Keystroke::parse(key).expect("a key");
     let e = if down {
-        PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false })
+        PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
     } else {
         PlatformInput::KeyUp(KeyUpEvent { keystroke })
     };
@@ -200,7 +200,7 @@ fn key(window: &mut Window, cx: &mut App, key: &str, down: bool) {
 }
 
 /// A key pressed and let go.
-fn tap(window: &mut Window, cx: &mut App, k: &str) {
+fn tap(window: &mut Window, cx: &mut App, k: &'static str) {
     key(window, cx, k, true);
     key(window, cx, k, false);
 }
@@ -477,7 +477,7 @@ impl AppDriver {
     /// covered) would otherwise take the click on the frame before.
     fn click_button(&self, id: &'static str) -> Result<(), String> {
         self.with_window(move |w, cx| {
-            w.draw(cx).clear();
+            w.draw(cx).clear(cx);
             let b = ui::button_bounds(id).ok_or_else(|| format!("the {id} button isn't on screen"))?;
             click(w, cx, b.center());
             Ok::<(), String>(())
@@ -488,7 +488,7 @@ impl AppDriver {
     fn click_tower(&self, name: &'static str) -> Result<(), String> {
         // Draw first: the map's bounds are those of the last frame, and the layout may have changed
         // since (a selection shows the UNIT panel), which would move the tower under the click.
-        self.with_window(|w, cx| w.draw(cx).clear())?;
+        self.with_window(|w, cx| w.draw(cx).clear(cx))?;
         let shown = self.call(move |v, _, _| {
             let view = v.seat.state().view.clone().ok_or("the app has no map".to_string())?;
             let tower = view.towers.iter().find(|t| t.name == name).ok_or(format!("no {name} tower"))?;
@@ -500,7 +500,7 @@ impl AppDriver {
             Some(at) => at,
             None => {
                 self.click_minimap_tower(name)?;
-                self.with_window(|w, cx| w.draw(cx).clear())?;
+                self.with_window(|w, cx| w.draw(cx).clear(cx))?;
                 self.call(move |v, _, _| {
                     let at = v.seat.state().view.as_ref()?.towers.iter().find(|t| t.name == name)?.at;
                     v.screen_of(at)
@@ -513,7 +513,7 @@ impl AppDriver {
 
     /// Clicks the tower `name` on the minimap.
     fn click_minimap_tower(&self, name: &'static str) -> Result<(), String> {
-        self.with_window(|w, cx| w.draw(cx).clear())?;
+        self.with_window(|w, cx| w.draw(cx).clear(cx))?;
         let (x, y) = self.call(move |v, _, _| {
             let view = v.seat.state().view.clone().ok_or("the app has no map")?;
             let tower = view.towers.iter().find(|t| t.name == name).ok_or(format!("no {name} tower"))?;
@@ -532,7 +532,7 @@ impl AppDriver {
     /// Presses the key `k` once.
     fn press_key(&self, k: &'static str) -> Result<(), String> {
         self.with_window(move |w, cx| {
-            w.draw(cx).clear();
+            w.draw(cx).clear(cx);
             tap(w, cx, k)
         })
     }
@@ -621,7 +621,7 @@ impl AppDriver {
         at: glam::Vec2,
         points: impl Fn(&CommanderView) -> Vec<glam::Vec2> + Send + Clone + 'static,
     ) -> Result<(), String> {
-        self.with_window(|w, cx| w.draw(cx).clear())?;
+        self.with_window(|w, cx| w.draw(cx).clear(cx))?;
         let inside = move |v: &CommanderView| {
             let b = v.map_bounds.get();
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -639,7 +639,7 @@ impl AppDriver {
         let (x, y) =
             self.call(move |v, _, _| v.minimap_screen(at))?.ok_or_else(|| "there is no minimap".to_string())?;
         self.with_window(move |w, cx| click(w, cx, point(px(x), px(y))))?;
-        self.with_window(|w, cx| w.draw(cx).clear())?;
+        self.with_window(|w, cx| w.draw(cx).clear(cx))?;
         Ok(())
     }
 
@@ -842,7 +842,7 @@ impl Driver for AppDriver {
                     let d = Instant::now();
                     let inside = self.with_window(|w, cx| {
                         let t = Instant::now();
-                        w.draw(cx).clear();
+                        w.draw(cx).clear(cx);
                         t.elapsed().as_secs_f32() * 1000.0
                     })?;
                     draws.push(d.elapsed().as_secs_f32() * 1000.0);
@@ -877,13 +877,14 @@ impl Driver for AppDriver {
             "the commander zooms the battlefield in" => {
                 let at = self.call(|v, _, _| v.map_bounds.get().center())?;
                 self.with_window(move |w, cx| {
-                    let e = ScrollWheelEvent {
+                    let e = ScrollEvent {
                         position: at,
                         delta: ScrollDelta::Lines(point(0.0, 1.0)),
                         modifiers: Modifiers::default(),
                         touch_phase: TouchPhase::Moved,
+                        source: Default::default(),
                     };
-                    let _ = w.dispatch_event(PlatformInput::ScrollWheel(e), cx);
+                    let _ = w.dispatch_event(PlatformInput::Scroll(e), cx);
                 })
             }
             "the commander centres the battlefield on the selected drone" => self.press_key("space"),
@@ -948,7 +949,7 @@ impl Driver for AppDriver {
             let end = Instant::now() + self.suite.cap(FEEDS);
             loop {
                 // The app picks the cameras it watches as it draws.
-                self.with_window(|w, cx| w.draw(cx).clear())?;
+                self.with_window(|w, cx| w.draw(cx).clear(cx))?;
                 let live = self.call(|v, _, _| v.cameras.live())?;
                 if live >= 1 || Instant::now() > end {
                     // A feed that should not be live would be by now too.
@@ -1022,13 +1023,13 @@ impl Driver for AppDriver {
             return Ok(Value::from(x.round() as f64));
         }
         if lower == "the towers held by blue in the top bar" {
-            self.with_window(|w, cx| w.draw(cx).clear())?;
-            let chips = self.call(|v, _, _| v.chips.borrow().clone())?;
-            return Ok(Value::from(chips.iter().filter(|c| **c == Some(Team::Blue)).count() as f64));
+            self.with_window(|w, cx| w.draw(cx).clear(cx))?;
+            let chips = self.call(|v, _, cx| v.top.read(cx).shows.chips.clone())?;
+            return Ok(Value::from(chips.iter().filter(|c| c.holder == Some(Team::Blue)).count() as f64));
         }
         if lower == "the icon on the card of the first blue drone" {
-            self.with_window(|w, cx| w.draw(cx).clear())?;
-            let icon = self.call(|v, _, _| v.card_icons.borrow().first().copied().flatten())?;
+            self.with_window(|w, cx| w.draw(cx).clear(cx))?;
+            let icon = self.call(|v, _, cx| v.cards.read(cx).shows.0.first().and_then(|d| d.class))?;
             return Ok(Value::from(match icon {
                 Some(recreation_towers::Class::Light) => "a quadcopter",
                 Some(_) => "a plane",
@@ -1039,7 +1040,7 @@ impl Driver for AppDriver {
             // The pictures come when the 3D view has loaded the valley.
             let end = Instant::now() + self.suite.cap(FEEDS);
             loop {
-                self.with_window(|w, cx| w.draw(cx).clear())?;
+                self.with_window(|w, cx| w.draw(cx).clear(cx))?;
                 let (shown, selected) = self.call(|v, _, _| (v.portrait.get(), v.selected.first().copied()))?;
                 if shown.is_some() || selected.is_none() || Instant::now() > end {
                     return Ok(Value::from(
@@ -1157,7 +1158,7 @@ pub fn start(cx: &mut App, app: WindowHandle<CommanderView>, config: Config) {
         loop {
             cx.background_executor().timer(Duration::from_millis(5)).await;
             while let Ok(job) = rx.try_recv() {
-                let _ = cx.update(|cx| job(cx, app));
+                cx.update(|cx| job(cx, app));
             }
         }
     })
@@ -1190,7 +1191,7 @@ pub fn start(cx: &mut App, app: WindowHandle<CommanderView>, config: Config) {
                     &acceptance.suite,
                     std::slice::from_ref(plan),
                     &mut driver,
-                    &RunOptions { docs_dir: docs.clone(), ..Default::default() },
+                    &RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() },
                 )
                 .results
                 .remove(0)
@@ -1232,7 +1233,7 @@ fn arranges(var: &Variable, c: &expectation_model::Constraint) -> bool {
     }
     let expectation_model::VarKind::Enum(values) = &var.kind else { return false };
     let Some(i) = values.iter().position(|v| v == "in the west circle") else { return false };
-    matches!(c, expectation_model::Constraint::OneOf(m) if *m == 1 << i)
+    matches!(c, expectation_model::Constraint::OneOf(m) if *m == expectation_model::Mask::bit(i))
 }
 
 /// Whether the driver can run every step of `plan` (a test of the rules with no window, or of

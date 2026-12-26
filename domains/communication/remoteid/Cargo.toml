@@ -6,4 +6,4 @@ description = "Communication domain: Remote ID (ASTM F3411, OpenDroneID) message
 
 [dependencies]
 # The F3411 Location codec, checked against opendroneid-core-c.
-remoteid = { version = "0.3.2", default-features = false }
+remoteid = { version = "0.5.3", default-features = false }

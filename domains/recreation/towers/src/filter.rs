@@ -75,8 +75,8 @@ mod tests {
                     f.set_drone(i, p, 50.0, true);
                 }
                 referee.look();
-                for i in 0..2 {
-                    assert_eq!(f.reaches(i), !referee.jammed[i], "drone {i} with the friend at {a} / {b}");
+                for (i, jammed) in referee.jammed.iter().enumerate().take(2) {
+                    assert_eq!(f.reaches(i), !jammed, "drone {i} with the friend at {a} / {b}");
                 }
             }
         }

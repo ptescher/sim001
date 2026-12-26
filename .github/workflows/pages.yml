@@ -29,7 +29,7 @@ jobs:
           lfs: true
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.99.0"
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
       - name: Generate the manual
         # the test results and screenshots come from the last local run (`tasks pack-docs`)

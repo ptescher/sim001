@@ -345,7 +345,7 @@ pub fn spawn_stations(
         [&belt, &chrome, &white, &red, &glass, &sign, &map_mat, &planks].map(|m| put(m, true));
     let i_lamp = put(&lamp, false);
 
-    for end in 0..2 {
+    for (end, &wheel) in lp.wheels.iter().enumerate() {
         let st = Station::of(l, end);
         let rot = st.rot();
         let d = st.deck;
@@ -398,7 +398,6 @@ pub fn spawn_stations(
                 by[i_snow].1.plate(plane.map(|q| q + Vec3::Y * 0.16), 0.15);
             }
         }
-        let wheel = lp.wheels[end];
         by[i_steel].1.cube(st.at(0.0, 0.0, EAVES - 0.1), Vec3::new(2.0, 0.8, 1.6), rot);
         by[i_steel].1.bar(wheel - Vec3::Y * 0.2, st.at(0.0, 0.0, EAVES - 0.4), 0.32);
         by[i_steel].1.cube(wheel, Vec3::new(0.7, 0.45, 0.7), rot);

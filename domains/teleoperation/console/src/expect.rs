@@ -441,7 +441,7 @@ pub fn start(cx: &mut App, console: WindowHandle<Gcs>, config: Config) {
         loop {
             cx.background_executor().timer(Duration::from_millis(5)).await;
             while let Ok(job) = rx.try_recv() {
-                let _ = cx.update(|cx| job(cx, console));
+                cx.update(|cx| job(cx, console));
             }
         }
     })
@@ -487,7 +487,7 @@ pub fn start(cx: &mut App, console: WindowHandle<Gcs>, config: Config) {
         let mut driver = ConsoleDriver::new(tx, vtol, rc_modes);
         driver.line = radio;
         driver.in_use = in_use.clone();
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 480, ..Default::default() };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 480, share_starts: false, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let mut aborted = false;
         let suite_time = suite_budget::Budget::from_env();
@@ -824,7 +824,7 @@ fn observe(g: &mut Gcs, key: &str) -> Result<Value, String> {
         "plan altitude" => Value::from(g.map.plan_alt),
         "last plan item" => Value::from(plan.last().map_or("none", |w| kind_name(w.kind))),
         "takeoff" => {
-            Value::from(if plan.first().is_some_and(|w| w.kind == WpKind::Takeoff) { "planned" } else { "not planned" })
+            Value::from(if plan.first().is_some_and(|w| w.kind == WpKind::Takeoff) { "planned" } else { "unplanned" })
         }
         "newest waypoint" => Value::from(match plan.iter().rev().find(|w| w.kind == WpKind::Waypoint) {
             Some(w) if (w.alt - g.map.plan_alt).abs() > 0.5 => "at another altitude",
@@ -837,7 +837,7 @@ fn observe(g: &mut Gcs, key: &str) -> Result<Value, String> {
         } else {
             "out of date"
         }),
-        "home position" => Value::from(if v.home.is_some() { "set" } else { "not set" }),
+        "home position" => Value::from(if v.home.is_some() { "set" } else { "unset" }),
         "vehicle's current item" => Value::from(v.mission_seq as f64),
         "plane" => {
             let on_ground = !v.have_position || (v.alt_rel < 2.0 && v.groundspeed < 2.0);
@@ -1169,7 +1169,7 @@ impl ConsoleDriver {
         if key == "radio" {
             // The station's stand-in radio goes straight to the channels, past the sim's
             // calibration (F2, in the sim's window): it is never a calibrated one.
-            return Ok(Value::from("not calibrated"));
+            return Ok(Value::from("uncalibrated"));
         }
         if key == "tx15 screen mode" || key == "tx15 screen arming" {
             let lamps = self.tx15_lamps()?;
@@ -1842,10 +1842,14 @@ impl Driver for ConsoleDriver {
             }
             Act::Circle(radius) => {
                 self.with_window(|w, cx| {
-                    w.draw(cx).clear();
+                    w.draw(cx).clear(cx);
                     let keystroke = gpui::Keystroke::parse("c").expect("a key");
                     let _ = w.dispatch_event(
-                        PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false }),
+                        PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
                         cx,
                     );
                     let _ = w.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
@@ -1895,7 +1899,7 @@ impl Driver for ConsoleDriver {
             }
             Act::Battlefield { shift } => {
                 // Drawn first, so that the battlefield is where the last frame put it.
-                self.with_window(|w, cx| w.draw(cx).clear())?;
+                self.with_window(|w, cx| w.draw(cx).clear(cx))?;
                 let at = self.call(|g, _, _| battlefield_point(g))??;
                 self.with_window(move |w, cx| right_click(w, cx, at, shift))?;
                 std::thread::sleep(FRAME);
@@ -1933,14 +1937,17 @@ impl Driver for ConsoleDriver {
         Progress::Advanced
     }
 
-    /// The console's window, rendered off screen by GPUI (`Window::capture_image`): it needs
+    /// The console's window, rendered off screen by GPUI (`Window::capture_screenshot`): it needs
     /// neither the window nor the display to be visible, nor the Screen Recording permission. At
     /// one pixel a point: the docs show it smaller still, and the picture with the TX15's screen
     /// (an SVG) is published as it is.
     fn screenshot(&mut self) -> Result<Option<Screenshot>, String> {
         let bytes = self.with_window(|w, cx| {
             let scale = w.scale_factor().max(1.0);
-            let image = image::DynamicImage::ImageRgba8(w.capture_image(cx)?);
+            let shot = w.capture_screenshot(cx).ok()?;
+            let size = shot.size();
+            let rgba = image::RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), shot.into_bytes())?;
+            let image = image::DynamicImage::ImageRgba8(rgba);
             let (width, height) = ((image.width() as f32 / scale) as u32, (image.height() as f32 / scale) as u32);
             let rgb = image.resize_exact(width, height, image::imageops::FilterType::Triangle).into_rgb8();
             let mut jpeg = Vec::new();
@@ -2174,7 +2181,8 @@ mod tests {
         }
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
         let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
-        let report = a.run(&mut Dry, &RunOptions { patience: 1, controls: false, ..Default::default() });
+        let report =
+            a.run(&mut Dry, &RunOptions { patience: 1, controls: false, share_starts: false, ..Default::default() });
         let mut out = String::new();
         for (p, r) in a.plans.iter().zip(&report.results) {
             let ours = a.suite.sections.iter().any(|s| s.slug == "gcs" && a.suite.subtree(s.id).contains(&p.section));

@@ -37,7 +37,7 @@ const ARMED: u8 = 128;
 const KEEP: usize = 32;
 
 fn header() -> MavHeader {
-    MavHeader { system_id: GCS_SYSID, component_id: GCS_COMPID, sequence: 0 }
+    MavHeader { system_id: GCS_SYSID.into(), component_id: GCS_COMPID, sequence: 0 }
 }
 
 /// A plan or game `COMMAND_INT` as the MAVLink message to `target` (system, component).
@@ -70,7 +70,7 @@ pub fn command_int(c: &CommandInt, target: (u8, u8)) -> Option<MavMessage> {
 pub fn command_from_message(msg: &MavMessage) -> Option<CommandInt> {
     let MavMessage::COMMAND_INT(d) = msg else { return None };
     Some(CommandInt {
-        command: d.command as u32 as u16,
+        command: d.command.to_raw() as u16,
         param1: d.param1,
         param2: d.param2,
         param3: d.param3,
@@ -172,7 +172,7 @@ pub fn sighting_frame(sysid: u8, seq: u8, enemy: usize, t: &Traffic) -> Vec<u8> 
     let mut out = Vec::with_capacity(48);
     mavlink::write_v2_msg(
         &mut out,
-        MavHeader { system_id: sysid, component_id: 1, sequence: seq },
+        MavHeader { system_id: sysid.into(), component_id: 1, sequence: seq },
         &MavMessage::ADSB_VEHICLE(d),
     )
     .expect("writing to a Vec cannot fail");
@@ -272,20 +272,22 @@ impl LinkState {
     }
 
     fn handle(&mut self, hdr: MavHeader, msg: MavMessage) {
+        // ArduPilot's system ids are 8 bits; MAVLink's 32-bit ones are no plane of ours.
+        let Ok(sysid) = u8::try_from(hdr.system_id) else { return };
         self.messages += 1;
         match msg {
             MavMessage::HEARTBEAT(h)
                 if h.mavtype != MavType::MAV_TYPE_GCS && h.autopilot != MavAutopilot::MAV_AUTOPILOT_INVALID =>
             {
-                self.target = (hdr.system_id, hdr.component_id);
+                self.target = (sysid, hdr.component_id);
                 self.mode = Some(h.custom_mode);
                 self.armed = h.base_mode.bits() & ARMED != 0;
                 self.heartbeats += 1;
             }
             MavMessage::COMMAND_ACK(a) => {
                 let ack = Ack {
-                    command: a.command as u32 as u16,
-                    result: a.result as u32 as u8,
+                    command: a.command.to_raw() as u16,
+                    result: a.result.to_raw() as u8,
                     result_param2: a.result_param2,
                 };
                 match self.ack_counts.iter_mut().find(|(k, _)| *k == (ack.command, ack.result)) {
@@ -549,7 +551,7 @@ mod tests {
         };
         let msg = command_int(&plan.to_command(), (1, 1)).unwrap();
         let MavMessage::COMMAND_INT(d) = &msg else { panic!() };
-        assert_eq!(d.command as u32, 31010);
+        assert_eq!(d.command.to_raw(), 31010);
         assert_eq!(d.frame, MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT);
         assert_eq!((d.target_system, d.target_component), (1, 1));
         // Through the bytes of a real MAVLink 2 frame.
@@ -623,7 +625,7 @@ mod tests {
             })
         };
         while let Ok((hdr, msg)) = reader.read_any_message::<MavMessage>() {
-            assert_eq!(hdr.system_id, GCS_SYSID);
+            assert_eq!(hdr.system_id, GCS_SYSID.into());
             match &msg {
                 MavMessage::COMMAND_INT(c) if c.target_system == 7 => {
                     send(ack(c.command, MavResult::MAV_RESULT_ACCEPTED));
@@ -691,7 +693,7 @@ mod tests {
 
         link.set_mode(50).unwrap();
         let s = until(&link, "AGENT mode", |s| s.mode == Some(50));
-        assert_eq!(s.acks_of(MavCmd::MAV_CMD_DO_SET_MODE as u32 as u16, 0), 1);
+        assert_eq!(s.acks_of(MavCmd::MAV_CMD_DO_SET_MODE.to_raw() as u16, 0), 1);
 
         let c = Craft { id: 2, pos: Vec3::new(10.0, 0.0, -25.0), vel: Vec3::new(18.0, 0.0, 0.0), flying: true };
         link.send_traffic(&Traffic::from_craft(&c, (-35.36, 149.16, 584.0), "Merlin")).unwrap();

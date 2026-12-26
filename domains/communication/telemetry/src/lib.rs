@@ -14,11 +14,8 @@
 use communication_remoteid as rid;
 use communication_traffic::{Identity, Observation, Position, Source};
 use mavlink::dialects::common::*;
-use mavlink::error::MessageReadError;
 use mavlink::{MavHeader, MavlinkReader, MavlinkVersion};
-use num_traits::FromPrimitive;
-use std::collections::{HashMap, VecDeque};
-use std::io::{ErrorKind, Read};
+use std::collections::HashMap;
 
 pub use mavlink::MavHeader as Header;
 pub use mavlink::dialects::common::MavMessage;
@@ -47,7 +44,7 @@ pub struct Beacon {
 /// A MAVLink v2 frame.
 pub fn frame(sysid: u8, component: u8, sequence: u8, msg: &MavMessage) -> Vec<u8> {
     let mut out = Vec::with_capacity(48);
-    mavlink::write_v2_msg(&mut out, MavHeader { system_id: sysid, component_id: component, sequence }, msg)
+    mavlink::write_v2_msg(&mut out, MavHeader { system_id: sysid.into(), component_id: component, sequence }, msg)
         .expect("writing to a Vec cannot fail");
     out
 }
@@ -163,31 +160,29 @@ pub fn forward_remote_id(mac: [u8; 6], broadcast: &[u8]) -> Vec<MavMessage> {
                 target_system: 0,
                 target_component: 0,
                 id_or_mac,
-                id_type: MavOdidIdType::from_u8(match x.id_type {
+                id_type: MavOdidIdType::from_raw(match x.id_type {
                     rid::IdType::None => 0,
                     rid::IdType::SerialNumber => 1,
                     rid::IdType::CaaRegistration => 2,
                     rid::IdType::UtmAssigned => 3,
                     rid::IdType::SpecificSession => 4,
-                    rid::IdType::Other(c) => c,
-                })
-                .unwrap_or_default(),
-                ua_type: MavOdidUaType::from_u8(x.ua_type.code()).unwrap_or_default(),
+                    rid::IdType::Other(c) => c.into(),
+                }),
+                ua_type: MavOdidUaType::from_raw(x.ua_type.code().into()),
                 uas_id: padded::<20>(x.uas_id.as_bytes()),
             }),
             rid::Message::Location(x) => MavMessage::OPEN_DRONE_ID_LOCATION(OPEN_DRONE_ID_LOCATION_DATA {
                 target_system: 0,
                 target_component: 0,
                 id_or_mac,
-                status: MavOdidStatus::from_u8(match x.status {
+                status: MavOdidStatus::from_raw(match x.status {
                     rid::Status::Undeclared => 0,
                     rid::Status::Ground => 1,
                     rid::Status::Airborne => 2,
                     rid::Status::Emergency => 3,
                     rid::Status::RemoteIdFailure => 4,
-                    rid::Status::Other(c) => c,
-                })
-                .unwrap_or_default(),
+                    rid::Status::Other(c) => c.into(),
+                }),
                 direction: x.direction.map_or(36100, |d| (d * 100.0).round() as u16),
                 speed_horizontal: x.speed.map_or(25500, |s| (s * 100.0).round() as u16),
                 speed_vertical: x.vertical_speed.map_or(6300, |s| (s * 100.0).round() as i16),
@@ -219,50 +214,55 @@ pub fn forward_remote_id(mac: [u8; 6], broadcast: &[u8]) -> Vec<MavMessage> {
         .collect()
 }
 
-/// A byte source that has nothing to read right now, rather than reaching the end.
+/// Cuts a byte stream into MAVLink 2 messages. Bytes can arrive in any pieces.
+///
+/// The crate's own reader skips a broken frame by the length that the frame gives. On a radio line
+/// the start of a frame can be noise, or the frame can be cut short, and the good message behind
+/// it would be lost with it. This looks for the next start right after the broken one.
 #[derive(Default)]
-struct Pipe(VecDeque<u8>);
-
-impl Read for Pipe {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.0.is_empty() {
-            return Err(ErrorKind::WouldBlock.into());
-        }
-        let n = buf.len().min(self.0.len());
-        for (o, b) in buf.iter_mut().zip(self.0.drain(..n)) {
-            *o = b;
-        }
-        Ok(n)
-    }
-}
-
-/// Cuts a byte stream into MAVLink messages. Bytes can arrive in any pieces.
 pub struct Parser {
-    reader: MavlinkReader<Pipe>,
-}
-
-impl Default for Parser {
-    fn default() -> Self {
-        Parser { reader: MavlinkReader::new(Pipe::default()) }
-    }
+    bytes: Vec<u8>,
 }
 
 impl Parser {
     pub fn push(&mut self, bytes: &[u8]) {
-        self.reader.get_mut().0.extend(bytes);
+        self.bytes.extend_from_slice(bytes);
     }
 
     /// The next whole message, skipping bytes that are not one.
     pub fn next_message(&mut self) -> Option<(MavHeader, MavMessage)> {
-        loop {
-            match self.reader.read_message::<MavMessage>(MavlinkVersion::V2) {
-                Ok(m) => return Some(m),
-                Err(MessageReadError::Io(e)) if e.kind() == ErrorKind::WouldBlock => return None,
-                Err(MessageReadError::Io(_)) => return None,
-                Err(_) => continue, // a bad checksum or an unknown message: look for the next
+        let mut at = 0;
+        let found = loop {
+            match self.bytes[at..].iter().position(|&b| b == mavlink::MAV_STX_V2) {
+                Some(skip) => at += skip,
+                None => {
+                    at = self.bytes.len();
+                    break None;
+                }
             }
-        }
+            let rest = &self.bytes[at..];
+            let Some(len) = frame_len(rest).filter(|&len| len <= rest.len()) else { break None };
+            // (0: a buffer for one frame, the least there is.)
+            match MavlinkReader::with_capacity(0, &rest[..len]).read_message(MavlinkVersion::V2) {
+                Ok(m) => {
+                    at += len;
+                    break Some(m);
+                }
+                // A bad checksum or an unknown message.
+                Err(_) => at += 1,
+            }
+        };
+        self.bytes.drain(..at);
+        found
     }
+}
+
+/// The length of the MAVLink 2 frame that `bytes` start with, once they are enough to tell.
+fn frame_len(bytes: &[u8]) -> Option<usize> {
+    let (&payload, &flags) = (bytes.get(1)?, bytes.get(2)?);
+    let signature = if flags & 0x01 != 0 { 13 } else { 0 };
+    let long_id = if flags & 0x02 != 0 { 3 } else { 0 };
+    Some(10 + long_id + payload as usize + 2 + signature)
 }
 
 /// What the station knows about a Remote ID transmitter that it has heard.
@@ -333,7 +333,7 @@ impl Decoder {
 
     fn message_into(&mut self, header: MavHeader, msg: MavMessage, now: f64, heard: &mut Heard) {
         match &msg {
-            MavMessage::GLOBAL_POSITION_INT(p) if header.system_id != self.own => {
+            MavMessage::GLOBAL_POSITION_INT(p) if header.system_id != u32::from(self.own) => {
                 if p.lat == 0 && p.lon == 0 {
                     return;
                 }
@@ -428,7 +428,7 @@ impl Decoder {
                     }
                 }
             }
-            _ if header.system_id == self.own => heard.own.push((header, msg)),
+            _ if header.system_id == u32::from(self.own) => heard.own.push((header, msg)),
             _ => {}
         }
     }
@@ -508,6 +508,20 @@ mod tests {
         let mut parser = Parser::default();
         parser.push(&stream);
         assert!(matches!(parser.next_message(), Some((_, MavMessage::GLOBAL_POSITION_INT(_)))));
+    }
+
+    #[test]
+    fn a_frame_cut_short_does_not_take_the_next_one_with_it() {
+        let b = beacon(3);
+        let mut stream = bytes(&b, &global_position(&b, 5));
+        stream.truncate(20);
+        stream.extend(bytes(&b, &heartbeat(&b)));
+        stream.extend(bytes(&b, &global_position(&b, 6)));
+        let mut parser = Parser::default();
+        parser.push(&stream);
+        assert!(matches!(parser.next_message(), Some((_, MavMessage::HEARTBEAT(_)))));
+        assert!(matches!(parser.next_message(), Some((_, MavMessage::GLOBAL_POSITION_INT(_)))));
+        assert!(parser.next_message().is_none());
     }
 
     #[test]

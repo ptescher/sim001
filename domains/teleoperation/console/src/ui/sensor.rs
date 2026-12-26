@@ -14,8 +14,8 @@ use crate::geo::{Origin, sensor_ray, wrap360};
 use crate::link::Shared;
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, Div, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Stateful, Window, canvas,
-    div, prelude::*, px,
+    MouseUpEvent, Pixels, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Window, canvas, div,
+    prelude::*, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -92,10 +92,10 @@ impl SensorView {
         }
     }
 
-    fn scroll(&mut self, ev: &ScrollWheelEvent) {
+    fn scroll(&mut self, ev: &ScrollEvent) {
         let dy = match ev.delta {
             ScrollDelta::Pixels(p) => f32::from(p.y),
-            ScrollDelta::Lines(l) => l.y * 20.0,
+            ScrollDelta::Lines(l) | ScrollDelta::Pages(l) => l.y * 20.0,
         };
         let mut g = self.commanded();
         g.hfov *= (dy * 0.004).exp();
@@ -244,7 +244,7 @@ impl Render for SensorView {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, ev, _, _| this.mouse_down(ev)))
                     .on_mouse_move(cx.listener(|this, ev, _, _| this.mouse_move(ev)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, ev, _, _| this.mouse_up(ev)))
-                    .on_scroll_wheel(cx.listener(|this, ev, _, _| this.scroll(ev))),
+                    .on_scroll(cx.listener(|this, ev, _, _| this.scroll(ev))),
             )
     }
 }
@@ -288,7 +288,7 @@ fn paint_video(
         text(window, cx, &o.status, vx + vw * 0.5, vy + vh * 0.45 + fs * 3.0, fs, c(GREY), Align::Center);
         return;
     };
-    let _ = window.paint_image(vb, Corners::default(), img, 0, false);
+    let _ = window.paint_image(vb, vb, Corners::default(), img, 0, false);
 
     window.with_content_mask(Some(ContentMask { bounds: vb }), |window| {
         let g = hd.gimbal;
