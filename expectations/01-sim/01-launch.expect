@@ -3,12 +3,17 @@ Feature: Hand launch
   field. You can also press Space. R picks the plane up again: the sim carries it back to
   your hand, and then you can throw it again. [[Your first throw]] shows each step.
 
+  Before each flight, the middle of the HUD lists the steps to take off. It names each switch, stick
+  or key for the controller that you use, and an arrow points at the next one. The list goes away
+  when the plane flies.
+
   Expectation: Throttle up throws the plane
     This is the launch that you use at the field. Hold the throttle above 55 % for a short
     time, and the plane goes.
     Given the plane is in hand
     When the throttle is above 55 %
     Then the plane is flying
+    And the takeoff steps are hidden
 
   Expectation: Space throws the plane
     Space throws the plane at the throttle that you set. Use it when you fly with the
@@ -17,6 +22,7 @@ Feature: Hand launch
     And the sim is running
     When the pilot throws the plane
     Then the plane is flying
+    And the takeoff steps are hidden
 
   Expectation: Reset picks the plane back up
     Close the throttle first. If the throttle is open, the plane goes again when it is back
@@ -25,6 +31,17 @@ Feature: Hand launch
     Given the throttle is below 55 %
     When the pilot resets the plane
     Then the plane is in hand
+    And the takeoff steps are shown
+
+  Expectation: A crashed plane comes back by itself
+    After a crash, the HUD counts down from 20 seconds. Then the sim resets the plane, as R does.
+    To start again immediately, press R. A plane that lies upside down on the ground comes back in
+    the same way. If the throttle is still open, close it first: the plane waits for that before it
+    can fly again.
+    Given the plane is crashed
+    When the reset countdown ends
+    Then the plane is in hand
+    And the takeoff steps are shown
 
   Expectation: A throw with the nose down crashes the plane
     If you hold the stick forward, the plane flies into the ground immediately after it
@@ -34,3 +51,4 @@ Feature: Hand launch
     And the pitch stick is forward
     When the throttle is above 55 %
     Then the plane is crashed
+    And the takeoff steps are hidden

@@ -35,6 +35,7 @@ Vocabulary:
     And the roll stick is centred
     And the flight mode is ANGLE
     And the view is line of sight
+    And the takeoff steps are shown
     And the sim is running
 
   Phrase: the pilot lifts the whoop off

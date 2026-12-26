@@ -68,6 +68,7 @@ const FLOWN: &[&str] = &[
     "pilot sends the plane home",
     "whoop drifts into a tree",
     "whoop flies fast into a tree",
+    "reset countdown ends",
 ];
 
 /// States the driver can read (all of them), and the ones it can put in place directly.
@@ -84,6 +85,7 @@ const OBSERVED: &[&str] = &[
     "view",
     "auto-zoom",
     "help screen",
+    "takeoff steps",
     "sim",
     "battery",
     "flight controller",
@@ -616,6 +618,9 @@ impl SimDriver {
             "clock runs out" => self.until(150.0, "the end of the game", |c| {
                 c.game.as_ref().is_some_and(|g| matches!(g.clock, Clock::Stopped { .. }))
             }),
+            "reset countdown ends" => {
+                self.until(40.0, "the sim to reset the plane", |c| c.state.phase != Phase::Crashed)
+            }
             "whoop drifts into a tree" => self.hit_a_tree(3.0),
             "whoop flies fast into a tree" => self.hit_a_tree(10.0),
             other => Err(format!("no way to do `{other}`")),
@@ -868,6 +873,7 @@ impl Driver for SimDriver {
                 })
             }
             // These follow from the game; they can only be what they already are.
+            "takeoff steps" => Ok(()),
             "game clock" | "lap count" | "cut count" | "opponents" | "chaser" => {
                 let now = self.observe(var)?;
                 if now == *value {
@@ -949,6 +955,7 @@ impl Driver for SimDriver {
             let cam = w.resource::<CamState>();
             let (cam_mode, auto_zoom) = (cam.mode, cam.auto_zoom);
             let help = w.resource::<HudState>().show_help;
+            let steps = w.resource::<HudState>().steps_shown;
             let c = w.resource::<SharedSim>().0.lock().unwrap();
             let s = &c.state;
             Ok(match key.as_str() {
@@ -986,6 +993,7 @@ impl Driver for SimDriver {
                 }),
                 "auto-zoom" => on_off(auto_zoom, "on", "off"),
                 "help screen" => on_off(help, "shown", "hidden"),
+                "takeoff steps" => on_off(steps, "shown", "hidden"),
                 "sim" => on_off(c.paused, "paused", "running"),
                 "flight controller" => Value::from(fitted(&c.params)),
                 "autopilot" => match c.ap.vehicle() {

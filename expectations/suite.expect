@@ -43,7 +43,7 @@ Vocabulary:
     Shows: launching: the throw starts, and the plane leaves your hand when time runs again
     Shows: flying: the plane is in the air and flying
     Shows: on the ground: the plane lands and stops on the ground
-    Shows: crashed: the plane hits the ground, and the HUD says CRASHED with the reason and "Press R to reset"
+    Shows: crashed: the plane hits the ground, and the HUD says CRASHED with the reason, and counts down to the reset
     Shows: flying the mission: the plane climbs and flies to the first waypoint
     Shows: flying home: the plane turns for home
     Shows: loitering: the plane circles the last item
