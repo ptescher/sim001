@@ -12,3 +12,6 @@ path = "src/main.rs"
 sim001_cli.workspace = true
 image.workspace = true
 quick-xml = "0.43"
+
+[dev-dependencies]
+simulation_aircraft = { path = "../../domains/simulation/aircraft" }

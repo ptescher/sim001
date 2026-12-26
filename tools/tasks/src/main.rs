@@ -5,6 +5,7 @@
 //!   cargo run --release -p sim001_tasks -- pack-docs             the manual's results and screenshots, for Pages
 //!   cargo run --release -p sim001_tasks -- bench [--scene NAME]... [--view NAME]... [--scale F] [--settle S] [--gpu] [--keep] [--out DIR]
 //!                                                                the renderer's benchmark: each scene's views, and with --gpu their passes
+//!   cargo run --release -p sim001_tasks -- tx15 CARD [--as "MODEL=NAME"]... the TX15's models, widgets and themes, to its SD card
 //!
 //! The runners ask for what they need from outside (ArduPilot, Docker) through the expectation
 //! framework's services, so there is nothing to start here.
@@ -13,6 +14,7 @@ mod bench;
 mod docs;
 mod limit;
 mod pack;
+mod tx15;
 
 fn main() {
     let args: Vec<String> = cli::args(&cli::doc(include_str!("main.rs"))).into_iter().skip(1).collect();
@@ -31,9 +33,10 @@ fn main() {
                 2
             }
         },
+        Some("tx15") => tx15::run(&root, &args[1..]),
         _ => {
             eprintln!(
-                "usage: tasks docs [--no-sitl] | tasks console [--only TEXT] | tasks pack-docs | tasks bench [--gpu]"
+                "usage: tasks docs [--no-sitl] | tasks console [--only TEXT] | tasks pack-docs | tasks bench [--gpu] | tasks tx15 CARD"
             );
             2
         }
