@@ -187,6 +187,11 @@ pub struct SimCore {
     pub ap: ArduPilotLink,
     pid: PidState,
     launch_hold: f32,
+    /// The plane came back by itself, perhaps with the throttle still open: it does not fly until
+    /// the throttle has been closed (and ArduPilot's arm switch has been off).
+    pub throttle_first: bool,
+    /// When (sim time) the plane came to lie where it cannot fly from.
+    down_since: Option<f64>,
     /// Times the aircraft has been reset (sent to the ground station with each video frame).
     pub resets: u16,
     /// With ArduPilot: fly with the sticks through the sim's own modes instead. Physics still
@@ -226,6 +231,7 @@ pub struct Snapshot {
     last_wind: Vec3,
     pid: PidState,
     launch_hold: f32,
+    throttle_first: bool,
     resets: u16,
     direct: bool,
     game: Option<Session>,
@@ -235,6 +241,9 @@ pub struct Snapshot {
 
 /// A function called with the sim and the time since its last call.
 pub type Hook = Box<dyn FnMut(&mut SimCore, f32) + Send>;
+
+/// The sim resets a plane that is down for good after this long (s).
+pub const RESET_AFTER: f32 = 20.0;
 
 /// How often a hook is called (s of sim time).
 const HOOK_DT: f32 = 1.0 / 60.0;
@@ -272,6 +281,14 @@ fn start(params: &AircraftParams) -> simulation_physics::Start {
     start
 }
 
+/// A plane higher than this over the ground (m) has taken off.
+pub fn takeoff_height(params: &AircraftParams) -> f32 {
+    0.3 + match params.start {
+        simulation_aircraft::StartStyle::Ground { rest_height } => rest_height,
+        simulation_aircraft::StartStyle::Hand => 0.2,
+    }
+}
+
 impl SimCore {
     /// The sim's domain state now, to come back to with [`restore`](Self::restore).
     pub fn snapshot(&self) -> Snapshot {
@@ -289,6 +306,7 @@ impl SimCore {
             last_wind: self.last_wind,
             pid: self.pid,
             launch_hold: self.launch_hold,
+            throttle_first: self.throttle_first,
             resets: self.resets,
             direct: self.direct,
             game: self.game.clone(),
@@ -314,6 +332,7 @@ impl SimCore {
         self.last_wind = s.last_wind;
         self.pid = s.pid;
         self.launch_hold = s.launch_hold;
+        self.throttle_first = s.throttle_first;
         self.resets = s.resets;
         self.direct = s.direct;
         self.game = s.game;
@@ -328,6 +347,7 @@ impl SimCore {
             Input::Sticks(s) => self.sticks = *s,
             Input::Throw => self.launch(),
             Input::Reset => self.reset(),
+            Input::AutoReset => self.reset_by_itself(),
             Input::Recharge => self.state.recharge(),
             Input::Game(k) => self.toggle_game(*k),
             Input::Mode(m) => match &mut self.whoop_link {
@@ -395,6 +415,8 @@ impl SimCore {
             },
             pid: PidState::default(),
             launch_hold: 0.0,
+            throttle_first: false,
+            down_since: None,
             resets: 0,
             direct: false,
             game: None,
@@ -489,6 +511,7 @@ impl SimCore {
         self.resets = self.resets.wrapping_add(1);
         self.pid = PidState::default();
         self.launch_hold = 0.0;
+        self.throttle_first = false;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
         self.armed = false;
         if let Some(link) = &mut self.whoop_link {
@@ -499,6 +522,35 @@ impl SimCore {
             // Betaflight feels every move: it is not carried through the air.
             self.state.snap_to_hand();
         }
+    }
+
+    /// The plane lies where it cannot fly from: crashed, or upside down on the ground.
+    fn is_down(&self) -> bool {
+        let s = &self.state;
+        let upside_down = s.on_ground && (s.rot * Vec3::Y).y < -0.3 && s.vel.length() < 0.5;
+        s.phase == Phase::Crashed || s.phase == Phase::Flying && upside_down
+    }
+
+    /// While the plane is down for good: the time (s) until the sim resets it.
+    pub fn reset_countdown(&mut self) -> Option<f32> {
+        if !self.is_down() {
+            self.down_since = None;
+            return None;
+        }
+        let now = self.state.time;
+        // (A rewind takes the clock back.)
+        let since = self.down_since.map_or(now, |t| t.min(now));
+        self.down_since = Some(since);
+        Some((RESET_AFTER - (now - since) as f32).max(0.0))
+    }
+
+    /// The reset at the end of the countdown. The pilot may have left the throttle open: the plane
+    /// must not go again by itself.
+    fn reset_by_itself(&mut self) {
+        self.reset();
+        self.throttle_first = true;
+        // (The key's switch goes off by itself, a radio's stays where it is.)
+        self.ap.arm_switch = false;
     }
 
     /// Wind at a point: mean wind with a boundary-layer profile plus turbulence.
@@ -567,7 +619,7 @@ impl SimCore {
 
     /// Hand-launch automatically once throttle is held up, like a real throw.
     fn auto_launch(&mut self, throttle: f32, dt: f32) {
-        if self.state.phase == Phase::Held && self.may_launch() && self.is_thrown() {
+        if self.state.phase == Phase::Held && self.may_launch() && self.is_thrown() && !self.throttle_first {
             if throttle > 0.55 {
                 self.launch_hold += dt;
                 if self.launch_hold > 0.6 {
@@ -672,6 +724,8 @@ impl SimCore {
     }
 
     fn step_physics(&mut self, cmd: &ActuatorCommands, dt: f32) {
+        let ardupilot_may_arm = self.ap.enabled && !self.direct && self.arm_switch_is_on();
+        self.throttle_first &= self.sticks.throttle >= betaflight::CLOSED || ardupilot_may_arm;
         let wind = self.wind_at(self.state.pos, self.state.time);
         self.last_wind = wind;
         let env = Environment { wind };
@@ -728,7 +782,8 @@ impl SimCore {
             None => self.pilot_channels(),
         };
         // In a game with ArduPilot nobody arms before GO, whatever is carrying the radio.
-        if self.ap.enabled && !self.may_launch() {
+        // And after a crash, not until the switch has been off.
+        if self.ap.enabled && (!self.may_launch() || self.throttle_first) {
             rc[4] = rc[4].min(1100);
         }
         rc
@@ -1417,5 +1472,71 @@ mod tests {
         c.restore(&snap);
         run(&mut c, 1.0);
         assert_eq!((c.state.pos, c.state.rot), first);
+    }
+
+    /// Runs the sim for `secs`, with the reset that `sim_update` gives it.
+    fn run_on(c: &mut SimCore, secs: f32) {
+        for _ in 0..(secs * 1000.0) as u32 {
+            if c.reset_countdown() == Some(0.0) {
+                c.apply(&crate::replay::Input::AutoReset);
+            }
+            c.step_standalone(1.0 / 1000.0);
+        }
+    }
+
+    /// Crashed, the plane comes back by itself after 20 s, and does not go again until the
+    /// throttle has been closed. The time stops with the sim.
+    #[test]
+    fn a_crashed_plane_comes_back_after_20_seconds() {
+        let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 0);
+        assert_eq!(c.reset_countdown(), None);
+        c.sticks.throttle = 1.0;
+        c.state.phase = Phase::Crashed;
+        run_on(&mut c, 19.0);
+        assert_eq!(c.state.phase, Phase::Crashed);
+        let left = c.reset_countdown().unwrap();
+        assert!((0.9..1.1).contains(&left), "{left}");
+        run_on(&mut c, 5.0);
+        assert_eq!(c.state.phase, Phase::Held, "back, and waiting with the throttle open");
+        c.sticks.throttle = 0.0;
+        run_on(&mut c, 0.1);
+        c.sticks.throttle = 1.0;
+        run_on(&mut c, 2.0);
+        assert_eq!(c.state.phase, Phase::Flying);
+    }
+
+    /// A whoop on its back cannot arm or lift off: it comes back too.
+    #[test]
+    fn a_whoop_on_its_back_comes_back() {
+        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 0);
+        run_on(&mut c, 1.0);
+        assert_eq!(c.reset_countdown(), None, "on its feet");
+        c.state.rot *= bevy::math::Quat::from_rotation_z(PI);
+        c.state.pos.y += 0.1;
+        run_on(&mut c, 10.0);
+        assert!(c.reset_countdown().is_some_and(|t| t < 12.0));
+        run_on(&mut c, 14.0);
+        assert_eq!(c.reset_countdown(), None);
+        assert!((c.state.rot * Vec3::Y).y > 0.9, "{:?}", c.state.rot);
+    }
+
+    /// With ArduPilot, the arm switch of a radio counts again after a crash once it has been off.
+    #[test]
+    fn after_a_crash_ardupilot_does_not_arm_by_itself() {
+        let mut c = vtol();
+        (c.radio_arm, c.sticks.throttle) = (Some(true), 0.8);
+        assert_eq!(c.rc_channels()[4], 1900);
+        c.apply(&crate::replay::Input::AutoReset);
+        let step = |c: &mut SimCore| c.step_ardupilot(&[1000; 16], 0.001);
+        step(&mut c);
+        assert_eq!(c.rc_channels()[4], 1100);
+        c.sticks.throttle = 0.0;
+        step(&mut c);
+        assert_eq!(c.rc_channels()[4], 1100, "the switch is still on");
+        c.radio_arm = Some(false);
+        step(&mut c);
+        c.radio_arm = Some(true);
+        step(&mut c);
+        assert_eq!(c.rc_channels()[4], 1900);
     }
 }

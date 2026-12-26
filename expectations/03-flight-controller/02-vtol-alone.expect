@@ -16,6 +16,7 @@ Feature: A hovering plane on its own
     Given the autopilot is armed
     When the pilot opens the throttle to climb
     Then the plane is flying
+    And the takeoff steps are hidden
 
   Expectation: Space throws a plane that waits on the ground
     The T1-S VTOL can also go up like a plain plane: in a forward-flight mode, or for a

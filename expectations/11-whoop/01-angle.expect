@@ -5,8 +5,8 @@ Feature: Flying the whoop
   BEEPER. SC (channel 7) does nothing in the sim. Use ANGLE when you learn to fly.
 
   The throttle stick sets the power of the motors directly, up to 100 %. Nothing holds the
-  height. Thus you move the throttle all the time, as on the real whoop. After a crash, press R,
-  then move SA to off and on again.
+  height. Thus you move the throttle all the time, as on the real whoop. After a crash, the sim puts
+  the whoop back after 20 seconds, or immediately if you press R. Then move SA to off and on again.
 
   Expectation: The loading screen shows the whoop
     Given the flight controller is Betaflight
@@ -36,6 +36,7 @@ Feature: Flying the whoop
     And the whoop is armed
     When the pilot lifts the whoop off
     Then the plane is flying
+    And the takeoff steps are hidden
 
   Expectation: The stick leans the whoop
     In ANGLE, full stick is 60°. The whoop does not roll over.

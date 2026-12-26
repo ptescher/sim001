@@ -48,6 +48,9 @@ Vocabulary:
   State: the help screen is shown | hidden
     Shows: shown: the help screen appears on the view
     Shows: hidden: the help screen goes away
+  State: the takeoff steps are shown | hidden
+    Shows: shown: the middle of the HUD lists the steps to take off, and an arrow points at the next one
+    Shows: hidden: the list of steps goes away from the middle of the HUD
   State: the sim is running | paused
     Shows: paused: everything stops, and the HUD says PAUSED (P)
     Shows: running: PAUSED (P) goes away, and the flight continues from the point where it stopped
@@ -79,6 +82,8 @@ Vocabulary:
     Say: press Space to throw the plane
   Event: the pilot resets the plane
     Say: press R
+  Event: the reset countdown ends
+    Say: wait until the countdown on the HUD ends
   Event: the pilot rewinds
     Say: press Backspace
   Event: the pilot changes flight mode
@@ -114,6 +119,7 @@ Vocabulary:
     And the view is line of sight
     And auto-zoom is on
     And the help screen is hidden
+    And the takeoff steps are shown
     And the sim is running
     And the battery is at least 99 %
     And the game is free flight
