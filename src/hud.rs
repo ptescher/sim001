@@ -1,12 +1,13 @@
 //! On-screen display: telemetry, warnings, stick gauges, help and controller debug.
 
 use crate::SharedSim;
+use crate::betaflight;
 use crate::camera::CamState;
 use crate::input::{Action, PilotInput, Profile};
 use crate::sim::{SimCore, wrap_deg};
+use crate::takeoff::{self, Hands};
 use crate::terrain;
 use crate::theme::{P, alpha, color, geometry};
-use crate::{betaflight, betaflight_sitl};
 use bevy::prelude::*;
 use simulation_physics::{self as physics, Phase};
 use visualization_engine::RenderSettings;
@@ -15,6 +16,9 @@ use visualization_engine::RenderSettings;
 pub struct OsdText;
 #[derive(Component)]
 pub struct CenterText;
+/// The steps to take off, under the centre text.
+#[derive(Component)]
+pub struct StepsText;
 #[derive(Component)]
 pub struct HelpText;
 #[derive(Component)]
@@ -27,6 +31,10 @@ pub struct StickDot(pub u8);
 #[derive(Resource, Default)]
 pub struct HudState {
     pub show_help: bool,
+    /// The middle of the HUD lists the steps to take off.
+    pub steps_shown: bool,
+    /// Whether the plane has taken off.
+    pub watch: takeoff::Watch,
     notice: String,
     notice_timer: f32,
 }
@@ -90,6 +98,22 @@ pub fn spawn_hud(commands: &mut Commands) {
             ..default()
         },
     ));
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            top: percent(38.0),
+            left: percent(0.0),
+            right: percent(0.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_child((
+            StepsText,
+            Text::default(),
+            font(22.0),
+            TextColor(color(P.caution)),
+            TextLayout::justify(Justify::Left),
+        ));
     commands.spawn((
         NoticeText,
         Text::default(),
@@ -189,25 +213,23 @@ fn serial_line(c: &SimCore) -> Option<bool> {
 /// What to do when the radio is on the line and says nothing.
 const QUIET: &str = "NO STICKS FROM THE RADIO: THE KEYBOARD FLIES\nOn the radio, put the SIM001FC widget on a screen of this model\n(Model, Screen setup)";
 
-/// How to arm it, from where the switch and the throttle are.
-fn disarmed(c: &SimCore, radio: bool) -> String {
-    if let Some(link) = &c.whoop_link {
-        let why = match link.report() {
-            None => Some("Betaflight is starting"),
-            Some(r) => betaflight_sitl::refusal(r.refuses, radio),
-        };
-        return format!(
-            "DISARMED\n{}",
-            why.unwrap_or(if radio { "Arm with the arm switch (CH5)" } else { "Press B to arm" })
-        );
+/// What the pilot flies with: a radio over USB or on its serial line, a gamepad or the keyboard.
+fn hands(c: &SimCore, input: &PilotInput) -> Hands {
+    match input.profile {
+        _ if input.radio_aux.is_some() || serial_line(c) == Some(true) => Hands::Radio,
+        Some(Profile::Radio) => Hands::Radio,
+        Some(Profile::Gamepad) => Hands::Gamepad,
+        None => Hands::Keyboard,
     }
-    match (radio, c.arm_switch, c.sticks.throttle < betaflight::CLOSED) {
-        (_, _, false) => "DISARMED\nClose the throttle to arm",
-        (true, true, _) => "DISARMED\nMove the arm switch (CH5) off, and on again",
-        (true, false, _) => "DISARMED\nArm with the arm switch (CH5)",
-        (false, ..) => "DISARMED\nPress B to arm",
-    }
-    .into()
+}
+
+/// Down for good: why, and when the sim resets it.
+fn down(c: &SimCore, left: f32) -> String {
+    let why = match c.state.phase {
+        Phase::Crashed => format!("CRASHED: {}", c.state.crash_reason),
+        _ => "UPSIDE DOWN".into(),
+    };
+    format!("{why}\nReset in {:.0} s (R: reset now)", left.ceil())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -225,6 +247,7 @@ pub fn update_hud(
         Single<&mut Text, With<CenterText>>,
         Single<&mut Text, With<NoticeText>>,
         Single<(&mut Text, &mut Visibility), With<RawText>>,
+        Single<&mut Text, With<StepsText>>,
     )>,
     mut help: Single<&mut Visibility, (With<HelpText>, Without<RawText>)>,
     mut dots: Query<(&StickDot, &mut Node)>,
@@ -238,7 +261,9 @@ pub fn update_hud(
     }
     **help = if hud.show_help { Visibility::Visible } else { Visibility::Hidden };
 
-    let c = sim.0.lock().unwrap();
+    let mut c = sim.0.lock().unwrap();
+    let countdown = c.reset_countdown();
+    hud.watch.update(&c);
     let s = &c.state;
     let ground = terrain::ground_height(s.pos.x, s.pos.z);
     let agl = s.pos.y - ground;
@@ -335,47 +360,18 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
         center = w.message.clone();
     } else if c.paused {
         center = "PAUSED (P)".into();
+    } else if let Some(left) = countdown {
+        center = down(&c, left);
     } else if let Some(said) = game_says {
         center = said;
     } else {
         match s.phase {
-            Phase::Crashed => center = format!("CRASHED: {}\nPress R to reset", s.crash_reason),
-            Phase::Held => {
-                center = if c.ap.enabled && !c.ap.connected {
-                    format!("Waiting for ArduPilot SITL on UDP {}...\n(sim_vehicle.py -v ArduPlane -f JSON)", c.ap.port)
-                } else {
-                    let prog = c.launch_progress();
-                    // With ArduPilot the throw comes from its motor output, not the stick, and
-                    // it won't arm with the throttle up.
-                    let motor = c.last_cmd.forward_throttle(&c.params);
-                    let stick_up = c.sticks.throttle > 0.1;
-                    if s.carry.is_some() {
-                        "Bringing it back to your hand...".into()
-                    } else if prog > 0.0 {
-                        format!("Launching... {}", "#".repeat((prog * 10.0) as usize))
-                    } else if c.ap.enabled && !c.direct && motor < 0.15 {
-                        // Armed comes from the ground station if it's reporting, else the switch.
-                        let (armed, mode) = c.ap.vehicle().map_or((c.ap.arm_switch, None), |(a, m)| (a, Some(m)));
-                        let waits_for_throw = matches!(mode, Some("AUTO" | "TAKEOFF"));
-                        if !armed && stick_up {
-                            "ArduPilot is DISARMED: throttle to zero, then L (or B, or ARM in the GCS)".into()
-                        } else if !armed {
-                            "Arm ArduPilot: L (or B, or ARM in the GCS), then throttle up to launch".into()
-                        } else if waits_for_throw {
-                            format!(
-                                "{} takeoff: throw it (SPACE or B), the motors start after the throw",
-                                mode.unwrap_or("AUTO")
-                            )
-                        } else if stick_up && mode.is_none() {
-                            "No motor from ArduPilot. Arming is refused with throttle up:\nthrottle to zero, flip L off and on. (AUTO / TAKEOFF wait for a throw: SPACE)".into()
-                        } else {
-                            "Hold throttle above 55% (or press SPACE) to hand-launch".into()
-                        }
-                    } else {
-                        "Hold throttle above 55% (or press SPACE) to hand-launch".into()
-                    }
-                };
+            Phase::Held if s.carry.is_some() => center = "Bringing it back to your hand...".into(),
+            Phase::Held if c.launch_progress() > 0.0 => {
+                center = format!("Launching... {}", "#".repeat((c.launch_progress() * 10.0) as usize));
             }
+            // (The wind can stall a wing in the hand, too: that is no warning.)
+            Phase::Held => {}
             _ => {
                 let stalled = s.stalled.iter().take(4).filter(|&&x| x).count();
                 if stalled >= 2 && s.airspeed > 1.0 {
@@ -388,22 +384,22 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "ABOVE 120 m".into();
                 } else if beeper {
                     center = "BEEPER".into();
-                } else if c.params.betaflight.is_some() && !c.armed {
-                    center = disarmed(&c, input.radio_aux.is_some());
                 }
             }
         }
     }
-    let armed = c.armed || c.ap.vehicle().is_some_and(|(armed, _)| armed);
-    if c.uart_quiet
-        && input.profile.is_none()
-        && input.wizard.is_none()
-        && !armed
-        && s.phase != Phase::Crashed
-        && s.vel.length() < 0.5
-    {
-        center = if s.phase == Phase::Held { format!("{center}\n\n{QUIET}") } else { QUIET.into() };
+    // Before the flight: the steps to take off. They go when the plane flies.
+    let ready = matches!(s.phase, Phase::Held | Phase::Flying) && s.carry.is_none() && c.launch_progress() == 0.0;
+    let mut steps = String::new();
+    hud.steps_shown =
+        ready && !hud.watch.flown && countdown.is_none() && c.may_launch() && !c.paused && input.wizard.is_none();
+    if hud.steps_shown {
+        if c.uart_quiet && input.profile.is_none() {
+            steps = format!("{QUIET}\n\n");
+        }
+        steps += &takeoff::text(&c, &hud.watch, hands(&c, &input));
     }
+    **texts.p4() = Text::new(steps);
     **texts.p1() = Text::new(center);
 
     if !input.notice.is_empty() && input.notice != hud.notice {
@@ -433,36 +429,34 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::betaflight_sitl;
 
-    /// The whoop's HUD says the mode, whether it is armed and the beeper, and how to arm it.
+    /// The whoop's HUD says the mode, whether it is armed and the beeper.
     #[test]
     fn the_whoops_hud_says_its_mode_arming_and_beeper() {
         let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
         assert_eq!(whoop_line(&c, false), "ANGLE | DISARMED | high rates");
-        assert!(disarmed(&c, true).contains("Arm with") && disarmed(&c, false).contains("Press B"));
-        c.sticks.throttle = 0.5;
-        c.set_arm_switch(true);
-        assert!(disarmed(&c, true).contains("Close the throttle"));
-        c.sticks.throttle = 0.0;
-        assert!(disarmed(&c, true).contains("off, and on again"));
-        c.set_arm_switch(false);
         c.set_arm_switch(true);
         assert_eq!(whoop_line(&c, true), "ANGLE | ARMED | high rates | BEEPER");
     }
 
-    /// On the real Betaflight the HUD says so, and gives Betaflight's own reason for not arming.
+    /// On the real Betaflight the HUD says so.
     #[test]
-    fn the_hud_gives_betaflights_reason_for_not_arming() {
+    fn the_hud_says_that_betaflight_flies() {
         let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
         c.whoop_link = Some(Default::default());
         assert_eq!(whoop_line(&c, false), "ANGLE | DISARMED | waiting for Betaflight");
-        assert!(disarmed(&c, true).contains("Betaflight is starting"));
         let report = |refuses| betaflight_sitl::Report { armed: false, mode: crate::sim::FlightMode::Horizon, refuses };
         c.whoop_reports(report(1 << 8));
         assert_eq!(whoop_line(&c, false), "HORIZON | DISARMED | Betaflight");
-        assert!(disarmed(&c, true).contains("not level"));
-        c.whoop_reports(report(0));
-        assert!(disarmed(&c, true).contains("Arm with") && disarmed(&c, false).contains("Press B"));
+    }
+
+    /// The HUD counts down to the reset.
+    #[test]
+    fn the_hud_counts_down_to_the_reset() {
+        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
+        (c.state.phase, c.state.crash_reason) = (Phase::Crashed, "Hit a tree".into());
+        assert_eq!(down(&c, 19.2), "CRASHED: Hit a tree\nReset in 20 s (R: reset now)");
     }
 
     /// A radio plugged in as a serial port that sends no channels is not a missing radio.

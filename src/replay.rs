@@ -16,6 +16,8 @@ pub enum Input {
     Throw,
     /// R.
     Reset,
+    /// The sim resets the plane by itself, some time after a crash.
+    AutoReset,
     /// V.
     Recharge,
     /// G or T.
@@ -133,7 +135,7 @@ impl Recorder {
     pub fn input(&mut self, core: &mut SimCore, input: Input) {
         self.new_flight_if_reset(core);
         core.apply(&input);
-        if input == Input::Reset {
+        if matches!(input, Input::Reset | Input::AutoReset) {
             self.new_flight_if_reset(core);
         } else {
             self.tape.push(self.step, input);

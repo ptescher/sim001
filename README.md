@@ -106,7 +106,7 @@ On a Retina display, ray-tracing cost scales with pixel count. The 3D view there
 
 ## Flying
 
-The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Press `R` to pick it back up and `V` to fit a fresh pack.
+The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. The middle of the HUD lists the steps to take off, with the names of the switches, until the plane flies. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
 
 | Key | Action |
 | --- | --- |

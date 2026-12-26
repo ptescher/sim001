@@ -186,15 +186,19 @@ fn read_status(p: &[u8], boxes: &[u8]) -> Option<Report> {
     Some(Report { armed: on(ARM), mode, refuses: u32::from_le_bytes(flags.try_into().unwrap()) })
 }
 
+/// Two of its reasons not to arm: the throttle is open, and the arm switch has to go off first.
+pub const THROTTLE: u32 = 1 << 7;
+pub const SWITCH: u32 = 1 << 29;
+
 /// Why Betaflight does not arm, in the pilot's words, from its flags.
 pub fn refusal(flags: u32, radio: bool) -> Option<&'static str> {
     // Refused once, it wants the switch off first, whatever the reason was.
-    if flags == 1 << 29 && !radio {
+    if flags == SWITCH && !radio {
         return Some("Press B twice to arm");
     }
     const WHY: [(u32, &str); 9] = [
-        (1 << 7, "Close the throttle to arm"),
-        (1 << 29, "Move the arm switch (CH5) off, and on again"),
+        (THROTTLE, "Close the throttle to arm"),
+        (SWITCH, "Move the arm switch (CH5) off, and on again"),
         (1 << 8, "It is not level"),
         (1 << 2, "Betaflight has no radio signal"),
         (1 << 9, "Betaflight is starting"),

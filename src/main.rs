@@ -56,6 +56,7 @@ mod script;
 mod selftest;
 mod sim;
 mod sitl;
+mod takeoff;
 mod test_radio;
 
 use bevy::prelude::*;
@@ -541,6 +542,14 @@ fn sim_update(
     // With a radio its switches arm the whoop and pick the mode; without one, B and M do.
     let whoop_keys = whoop && input.radio_aux.is_none();
 
+    // Down for good, the plane comes back by itself when the countdown on the HUD ends.
+    if c.reset_countdown() == Some(0.0) {
+        if whoop_keys {
+            put(&mut c, replay::Input::ArmSwitch(false));
+        }
+        put(&mut c, replay::Input::AutoReset);
+    }
+
     for a in input.actions.clone() {
         match a {
             Action::Launch => put(&mut c, replay::Input::Throw),
@@ -792,5 +801,36 @@ mod tests {
         w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
         w.frame(None, 0.2, None);
         assert_eq!(w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks.throttle, 0.2);
+    }
+
+    /// Crashed with the arm switch on and the throttle open, the whoop comes back by itself after
+    /// 20 s, disarmed. The HUD's steps then lead through the switches, and go when it flies.
+    #[test]
+    fn a_crashed_whoop_comes_back_and_the_steps_lead_to_the_next_flight() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let mut w = Whoop::new();
+        w.0.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(50)));
+        let core = w.0.world().resource::<SharedSim>().0.clone();
+        let mut watch = takeoff::Watch::default();
+        let mut fly = |w: &mut Whoop, secs: f32, on: bool, throttle: f32| {
+            for _ in 0..(secs * 20.0) as u32 {
+                w.frame(Some((if on { 2000 } else { 1000 }, 1000)), throttle, None);
+                watch.update(&core.lock().unwrap());
+            }
+            let c = core.lock().unwrap();
+            let next = takeoff::steps(&c, &watch, takeoff::Hands::Radio).into_iter().find(|s| !s.done).unwrap();
+            (c.state.phase == simulation_physics::Phase::Crashed, watch.flown, next.text)
+        };
+        fly(&mut w, 1.0, false, 0.0);
+        fly(&mut w, 0.5, true, 0.0);
+        assert!(fly(&mut w, 1.0, true, 0.6).1, "it flies");
+        core.lock().unwrap().state.phase = simulation_physics::Phase::Crashed;
+        assert!(fly(&mut w, 19.0, true, 0.6).0, "still down");
+        assert_eq!(fly(&mut w, 3.0, true, 0.6), (false, false, "Throttle stick all the way down".into()));
+        assert_eq!(fly(&mut w, 0.5, true, 0.0).2, "Flip SA (arm, CH5) OFF");
+        assert_eq!(fly(&mut w, 0.5, false, 0.0).2, "Flip SA (arm, CH5) ON");
+        assert!(fly(&mut w, 0.5, true, 0.0).2.starts_with("Lift off"));
+        assert!(fly(&mut w, 1.0, true, 0.6).1, "it flies again");
     }
 }

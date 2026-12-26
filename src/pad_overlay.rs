@@ -60,7 +60,7 @@ pub enum Label {
 pub struct PadOverlayState {
     pub visible: bool,
     was_gamepad: bool,
-    last_phase: Option<Phase>,
+    was_flown: bool,
 }
 
 fn abs_node(left: f32, top: f32, w: f32, h: f32) -> Node {
@@ -275,6 +275,7 @@ pub fn spawn_pad_overlay(commands: &mut Commands) {
 pub fn update_pad_overlay(
     input: Res<PilotInput>,
     sim: Res<SharedSim>,
+    hud: Res<crate::hud::HudState>,
     cam: Res<CamState>,
     mut state: ResMut<PadOverlayState>,
     mut overlay: Single<&mut Visibility, (With<PadOverlay>, Without<PadHint>)>,
@@ -303,10 +304,10 @@ pub fn update_pad_overlay(
         state.visible = true;
     }
     state.was_gamepad = is_gamepad;
-    if state.last_phase == Some(Phase::Held) && phase != Phase::Held {
+    if hud.watch.flown && !state.was_flown {
         state.visible = false;
     }
-    state.last_phase = Some(phase);
+    state.was_flown = hud.watch.flown;
     if is_gamepad && input.has(Action::Help) {
         state.visible = !state.visible;
     }

@@ -15,7 +15,7 @@ Find your problem in the first column.
 | The picture is slow | Do not use `--raytrace`. Press F5 to lower the render size. Set `SIM001_TREE_FRAC=0.5`. |
 | `--raytrace` fails or the view is black | Ray tracing needs hardware ray tracing (Apple M3 or M4). Start without `--raytrace`. |
 | The plane will not throw | Hold the throttle above 55 %, or press Space. During a pause (P), the plane waits. |
-| I crashed | Press R to pick the plane up again. Press V to fit a fresh battery. |
+| I crashed | The sim resets the plane after 20 seconds. To start again immediately, press R. Press V to fit a fresh battery. |
 | The mission does nothing in AUTO | Press UPLOAD first, and arm the plane. A hand launch waits for your throw: see [[Takeoff and return]]. |
 | A map or a place is missing | Run the station with `--map NAME`: it builds the map pack the first time. |
 
