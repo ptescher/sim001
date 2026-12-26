@@ -710,21 +710,15 @@ pub fn buildings() -> Vec<Building> {
 }
 
 pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {
-    let mut o: Vec<Obstacle> = trees
-        .iter()
-        .map(|t| Obstacle {
-            pos: t.pos,
-            radius: t.height * if t.conifer { 0.18 } else { 0.26 },
-            top: t.pos.y + t.height * 0.95,
-            bottom: t.pos.y - 1.0,
-        })
-        .collect();
+    let mut o: Vec<Obstacle> =
+        trees.iter().map(|t| simulation_physics::tree::obstacle(t.pos, t.height, t.conifer)).collect();
     for b in buildings {
         o.push(Obstacle {
             pos: b.center,
             radius: 0.5 * b.size.x.max(b.size.z),
             top: b.center.y + b.size.y * 0.5,
             bottom: b.center.y - b.size.y,
+            shape: simulation_physics::Shape::Solid,
         });
     }
     o

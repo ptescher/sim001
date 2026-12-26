@@ -386,9 +386,8 @@ mod tests {
         }
         tick(&seats, &world);
         for c in [&person, &computer] {
-            c.wait("the umpire and the sites", |m| {
-                m.iter().any(|m| matches!(m, ToSeat::Umpire(_))) && m.iter().any(|m| matches!(m, ToSeat::Sites(_)))
-            });
+            // (The last message of a tick: the umpire and the sites come before it.)
+            c.wait("the piloted drones", |m| m.iter().any(|m| matches!(m, ToSeat::Piloted(_))));
         }
         spectator.wait("the truth", |m| m.iter().any(|m| matches!(m, ToSeat::Truth(_))));
         assert_eq!(person.kinds(), computer.kinds(), "the same kind of messages");

@@ -1,0 +1,20 @@
+Feature: Flying near trees
+  The branches of a tree bend. If you touch them slowly, they push the whoop back and turn it a
+  little, and you can continue to fly. The trunk is harder than the branches. The other planes
+  touch the trees in the same way.
+
+  A fast hit is a crash. The limit is 6 m/s into the branches and 3.5 m/s into the trunk. Only the
+  speed toward the tree counts. Thus a plane can touch the edge of a tree at speed: the branches
+  slow it, but it does not crash. Buildings do not bend: each touch is a crash.
+
+  Expectation: The whoop bounces off a tree after a slow touch
+    The branches push it back. Hold the throttle, and it continues to fly.
+    Given the plane is flying
+    When the whoop drifts into a tree
+    Then the plane is flying
+
+  Expectation: A fast hit on a tree crashes the whoop
+    The HUD tells you how fast you hit the tree.
+    Given the plane is flying
+    When the whoop flies fast into a tree
+    Then the plane is crashed

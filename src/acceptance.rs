@@ -20,7 +20,7 @@ use bevy::window::WindowOccluded;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions};
 use expectation_model::{Event, Value, Variable};
 use recreation_games::{Clock, Errand, Kind, StandIn};
-use simulation_physics::Phase;
+use simulation_physics::{Phase, Shape, tree};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -66,6 +66,8 @@ const FLOWN: &[&str] = &[
     "pilot leaves the arena",
     "clock runs out",
     "pilot sends the plane home",
+    "whoop drifts into a tree",
+    "whoop flies fast into a tree",
 ];
 
 /// States the driver can read (all of them), and the ones it can put in place directly.
@@ -614,8 +616,32 @@ impl SimDriver {
             "clock runs out" => self.until(150.0, "the end of the game", |c| {
                 c.game.as_ref().is_some_and(|g| matches!(g.clock, Clock::Stopped { .. }))
             }),
+            "whoop drifts into a tree" => self.hit_a_tree(3.0),
+            "whoop flies fast into a tree" => self.hit_a_tree(10.0),
             other => Err(format!("no way to do `{other}`")),
         }
+    }
+
+    /// Puts the plane 30 cm from the branches of a spruce, half-way up it, flying straight at the
+    /// trunk at `speed` (m/s), and waits until it has met them.
+    fn hit_a_tree(&self, speed: f32) -> Result<(), String> {
+        let into = self
+            .sim(move |c| {
+                let spruce = c.obstacles.iter().find(|o| o.shape == Shape::Conifer)?;
+                let into = c.state.rot * Vec3::NEG_Z;
+                let into = Vec3::new(into.x, 0.0, into.z).normalize_or(Vec3::NEG_Z);
+                // (Right beside them: with the throttle up it climbs, and would pass over a cone.)
+                let trunk = spruce.pos.with_y(0.5 * (spruce.pos.y + spruce.top));
+                let mut out = (0..200).map(|k| trunk - into * (0.1 * k as f32));
+                let beside = out.find(|&p| tree::touches(spruce, p, 0.0).next().is_none())?;
+                c.state.pos = beside - into * 0.3;
+                (c.state.vel, c.state.omega) = (into * speed, Vec3::ZERO);
+                Some(into)
+            })?
+            .ok_or("there is no spruce here")?;
+        self.until(10.0, "the plane to meet the tree", move |c| {
+            c.state.phase == Phase::Crashed || c.state.vel.dot(into) < 0.0
+        })
     }
 
     /// Flips the arm switch once ArduPilot's pre-arm checks pass: it looks at the switch when it

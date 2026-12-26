@@ -64,6 +64,7 @@ pub mod treegen;
 pub mod upscale;
 pub mod vegetation;
 pub mod village;
+pub mod wildlife;
 
 pub use visualization_world::{environment, realsite, terrain};
 
@@ -229,6 +230,7 @@ impl Plugin for EnginePlugin {
         app.add_systems(Update, (recreation::move_rounders, recreation::move_sledders).in_set(EngineSet::Draw));
         app.add_systems(Update, railway::move_train.in_set(EngineSet::Draw));
         app.add_systems(Update, paragliding::move_paragliders.in_set(EngineSet::Draw));
+        app.add_systems(Update, wildlife::move_wildlife.in_set(EngineSet::Draw));
         camera::camera_plugin(app);
         loading::loading_plugin(app);
         skylight::skylight_plugin(app);

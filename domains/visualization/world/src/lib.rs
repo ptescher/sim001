@@ -16,3 +16,4 @@ pub mod stream;
 pub mod terrain;
 pub mod trails;
 pub mod village;
+pub mod wildlife;
