@@ -20,6 +20,8 @@ pub const DEG: f32 = PI / 180.0;
 /// a flow speed equal to its tip speed (the rotor's H-force).
 const ROTOR_H_FORCE: f32 = 0.25;
 
+pub mod tree;
+
 /// The ground the plane flies over.
 pub trait Terrain {
     /// Ground height (world Y) at a point.
@@ -70,6 +72,19 @@ pub struct Obstacle {
     pub top: f32,
     /// Bottom of the solid part (world Y).
     pub bottom: f32,
+    pub shape: Shape,
+}
+
+/// What an obstacle is like to fly into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// A cylinder of `radius`: a building, a pylon. Any touch is a crash.
+    #[default]
+    Solid,
+    /// A spruce: a cone of branches round a trunk. A gentle touch bounces off (see [`tree`]).
+    Conifer,
+    /// An aspen: a rounded crown on a bare trunk.
+    Broadleaf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,6 +529,7 @@ pub fn step(
     // Ground contacts (computed in world frame).
     let mut world_force = s.rot * force;
     let mut world_torque_extra = Vec3::ZERO;
+    let mut tree_turn = Vec3::ZERO; // rad/s², world frame
     s.on_ground = false;
     if s.phase != Phase::Held {
         let ground_clearance = s.pos.y - ground.height(s.pos.x, s.pos.z);
@@ -556,7 +572,22 @@ pub fn step(
 
         // Trees and buildings.
         if ground_clearance < 40.0 {
+            // About half the airframe is in the twigs before they push back.
+            let reach = 0.5 * p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
             for o in obstacles {
+                if o.shape != Shape::Solid {
+                    match tree::push(o, s.pos, s.vel, reach) {
+                        Ok(push) => {
+                            world_force += push.accel * p.mass;
+                            tree_turn += push.turn;
+                        }
+                        Err(speed) => {
+                            crash(s, &format!("Hit a tree at {speed:.1} m/s"));
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 let dx = s.pos.x - o.pos.x;
                 let dz = s.pos.z - o.pos.z;
                 if s.pos.y < o.top && s.pos.y > o.bottom && dx * dx + dz * dz < o.radius * o.radius {
@@ -632,7 +663,7 @@ pub fn step(
     let i = p.inertia;
     let w = s.omega;
     let gyro = w.cross(w * i);
-    let alpha = (body_torque - gyro) / i;
+    let alpha = (body_torque - gyro) / i + inv_rot * tree_turn;
     s.omega += alpha * dt;
     s.omega = s.omega.clamp_length_max(40.0);
     s.rot = (s.rot * Quat::from_scaled_axis(s.omega * dt)).normalize();

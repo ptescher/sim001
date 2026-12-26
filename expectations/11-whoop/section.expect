@@ -20,6 +20,10 @@ Vocabulary:
     Say: close the throttle. Then move SA, the arm switch, to on. On the keyboard, press B
   Event: the pilot disarms the whoop
     Say: move SA to off. On the keyboard, press B
+  Event: the whoop drifts into a tree
+    Say: fly slowly into the branches of a tree
+  Event: the whoop flies fast into a tree
+    Say: fly into a tree at full speed
 
   Phrase: the whoop has just started
     Say: start the sim with the Air65 II. In [[The launcher]], click FLY, then WITHOUT ARDUPILOT, then AIR65 II (WHOOP), then LAUNCH. (From source, you can instead run `cargo run --release --bin sim001 -- --aircraft air65`.) The whoop is on the ground in front of you, there is no wind, and you see it from the pilot box. Press C twice for the view from its camera
