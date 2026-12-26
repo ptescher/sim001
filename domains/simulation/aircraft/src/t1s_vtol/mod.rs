@@ -59,6 +59,9 @@ pub fn params() -> AircraftParams {
         // The two props turn opposite ways.
         reaction: -side * 0.012,
         tip_speed: 90.0,
+        // An estimate: what a 5 inch prop with a thrust coefficient of 0.15 needs for this thrust.
+        full_rps: 409.0,
+        blades: 2,
     };
     let rear = MotorSpec {
         pos: Vec3::new(0.0, 0.05, REAR_Z),
@@ -74,6 +77,8 @@ pub fn params() -> AircraftParams {
         lift: true,
         reaction: -0.012,
         tip_speed: 85.0,
+        full_rps: 369.0,
+        blades: 2,
     };
     p.motors = vec![wing_motor(-1.0, MOTOR_LEFT, TILT_LEFT), wing_motor(1.0, MOTOR_RIGHT, TILT_RIGHT), rear];
     // The T1-S's five outputs (the ESC throttles are now Motor 2 and Motor 1), then the rear

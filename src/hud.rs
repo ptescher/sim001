@@ -50,6 +50,7 @@ CONTROLS (keyboard)
   B                the whoop: arm / disarm (with the throttle closed)
   L                low/high rates       X  differential thrust
   C                camera (LOS / chase / FPV)   Z  LOS auto-zoom
+  O                sound on / off
   G                pylon race   T  tag   (the same key again stops the game)
   [ ]  wind speed   , .  wind direction   /  turbulence
   F5 / F6 render resolution down / up (F7: automatic)
@@ -241,6 +242,7 @@ pub fn update_hud(
     settings: Res<RenderSettings>,
     diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
     render_scale: Res<crate::camera::RenderScale>,
+    sound: Res<visualization_sound::Sound>,
     mut hud: ResMut<HudState>,
     mut texts: ParamSet<(
         Single<&mut Text, With<OsdText>>,
@@ -324,7 +326,7 @@ pub fn update_hud(
         diagnostics.get(&bevy::diagnostic::FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0)
     );
     let osd = format!(
-        "{mode_line}\n{input_line}\nCAM {}{} | {}\n\
+        "{mode_line}\n{input_line}\nCAM {}{} | {}{}\n\
 THR {:3.0}%   AS {:4.1} m/s   GS {:4.1} m/s\n\
 ALT {:5.1} m  VS {:+4.1} m/s  DIST {:4.0} m\n\
 ATT roll {:+4.0} deg  pitch {:+4.0} deg  hdg {:03.0} deg\n\
@@ -333,6 +335,7 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
         cam.mode.label(),
         if cam.auto_zoom && cam.mode == crate::camera::CamMode::LineOfSight { " (auto-zoom)" } else { "" },
         render_line,
+        if sound.on { "" } else { " | sound off" },
         thr * 100.0,
         s.airspeed,
         gs,
@@ -378,7 +381,7 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "STALL".into();
                 } else if stalled == 1 && s.airspeed > 1.0 {
                     center = "TIP STALL".into();
-                } else if cell < 3.45 && s.current > 1.0 {
+                } else if cell < crate::sound::LOW_CELL && s.current > 1.0 {
                     center = "LOW BATTERY".into();
                 } else if agl > 120.0 {
                     center = "ABOVE 120 m".into();

@@ -116,6 +116,7 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | M | flight mode: MANUAL / ANGLE (self-level) / ACRO (rate); on the Air65 II without a radio: ANGLE / HORIZON / ACRO |
 | L / X | low-high rates / differential thrust on-off |
 | C / Z | camera: line-of-sight from the pilot box, chase, FPV (nose cam, 20° up) / LOS auto-zoom |
+| O | sound on / off (`--mute` starts with it off) |
 | `[` `]` `,` `.` `/` | wind speed, wind direction, turbulence |
 | F5 / F6 | render resolution down / up (default ≈1920 px wide) |
 | P, H/F1, F2, F3, F4 | pause, help, radio calibration, raw controller axes, radio/gamepad profile |

@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use visualization_sound::Sound;
 
 /// What each event of the vocabulary presses.
 const KEYS: &[(&str, KeyCode)] = &[
@@ -38,6 +39,7 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot toggles differential thrust", KeyCode::KeyX),
     ("pilot changes the view", KeyCode::KeyC),
     ("pilot toggles auto-zoom", KeyCode::KeyZ),
+    ("pilot toggles the sound", KeyCode::KeyO),
     ("pilot toggles the help", KeyCode::KeyH),
     ("pilot closes the help", KeyCode::Escape),
     ("pilot toggles pause", KeyCode::KeyP),
@@ -84,6 +86,7 @@ const OBSERVED: &[&str] = &[
     "differential thrust",
     "view",
     "auto-zoom",
+    "sound",
     "help screen",
     "takeoff steps",
     "sim",
@@ -755,6 +758,7 @@ impl Driver for SimDriver {
             cam.mode = CamMode::LineOfSight;
             cam.auto_zoom = true;
             w.resource_mut::<HudState>().show_help = false;
+            w.resource_mut::<Sound>().on = true;
             let mut input = w.resource_mut::<PilotInput>();
             input.wizard = None;
             input.keyboard_only = true;
@@ -856,6 +860,10 @@ impl Driver for SimDriver {
                 let on = name()? == "on";
                 self.call(move |w| w.resource_mut::<CamState>().auto_zoom = on)
             }
+            "sound" => {
+                let on = name()? == "on";
+                self.call(move |w| w.resource_mut::<Sound>().on = on)
+            }
             "help screen" => {
                 let shown = name()? == "shown";
                 self.call(move |w| w.resource_mut::<HudState>().show_help = shown)
@@ -956,6 +964,7 @@ impl Driver for SimDriver {
             let (cam_mode, auto_zoom) = (cam.mode, cam.auto_zoom);
             let help = w.resource::<HudState>().show_help;
             let steps = w.resource::<HudState>().steps_shown;
+            let sound = w.resource::<Sound>().on;
             let c = w.resource::<SharedSim>().0.lock().unwrap();
             let s = &c.state;
             Ok(match key.as_str() {
@@ -992,6 +1001,7 @@ impl Driver for SimDriver {
                     CamMode::Fpv => "FPV",
                 }),
                 "auto-zoom" => on_off(auto_zoom, "on", "off"),
+                "sound" => on_off(sound, "on", "off"),
                 "help screen" => on_off(help, "shown", "hidden"),
                 "takeoff steps" => on_off(steps, "shown", "hidden"),
                 "sim" => on_off(c.paused, "paused", "running"),
