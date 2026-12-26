@@ -1,0 +1,301 @@
+//! Puts the TX15's files from `domains/teleoperation/edgetx` on its SD card: the widgets, the
+//! themes, the pictures and one model for each aircraft.
+//!
+//! EdgeTX lists only the models in files named `model<number>.yml`, so a model of the repository
+//! goes to the file that has its name already, or else to the first free number. A model that is
+//! on the card keeps what its pilot set (sticks, switches, rates, trims): it gets only the
+//! sections in [`SCREENS`]. The file that it had goes to `BACKUP/MODELS` on the card.
+
+use std::fs;
+use std::io::{Error, Result};
+use std::path::{Path, PathBuf};
+
+/// The sections of a model that go together: the screens and the alerts point at the sensors by
+/// their number. The timer counts from the arm switch.
+const SCREENS: &[&str] = &[
+    "timers",
+    "logicalSw",
+    "customFn",
+    "rfAlarms",
+    "telemetrySensors",
+    "screenData",
+    "topbarData",
+    "topbarWidgetWidth",
+    "view",
+];
+
+const FILES: &[&str] = &[
+    "WIDGETS/SIM001FC/main.lua",
+    "WIDGETS/FLTMODE/main.lua",
+    "IMAGES/T1S_VTOL.png",
+    "THEMES/SIM001 Day/theme.yml",
+    "THEMES/SIM001 Day/logo.png",
+    "THEMES/SIM001 Day/background.png",
+    "THEMES/SIM001 Night/theme.yml",
+    "THEMES/SIM001 Night/logo.png",
+    "THEMES/SIM001 Night/background.png",
+];
+
+pub fn run(root: &Path, args: &[String]) -> i32 {
+    let mut card = None;
+    let mut names = vec![];
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        if a == "--as" {
+            match args.next().and_then(|v| v.split_once('=')) {
+                Some((ours, theirs)) => names.push((ours.to_string(), theirs.to_string())),
+                None => return usage("--as takes \"MODEL=NAME ON THE CARD\""),
+            }
+        } else if card.is_none() && !a.starts_with('-') {
+            card = Some(PathBuf::from(a));
+        } else {
+            return usage(&format!("what is {a}?"));
+        }
+    }
+    let Some(card) = card else { return usage("where is the SD card? (on a Mac, a folder in /Volumes)") };
+    match install(&root.join("domains/teleoperation/edgetx"), &card, &names) {
+        Ok(done) => {
+            done.iter().for_each(|d| println!("{d}"));
+            println!("Done. Eject the card before you unplug the radio.");
+            0
+        }
+        Err(e) => {
+            eprintln!("tasks tx15: {e}");
+            1
+        }
+    }
+}
+
+fn usage(why: &str) -> i32 {
+    eprintln!("tasks tx15: {why}\nusage: tasks tx15 CARD [--as \"MODEL=NAME ON THE CARD\"]...");
+    2
+}
+
+fn install(ours: &Path, card: &Path, names: &[(String, String)]) -> Result<Vec<String>> {
+    if !card.join("MODELS").is_dir() || !card.join("RADIO/radio.yml").is_file() {
+        return Err(Error::other(format!("{} is not the SD card of an EdgeTX radio", card.display())));
+    }
+    let models = models(&ours.join("MODELS"))?;
+    for (from, _) in names {
+        if !models.iter().any(|(_, text)| name(text) == *from) {
+            return Err(Error::other(format!("there is no model {from} here")));
+        }
+    }
+
+    let mut done = vec![];
+    for file in FILES {
+        let to = card.join(file);
+        fs::create_dir_all(to.parent().expect("a folder"))?;
+        fs::copy(ours.join(file), &to)?;
+        // What the radio compiled from the old script.
+        let compiled = to.with_extension("luac");
+        if file.ends_with(".lua") && compiled.exists() {
+            fs::remove_file(compiled)?;
+        }
+        done.push(file.to_string());
+    }
+
+    for (_, text) in models {
+        let own = name(&text);
+        let wanted = names.iter().find(|(from, _)| *from == own).map_or(own.as_str(), |(_, to)| to);
+        let there = self::models(&card.join("MODELS"))?.into_iter().filter(|(p, _)| number(p).is_some());
+        let found = there.clone().find(|(_, t)| name(t) == wanted);
+        if let Some((path, old)) = found {
+            let new = merge(&old, &text);
+            if new != old {
+                let backup = card.join("BACKUP/MODELS");
+                fs::create_dir_all(&backup)?;
+                fs::write(backup.join(path.file_name().expect("a file")), &old)?;
+                fs::write(&path, new)?;
+            }
+            done.push(format!("{} {wanted}: its screens, timer, alerts and sensors", path.display()));
+        } else if wanted != own {
+            return Err(Error::other(format!("there is no model {wanted} on the card")));
+        } else {
+            let used: Vec<u32> = there.filter_map(|(p, _)| number(&p)).collect();
+            let free = (1..).find(|n| !used.contains(n)).expect("a number");
+            let path = card.join(format!("MODELS/model{free}.yml"));
+            fs::write(&path, &text)?;
+            done.push(format!("{} {own}: new", path.display()));
+        }
+    }
+    Ok(done)
+}
+
+/// The models in a folder, in the order of their file names.
+fn models(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
+    let mut all = vec![];
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        // A Mac puts its own "._" files on the card.
+        if file.ends_with(".yml") && !file.starts_with('.') && file != "labels.yml" {
+            all.push((path.clone(), fs::read_to_string(&path)?));
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// The number of a file that EdgeTX lists as a model.
+fn number(path: &Path) -> Option<u32> {
+    path.file_stem()?.to_str()?.strip_prefix("model")?.parse().ok()
+}
+
+fn name(model: &str) -> String {
+    let line = model.lines().find_map(|l| l.strip_prefix("   name: ")).unwrap_or_default();
+    line.trim().trim_matches('"').to_string()
+}
+
+/// The sections of a model: each starts at a line that is not indented.
+fn sections(model: &str) -> Vec<(&str, String)> {
+    let mut all: Vec<(&str, String)> = vec![];
+    for line in model.lines() {
+        if line.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            all.push((line.split(':').next().unwrap_or_default(), String::new()));
+        }
+        if let Some((_, text)) = all.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    all
+}
+
+/// The card's model with our [`SCREENS`].
+fn merge(card: &str, ours: &str) -> String {
+    let ours = sections(ours);
+    let mut out = String::new();
+    let mut card: Vec<_> = sections(card).into_iter().filter(|(k, _)| !SCREENS.contains(k)).collect();
+    // In the order of ours, which is EdgeTX's; what only the card has comes last.
+    for (key, text) in &ours {
+        if SCREENS.contains(key) {
+            out.push_str(text);
+        } else if let Some(i) = card.iter().position(|(k, _)| k == key) {
+            out.push_str(&card.remove(i).1);
+        }
+    }
+    card.iter().for_each(|(_, text)| out.push_str(text));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn edgetx() -> PathBuf {
+        root().join("domains/teleoperation/edgetx")
+    }
+
+    fn model(id: &str) -> String {
+        fs::read_to_string(edgetx().join(format!("MODELS/{id}.yml"))).unwrap_or_else(|e| panic!("{id}: {e}"))
+    }
+
+    fn section(model: &str, key: &str) -> String {
+        sections(model).into_iter().find(|(k, _)| *k == key).unwrap_or_else(|| panic!("no {key}")).1
+    }
+
+    /// The mixer lines of a channel (from 1): source, weight and name.
+    fn mixes(model: &str, channel: u32) -> Vec<(String, i32, String)> {
+        let mixer = section(model, "mixData");
+        let value = |mix: &str, key: &str| {
+            let line = mix.lines().find_map(|l| l.trim().strip_prefix(&format!("{key}: "))).expect("the key");
+            line.trim_matches('"').to_string()
+        };
+        mixer
+            .split(" -\n")
+            .skip(1)
+            .filter(|m| value(m, "destCh") == (channel - 1).to_string())
+            .map(|m| (value(m, "srcRaw"), value(m, "weight").parse().unwrap(), value(m, "name")))
+            .collect()
+    }
+
+    fn parm(file: &str) -> HashMap<String, u32> {
+        let text = fs::read_to_string(root().join("ardupilot").join(file)).unwrap();
+        let modes = text.lines().filter(|l| l.starts_with("FLTMODE") && !l.starts_with("FLTMODE_CH"));
+        modes.map(|l| l.split_once(' ').unwrap()).map(|(k, v)| (k.into(), v.trim().parse().unwrap())).collect()
+    }
+
+    #[test]
+    fn every_aircraft_has_a_model_with_the_link_to_the_sim() {
+        for a in simulation_aircraft::AIRCRAFT {
+            let m = model(a.id);
+            let screens = section(&m, "screenData");
+            assert!(screens.contains("widgetName: SIM001FC"), "{}: no sticks on the serial line", a.id);
+            assert!(screens.contains("widgetName: BattAnalog"), "{}", a.id);
+            assert!(m.contains("modelRegistrationID: \"\""), "{}: a radio's own number", a.id);
+            // The low battery alert, at 3.5 V a cell, in the sensor's tenths of a volt.
+            let cells = (a.params)().battery_cells;
+            let low = format!("def: \"tele(10),{}\"", (cells * 35.0) as u32);
+            assert!(section(&m, "logicalSw").contains(&low), "{}: {low}", a.id);
+        }
+    }
+
+    #[test]
+    fn the_mode_buttons_are_the_modes_of_the_autopilot() {
+        let names: HashMap<u32, &str> = HashMap::from([
+            (0, "MANUAL"),
+            (5, "FBWA"),
+            (7, "CRUISE"),
+            (10, "AUTO"),
+            (11, "RTL"),
+            (12, "LOITER"),
+            (15, "GUIDED"),
+            (18, "QHOVER"),
+            (19, "QLOITER"),
+            (20, "QLAND"),
+            (21, "QRTL"),
+        ]);
+        for (id, file) in [
+            ("t1s-ranger", "t1s.parm"),
+            ("t1s-vtol", "t1s-vtol.parm"),
+            ("t2-cruza", "t2-cruza.parm"),
+            ("seeker3", "seeker3.parm"),
+        ] {
+            let (m, parm) = (model(id), parm(file));
+            let buttons = mixes(&m, 8);
+            assert_eq!(buttons.len(), 6, "{id}");
+            for (i, (_, weight, label)) in buttons.iter().enumerate() {
+                let pwm = (1500.0 + *weight as f32 * 5.12) as u16;
+                assert_eq!(simulation_aircraft::rc_mode_slot(pwm), i, "{id}: button {}", i + 1);
+                let mode = names[&parm[&format!("FLTMODE{}", i + 1)]];
+                assert_eq!(*label, mode[..mode.len().min(6)], "{id}: button {}", i + 1);
+            }
+            assert_eq!(mixes(&m, 5)[0].0, "SE", "{id}: the arm switch");
+        }
+    }
+
+    #[test]
+    fn a_model_on_the_card_keeps_its_sticks_and_gets_the_screens() {
+        let card = std::env::temp_dir().join(format!("tx15-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&card);
+        fs::create_dir_all(card.join("MODELS")).unwrap();
+        fs::create_dir_all(card.join("RADIO")).unwrap();
+        fs::write(card.join("RADIO/radio.yml"), "").unwrap();
+        let old = "semver: 2.12.4\r\nheader: \r\n   name: \"My whoop\"\r\nmixData: \r\n -\r\n   weight: 42\r\nscreenData: \r\n   0:\r\n      LayoutId: Old\r\nview: 3\r\n";
+        fs::write(card.join("MODELS/model2.yml"), old).unwrap();
+        fs::write(card.join("MODELS/._model2.yml"), [0xff, 0xfe]).unwrap();
+        let names = [("Air65 II".to_string(), "My whoop".to_string())];
+
+        install(&edgetx(), &card, &names).unwrap();
+        let whoop = fs::read_to_string(card.join("MODELS/model2.yml")).unwrap();
+        assert!(whoop.contains("weight: 42") && whoop.contains("My whoop") && !whoop.contains("LayoutId: Old"));
+        assert_eq!(section(&whoop, "screenData"), section(&model("air65"), "screenData"));
+        assert_eq!(fs::read_to_string(card.join("BACKUP/MODELS/model2.yml")).unwrap(), old);
+
+        // The others took the free numbers, and a second time changes nothing.
+        let files = || self::models(&card.join("MODELS")).unwrap();
+        let first = files();
+        assert_eq!(first.len(), 5);
+        assert!(first.iter().all(|(p, _)| number(p).is_some()));
+        install(&edgetx(), &card, &names).unwrap();
+        assert_eq!(files(), first);
+        assert_eq!(fs::read_to_string(card.join("BACKUP/MODELS/model2.yml")).unwrap(), old);
+        fs::remove_dir_all(&card).unwrap();
+    }
+}

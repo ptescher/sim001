@@ -55,7 +55,7 @@ On macOS the sim reads the controller directly over USB or Bluetooth. It uses Mo
 
 Do these three steps once. The sim saves the result in `controls.cfg`.
 
-1. **Load the model.** Plug the radio in as USB storage. Copy `domains/teleoperation/edgetx/MODELS/aero-6pos.yml` to the `MODELS` folder of its SD card. Choose the model *T1S VTOL* in the radio. Channels 1 to 4 are the sticks. CH5 is SE, the arm switch. CH8 is the mode channel: the six buttons on the front give QHOVER, QLOITER, FBWA, CRUISE, AUTO and QRTL. CH11 and CH12 are the knobs P1 and P2. Then plug the radio in over USB, and choose *USB Joystick (HID)* when EdgeTX asks.
+1. **Load the models.** Plug the radio in as USB storage. Run `cargo run --release -p sim001_tasks -- tx15 "/Volumes/NO NAME"`, with the folder of its SD card. This puts a model for each aircraft on the card, with its screens, and the widgets and themes (see *The models on the radio* below). Eject the card, and choose the model *T1S VTOL* in the radio. Channels 1 to 4 are the sticks. CH5 is SE, the arm switch. CH8 is the mode channel: the six buttons on the front give QHOVER, QLOITER, FBWA, CRUISE, AUTO and QRTL. CH11 and CH12 are the knobs P1 and P2. Then plug the radio in over USB, and choose *USB Joystick (HID)* when EdgeTX asks.
 2. **Calibrate the sticks.** Start the sim. Press F2. Put the sticks in the centre with the throttle all the way down, and press Enter. Move each stick when the wizard asks. Press Enter to skip the buttons.
 3. **Map the switches.** Copy `controls.cfg.example` to `controls.cfg`. Press F3, move SE, press a mode button and turn each knob. Put the name of the axis that changes on the matching line: `radio.arm`, `radio.mode`, `radio.zoom` and `radio.view`.
 
@@ -127,6 +127,32 @@ The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the m
 **Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
 
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
+
+### The models on the radio
+
+There is one model for each aircraft, in `domains/teleoperation/edgetx/MODELS`:
+
+| Model | File | Arm | CH8, buttons 1 to 6 |
+| --- | --- | --- | --- |
+| T1S VTOL | `t1s-vtol.yml` | SE | QHOVER, QLOITER, FBWA, CRUISE, AUTO, QRTL |
+| T2 Cruza | `t2-cruza.yml` | SE | The same |
+| Seeker 3 | `seeker3.yml` | SE | QHOVER, QLOITER, GUIDED, AUTO, QRTL, QLAND |
+| T1S Ranger | `t1s-ranger.yml` | SE | MANUAL, FBWA, CRUISE, AUTO, RTL, LOITER |
+| Air65 II | `air65.yml` | SA | None. CH6 is the mode. |
+
+Each model has these screens and alerts:
+
+- The first view shows the battery and the time armed. The Air65 II also shows the flight mode. The top bar shows the link quality (RQly).
+- The last view is the *SIM001FC* widget, which connects the radio to the sim on the serial line. The planes have a view of the channels before it.
+- While the aircraft is armed, the radio says *low battery* below 3.5 V a cell, and *critical low battery* below 3.3 V. It warns when the link quality is below 70 %.
+
+The *Air65 II* model is for a beginner: it locks CH6 in ANGLE, the rates are 70 %, and the throttle stops at 80 %. To use SB for the mode, open *Mixes*, and set the source of CH6 to SB and its weight to 100.
+
+If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. If your model has another name, add `--as "Air65 II=My whoop"`.
+
+You can also copy a model by hand. EdgeTX lists only the files named `model` and a number, so give the copy a name that is free, for example `model7.yml`.
+
+To change the settings of the real Air65 II from the radio, install the [Betaflight scripts](https://github.com/betaflight/betaflight-tx-lua-scripts/releases/tag/1.8.0) (1.8.0 or newer, for the screen of the TX15). They are not in this repository.
 
 ## The commander app of Towers
 
