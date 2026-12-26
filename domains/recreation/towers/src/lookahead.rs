@@ -51,6 +51,11 @@ pub struct Model {
     pub horizon: f32,
     /// How many futures of the enemy it draws.
     pub futures: usize,
+    /// Tag risk (events): a drone near an enemy tagger that its team has seen use its tagger is
+    /// tagged at a rate that depends on whether it can be seen; its weight counts at its chance of
+    /// being alive, and a lost drone costs `loss` points.
+    pub tags: bool,
+    pub loss: f32,
 }
 
 impl Default for Model {
@@ -63,6 +68,8 @@ impl Default for Model {
             spare_capturing: false,
             horizon: HORIZON,
             futures: FUTURES,
+            tags: false,
+            loss: 0.0,
         }
     }
 }
@@ -93,7 +100,21 @@ struct Mover {
     low: f32,
     /// Seconds before it is in the air (on the ground at the start, or climbing out).
     grounded: f32,
+    /// Its chance of carrying a tagger (1 for ours that do, and for an enemy's the team has seen tag;
+    /// for an enemy's not seen, by its airframe: [`HUNTER_ODDS`]), and its chance of being alive.
+    hunter: f32,
+    alive: f32,
 }
+
+/// Tag risk (events), measured in the arena (plans/towers-events-results.md, the tag hazard): with an
+/// enemy tagger within [`TAG_NEAR`] m, a drone is tagged at [`HAZARD_SEEN`] a second if it can be
+/// seen, and at [`HAZARD_HIDDEN`] if it is under a front.
+pub const TAG_NEAR: f32 = 150.0;
+pub const HAZARD_SEEN: f32 = 0.018;
+pub const HAZARD_HIDDEN: f32 = 0.001;
+/// The chance that an enemy drone that has not shown its payload carries a tagger: light, standard,
+/// heavy (a heavy drone cannot carry one).
+pub const HUNTER_ODDS: [f32; 3] = [0.5, 0.15, 0.0];
 
 #[derive(Clone, Copy, Debug)]
 struct SimTower {
@@ -123,6 +144,8 @@ pub struct Sim {
     pub score: f32,
     /// The game time it has got to (s).
     time: f32,
+    /// The forecast fronts.
+    fronts: Vec<crate::Front>,
 }
 
 impl Sim {
@@ -178,6 +201,8 @@ impl Sim {
                     high: orbit_height(view.team, d.k),
                     low: low_height(view.team, d.k),
                     grounded: if model.flight { grounded } else { 0.0 },
+                    hunter: if d.payload == crate::Payload::Tagger { 1.0 } else { 0.0 },
+                    alive: 1.0,
                 }
             })
             .collect();
@@ -188,7 +213,27 @@ impl Sim {
                 let (high, low) = (orbit_height(enemy, k), low_height(enemy, k));
                 // A guess at its tower is taken to be circling it low; one on its way, high.
                 let alt = if at.distance(towers[goal].at) <= ORBIT_RADIUS + 20.0 { low } else { high };
-                Mover { at, alt, goal: Some(goal), weight: rules.class(k).weight(), high, low, grounded: 0.0 }
+                let seen = view.enemies.iter().find(|e| e.k == k);
+                let hunter = match seen.and_then(|e| e.payload) {
+                    Some(crate::Payload::Tagger) => 1.0,
+                    Some(_) => 0.0,
+                    None => match seen.and_then(|e| e.class).unwrap_or(rules.class(k)) {
+                        crate::Class::Light => HUNTER_ODDS[0],
+                        crate::Class::Standard => HUNTER_ODDS[1],
+                        crate::Class::Heavy => HUNTER_ODDS[2],
+                    },
+                };
+                Mover {
+                    at,
+                    alt,
+                    goal: Some(goal),
+                    weight: rules.class(k).weight(),
+                    high,
+                    low,
+                    grounded: 0.0,
+                    hunter,
+                    alive: 1.0,
+                }
             })
             .collect();
         let mut towers = towers;
@@ -208,6 +253,7 @@ impl Sim {
             theirs,
             score: 0.0,
             time: view.time,
+            fronts: view.fronts.clone(),
         }
     }
 
@@ -249,7 +295,44 @@ impl Sim {
         }
     }
 
+    /// Whether a place is under a front now (in the forecast).
+    fn hidden(&self, at: Vec2) -> bool {
+        self.fronts
+            .iter()
+            .any(|f| self.time >= f.from && self.time < f.until && f.centre(self.time).distance(at) <= f.radius)
+    }
+
+    /// Tag risk: each mover near a hunter of the other side loses some of its chance of being alive.
+    fn tag_risk(&mut self, dt: f32) {
+        let hazard = |sim: &Sim, m: &Mover, hunters: &[Mover]| {
+            // The likeliest hunter near it, by its chance of carrying a tagger and of being alive.
+            let near = hunters
+                .iter()
+                .filter(|h| h.grounded <= 0.0 && h.at.distance(m.at) <= TAG_NEAR)
+                .map(|h| h.hunter * h.alive)
+                .fold(0.0, f32::max);
+            if m.grounded > 0.0 {
+                0.0
+            } else if sim.hidden(m.at) {
+                HAZARD_HIDDEN * near
+            } else {
+                HAZARD_SEEN * near
+            }
+        };
+        let ours: Vec<f32> = self.ours.iter().map(|m| hazard(self, m, &self.theirs)).collect();
+        let theirs: Vec<f32> = self.theirs.iter().map(|m| hazard(self, m, &self.ours)).collect();
+        for (m, h) in self.ours.iter_mut().zip(ours) {
+            m.alive *= (-h * dt).exp();
+        }
+        for (m, h) in self.theirs.iter_mut().zip(theirs) {
+            m.alive *= (-h * dt).exp();
+        }
+    }
+
     fn step(&mut self, dt: f32) {
+        if self.model.tags {
+            self.tag_risk(dt);
+        }
         for i in 0..self.ours.len() {
             let mut m = self.ours[i];
             self.fly(&mut m, dt);
@@ -291,7 +374,8 @@ impl Sim {
             let at = self.towers[ti].at;
             let ours: Vec<&Mover> = self.ours.iter().filter(|m| self.counts(m, at)).collect();
             let theirs: Vec<&Mover> = self.theirs.iter().filter(|m| self.counts(m, at)).collect();
-            let diff = ours.iter().map(|m| m.weight).sum::<f32>() - theirs.iter().map(|m| m.weight).sum::<f32>();
+            let diff = ours.iter().map(|m| m.weight * m.alive).sum::<f32>()
+                - theirs.iter().map(|m| m.weight * m.alive).sum::<f32>();
             let empty = ours.is_empty() && theirs.is_empty();
             let t = &mut self.towers[ti];
             if empty && self.model.drift && self.decay > 0.0 {
@@ -329,7 +413,9 @@ impl Sim {
                     .map(|k| k.2)
                     .fold(1.0, f32::max)
         };
-        self.score + PROGRESS * self.towers.iter().map(|t| t.control * worth(t)).sum::<f32>()
+        let lost = |movers: &[Mover]| movers.iter().map(|m| 1.0 - m.alive).sum::<f32>();
+        let loss = if self.model.tags { self.model.loss * (lost(&self.theirs) - lost(&self.ours)) } else { 0.0 };
+        self.score + loss + PROGRESS * self.towers.iter().map(|t| t.control * worth(t)).sum::<f32>()
     }
 }
 
@@ -561,6 +647,42 @@ mod tests {
         assert!((during - before - 2.0 * PROGRESS * 0.5 * p).abs() < 1e-3, "{before} then {during}");
     }
 
+    /// Blue's first drone circling the west tower low; a Red tagger, shown, 100 m from it; a front
+    /// over the tower if `front`. The model's value after 30 s, with tag risk or without.
+    fn under_threat(tags: bool, front: bool) -> f32 {
+        let (rules, mut g) = setup();
+        let west = g.tower("west");
+        let at = g.towers[west].at;
+        let (i, j) = (g.drone(Team::Blue, 0), g.drone(Team::Red, 0));
+        g.drones[i] = crate::Drone { at: at + Vec2::new(40.0, 0.0), alt: 17.0, phase: Phase::Flying, ..g.drones[i] };
+        g.drones[j] = crate::Drone {
+            at: at + Vec2::new(140.0, 0.0),
+            alt: 50.0,
+            phase: Phase::Flying,
+            payload: crate::Payload::Tagger,
+            ..g.drones[j]
+        };
+        g.revealed[j] = true;
+        if front {
+            g.fronts = vec![crate::Front::over(at, g.time - 1.0, g.time + 200.0)];
+        }
+        g.look();
+        let view = g.view(Team::Blue);
+        let mut belief = Belief::new(rules, Team::Blue);
+        belief.update(&view);
+        let model = Model { tags, ..Model::default() };
+        let mut sim = Sim::with_model(&rules, &view, &[Some(Order::Take(west)), None, None], &belief, 0, model);
+        sim.run(30.0);
+        sim.value()
+    }
+
+    #[test]
+    fn with_tag_risk_a_drone_near_a_shown_enemy_tagger_is_worth_less_and_less_so_under_a_front() {
+        let (safe, open, hidden) = (under_threat(false, false), under_threat(true, false), under_threat(true, true));
+        assert!(open < safe - 1.0, "in the open: {open} against {safe}");
+        assert!(hidden > open + 1.0, "under the front: {hidden} against {open}");
+    }
+
     #[test]
     fn holding_a_tower_scores_its_points_each_second() {
         let (rules, g) = setup();
@@ -588,7 +710,17 @@ mod tests {
         let view = g.view(Team::Blue);
         let belief = Belief::new(rules, Team::Blue);
         let mut sim = Sim::new(&rules, &view, &[Some(Order::Take(west)), None, None], &belief, 0);
-        sim.theirs[0] = Mover { at, alt: 15.0, goal: Some(west), weight: 1.0, high: 60.0, low: 15.0, grounded: 0.0 };
+        sim.theirs[0] = Mover {
+            at,
+            alt: 15.0,
+            goal: Some(west),
+            weight: 1.0,
+            high: 60.0,
+            low: 15.0,
+            grounded: 0.0,
+            hunter: 0.0,
+            alive: 1.0,
+        };
         sim.run(30.0);
         assert!(sim.towers[west].control.abs() < 1e-3, "{}", sim.towers[west].control);
     }
