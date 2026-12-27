@@ -37,7 +37,7 @@ fn main() {
     }
 }
 
-type Answer = Result<ureq::Response, Box<ureq::Error>>;
+type Answer = Result<ureq::http::Response<ureq::Body>, Box<ureq::Error>>;
 
 struct Fetch {
     cache: PathBuf,
@@ -53,8 +53,8 @@ impl Fetch {
         }
         println!("fetching {name}");
         let mut b = vec![];
-        let answer = ask(&self.agent).map_err(|e| format!("{name}: {}", e.kind()))?;
-        answer.into_reader().read_to_end(&mut b).map_err(|e| format!("{name}: {e}"))?;
+        let answer = ask(&self.agent).map_err(|e| format!("{name}: {e}"))?;
+        answer.into_body().into_reader().read_to_end(&mut b).map_err(|e| format!("{name}: {e}"))?;
         if b.starts_with(b"{\"error\"") || b.starts_with(b"<?xml") {
             return Err(format!("{name}: {}", String::from_utf8_lossy(&b[..b.len().min(300)])));
         }
@@ -131,7 +131,11 @@ fn build(maps: &Path, name: &str) -> Result<(), String> {
     let meta = FarMeta::read(&dir)?;
     let fetch = Fetch {
         cache: folders::cache_dir().join("far").join(name),
-        agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(180)).user_agent(UA).build(),
+        agent: ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(180)))
+            .user_agent(UA)
+            .build()
+            .into(),
     };
     std::fs::create_dir_all(&fetch.cache).map_err(|e| e.to_string())?;
     for (what, sq) in [("near", &meta.near), ("wide", &meta.wide)] {
@@ -212,7 +216,7 @@ fn buildings(fetch: &Fetch, sq: &Square, geo: &Geo) -> Result<Vec<PackBox>, Stri
     let q = format!(
         "[out:json][timeout:90];way[\"building\"][\"height\"~\"^([3-9][0-9]|[1-4][0-9][0-9])([.][0-9]+)?( ?m)?$\"]({area});out tags geom;"
     );
-    let bytes = fetch.get("buildings.json", |a| a.post(OVERPASS).send_form(&[("data", &q)]).map_err(Box::new))?;
+    let bytes = fetch.get("buildings.json", |a| a.post(OVERPASS).send_form([("data", &q)]).map_err(Box::new))?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("buildings: {e}"))?;
     let mut out: Vec<PackBox> = v["elements"]
         .as_array()

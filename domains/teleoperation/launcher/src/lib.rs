@@ -14,8 +14,8 @@ mod snapshot;
 mod theme;
 
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px,
+    size,
 };
 use std::path::PathBuf;
 
@@ -62,46 +62,50 @@ pub fn main() {
             .unwrap_or_else(|| job::layout().home.join("expectations"));
         expect::Config { suite, only: arg("--only"), docs: arg("--docs").map(PathBuf::from) }
     });
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu { name: "SIM001 Launcher".into(), items: vec![MenuItem::action("Quit", Quit)] }]);
+        cx.set_menus(vec![Menu::new("SIM001 Launcher").items(vec![MenuItem::action("Quit", Quit)])]);
         let bounds = Bounds::centered(None, size(px(1100.0), px(840.0)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // Below this the panels would run off the window: the left column is 520 wide.
-                    window_min_size: Some(size(px(900.0), px(560.0))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("SIM001 Launcher".into()),
-                        appears_transparent: true,
-                        traffic_light_position: None,
-                    }),
-                    focus: true,
-                    ..Default::default()
-                },
-                |_, cx| cx.new(app::Launcher::new),
-            )
-            .expect("open launcher window");
-        // Closing the launcher stops what it started.
-        let view = window.entity(cx).ok();
-        cx.on_window_closed(|cx| {
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Below this the panels would run off the window: the left column is 520 wide.
+                window_min_size: Some(size(px(900.0), px(560.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("SIM001 Launcher".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                focus: true,
+                ..Default::default()
+            },
+            |_, cx| cx.new(app::Launcher::new),
+        );
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        cx.on_app_quit(move |cx| {
-            if let Some(v) = &view {
-                v.update(cx, |l, _| l.shutdown());
-            }
-            async {}
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("open launcher window");
+            cx.update(|cx| {
+                // Closing the launcher stops what it started.
+                let view = window.entity(cx).ok();
+                cx.on_app_quit(move |cx| {
+                    if let Some(v) = &view {
+                        v.update(cx, |l, _| l.shutdown());
+                    }
+                    async {}
+                })
+                .detach();
+                if let Some(config) = expect_config {
+                    expect::start(cx, window, config);
+                }
+            });
         })
         .detach();
-        if let Some(config) = expect_config {
-            expect::start(cx, window, config);
-        }
         cx.activate(true);
     });
     std::process::exit(expect::EXIT.load(std::sync::atomic::Ordering::SeqCst));

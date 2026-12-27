@@ -441,23 +441,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn the_computer_takes_a_seat_a_person_leaves_unless_the_person_comes_back_at_once() {
-        let (seats, _world, rx) = server([true, false], 150);
-        let person = Client::join(seats.port(), Join::Command(Team::Blue));
-        person.wait("a welcome", |m| matches!(m.first(), Some(ToSeat::Welcome { .. })));
-        assert!(seats.people_seated());
-        person.leave();
-        // Back inside the grace time: the seat is not given to the computer.
-        std::thread::sleep(Duration::from_millis(30));
-        let again = Client::join(seats.port(), Join::Command(Team::Blue));
-        again.wait("a welcome", |m| matches!(m.first(), Some(ToSeat::Welcome { .. })));
-        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "the person came back");
-        again.leave();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(Team::Blue), "the seat is free: a computer takes it");
-        assert!(!seats.people_seated());
-    }
-
     fn pilot_of(team: Team, drone: usize) -> Join {
         Join::Unit { team, drone }
     }
@@ -494,32 +477,6 @@ mod tests {
         refused(&nobody, "no drone");
         let w = world.lock().unwrap();
         assert!(w.pilots[w.game.drone(Team::Blue, 4)].is_none());
-    }
-
-    #[test]
-    fn sticks_that_stop_or_a_seat_that_goes_give_the_drone_back_to_its_computer() {
-        let (seats, world, _) = server([false, false], 50);
-        let (a, b) = {
-            let w = world.lock().unwrap();
-            (w.game.drone(Team::Blue, 0), w.game.drone(Team::Red, 2))
-        };
-        let silent = Client::join(seats.port(), pilot_of(Team::Blue, 0));
-        let leaving = Client::join(seats.port(), pilot_of(Team::Red, 2));
-        for c in [&silent, &leaving] {
-            c.wait("a welcome", |m| matches!(m.first(), Some(ToSeat::Welcome { .. })));
-        }
-        silent.send(&ToServer::Sticks(Sticks::CENTRED));
-        assert_eq!(world.lock().unwrap().piloted(Team::Blue), vec![0]);
-        // The one that leaves is given back at once.
-        leaving.leave();
-        wait_for(|| world.lock().unwrap().pilots[b].is_none());
-        // The one that stays silent is given back after the time the sticks may stop for.
-        std::thread::sleep(Duration::from_secs_f32(STICKS_TIMEOUT + 0.3));
-        world.lock().unwrap().expire_pilots();
-        assert!(world.lock().unwrap().pilots[a].is_none(), "its sticks stopped");
-        // If its sticks come back and nobody else has the drone, it has it again.
-        silent.send(&ToServer::Sticks(Sticks::CENTRED));
-        wait_for(|| world.lock().unwrap().pilots[a].is_some());
     }
 
     #[test]
@@ -635,5 +592,57 @@ mod tests {
         blue.wait("its sites", |m| m.iter().any(|m| matches!(m, ToSeat::Sites(s) if s.team == Team::Blue)));
         red.wait("its sites", |m| m.iter().any(|m| matches!(m, ToSeat::Sites(s) if s.team == Team::Red)));
         assert!(seats.people_seated());
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn the_computer_takes_a_seat_a_person_leaves_unless_the_person_comes_back_at_once() {
+            let (seats, _world, rx) = server([true, false], 150);
+            let person = Client::join(seats.port(), Join::Command(Team::Blue));
+            person.wait("a welcome", |m| matches!(m.first(), Some(ToSeat::Welcome { .. })));
+            assert!(seats.people_seated());
+            person.leave();
+            // Back inside the grace time: the seat is not given to the computer.
+            std::thread::sleep(Duration::from_millis(30));
+            let again = Client::join(seats.port(), Join::Command(Team::Blue));
+            again.wait("a welcome", |m| matches!(m.first(), Some(ToSeat::Welcome { .. })));
+            assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "the person came back");
+            again.leave();
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(3)),
+                Ok(Team::Blue),
+                "the seat is free: a computer takes it"
+            );
+            assert!(!seats.people_seated());
+        }
+
+        #[test]
+        fn sticks_that_stop_or_a_seat_that_goes_give_the_drone_back_to_its_computer() {
+            let (seats, world, _) = server([false, false], 50);
+            let (a, b) = {
+                let w = world.lock().unwrap();
+                (w.game.drone(Team::Blue, 0), w.game.drone(Team::Red, 2))
+            };
+            let silent = Client::join(seats.port(), pilot_of(Team::Blue, 0));
+            let leaving = Client::join(seats.port(), pilot_of(Team::Red, 2));
+            for c in [&silent, &leaving] {
+                c.wait("a welcome", |m| matches!(m.first(), Some(ToSeat::Welcome { .. })));
+            }
+            silent.send(&ToServer::Sticks(Sticks::CENTRED));
+            assert_eq!(world.lock().unwrap().piloted(Team::Blue), vec![0]);
+            // The one that leaves is given back at once.
+            leaving.leave();
+            wait_for(|| world.lock().unwrap().pilots[b].is_none());
+            // The one that stays silent is given back after the time the sticks may stop for.
+            std::thread::sleep(Duration::from_secs_f32(STICKS_TIMEOUT + 0.3));
+            world.lock().unwrap().expire_pilots();
+            assert!(world.lock().unwrap().pilots[a].is_none(), "its sticks stopped");
+            // If its sticks come back and nobody else has the drone, it has it again.
+            silent.send(&ToServer::Sticks(Sticks::CENTRED));
+            wait_for(|| world.lock().unwrap().pilots[a].is_some());
+        }
     }
 }

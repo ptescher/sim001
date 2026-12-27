@@ -19,7 +19,7 @@ mod plane;
 use cognition_agent::{Brain, Craft, GameView, Order, Picture, ScriptedBrain};
 use cognition_executor::{Executor, Limits, Plan, Primitive, Track};
 use cognition_plan::{WirePlan, to_global};
-use expectation_harness::{Acceptance, Bindings, Driver, Need, Progress, RunOptions, Screenshot};
+use expectation_harness::{Bindings, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
 use expectation_story::Status;
 use glam::Vec3;
@@ -625,12 +625,12 @@ fn bindings() -> Bindings<World> {
             w.other = w.other_kind.map(|k| Other::new(k, &w.plane));
         })
         .observe("the track of the other aircraft", |w| {
-            if w.other.as_ref().is_some_and(|o| o.silent) { "not heard" } else { "heard" }
+            if w.other.as_ref().is_some_and(|o| o.silent) { "lost" } else { "heard" }
         })
         .arrange("the track of the other aircraft", |_, _| {})
         .set("the track of the other aircraft", |w, v| {
             w.build();
-            let silent = v.as_str() == Some("not heard");
+            let silent = v.as_str() == Some("lost");
             w.other.iter_mut().for_each(|o| o.silent = silent);
         })
         .observe("the separation limit", |w| w.limits.separation as f64)
@@ -816,17 +816,16 @@ fn driver() -> Windowless {
     Windowless(bindings(), false)
 }
 
-fn suite() -> Acceptance {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage()
-}
-
+/// With a top view of the flight at each step. With SIM001_DOCS=DIR the results and pictures go into
+/// the project's docs, beside the other runners'.
 #[test]
-fn every_test_of_the_section_passes_with_no_window() {
-    let a = suite();
+fn every_test_of_the_section_passes_with_pictures_of_the_flight() {
+    let (a, published) = section_suite::load_for_docs("cognition", None);
+    let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("cognition_docs"));
     let section = a.suite.sections.iter().find(|s| s.slug == "cognition").expect("an cognition section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut driver(), &RunOptions::default());
+    let report =
+        a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), share_starts: false, ..Default::default() });
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {} {:?}", r.status, p.title, r.start.error);
@@ -846,16 +845,7 @@ fn every_test_of_the_section_passes_with_no_window() {
         .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
         .collect();
     assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
-}
 
-/// The same, with a top view of the flight at each step. With SIM001_DOCS=DIR the results and
-/// pictures go into the project's docs, beside the other runners'.
-#[test]
-fn the_section_documents_itself_with_pictures_of_the_flight() {
-    let a = suite();
-    let published = std::env::var("SIM001_DOCS").ok().map(std::path::PathBuf::from);
-    let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("cognition_docs"));
-    let report = a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), ..Default::default() });
     if published.is_some() {
         a.publish(&out, "cognition", &report).unwrap();
     } else {

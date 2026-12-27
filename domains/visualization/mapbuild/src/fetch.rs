@@ -203,11 +203,7 @@ impl Downloader {
             dem: DEM_SERVICE.into(),
             naip: NAIP_SERVICE.into(),
             overpass: OVERPASS.map(String::from).into(),
-            agent: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(20))
-                .timeout(Duration::from_secs(120))
-                .user_agent(UA)
-                .build(),
+            agent: agent(Duration::from_secs(120)),
             wait: Duration::from_secs(3),
             progress,
         }
@@ -464,7 +460,7 @@ way[\"landuse\"~\"^(residential|retail|commercial|industrial)$\"]{bb};);out body
                 self.ask(name, false, |n| {
                     // Another server each time, so one that refuses is not the end.
                     let server = &self.overpass[n as usize % self.overpass.len()];
-                    let b = answer(self.agent.post(server).send_form(&[("data", q)]))
+                    let b = answer(self.agent.post(server).send_form([("data", q)]))
                         .map_err(|e| Failure::Passing(e.why()))?;
                     let v = read(&b).map_err(Failure::Passing)?;
                     self.keep(q, &b);
@@ -484,29 +480,37 @@ pub fn tiles(req: &Request, dem: bool) -> usize {
     x * y
 }
 
+/// `limit` is for a whole request, with its answer.
+fn agent(limit: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_global(Some(limit))
+        .user_agent(UA)
+        .build()
+        .into()
+}
+
 /// The body of an answer, or what went wrong.
-fn answer(got: Result<ureq::Response, ureq::Error>) -> Result<Vec<u8>, Failure> {
-    let slow = |e: String| {
-        if e.contains("timed out") { Failure::Slow("no answer in time".into()) } else { Failure::Passing(e) }
-    };
-    match got {
-        Ok(resp) => {
-            let mut b = Vec::new();
-            resp.into_reader().read_to_end(&mut b).map_err(|e| slow(e.to_string()))?;
-            // ArcGIS reports errors as JSON with a 200.
-            if b.starts_with(b"{\"error\"") {
-                return Err(Failure::Passing(String::from_utf8_lossy(&b[..b.len().min(200)]).into_owned()));
-            }
-            Ok(b)
+fn answer(got: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Vec<u8>, Failure> {
+    let body = got.and_then(|resp| {
+        let mut b = Vec::new();
+        resp.into_body().into_reader().read_to_end(&mut b)?;
+        Ok(b)
+    });
+    match body {
+        // ArcGIS reports errors as JSON with a 200.
+        Ok(b) if b.starts_with(b"{\"error\"") => {
+            Err(Failure::Passing(String::from_utf8_lossy(&b[..b.len().min(200)]).into_owned()))
         }
-        Err(ureq::Error::Status(code @ (408 | 504), _)) => Err(Failure::Slow(format!("server time-out, {code}"))),
-        Err(ureq::Error::Status(code @ (429 | 500..), _)) => Err(Failure::Passing(format!("server error {code}"))),
-        Err(ureq::Error::Status(code, _)) => Err(Failure::Refused(format!("the server refused it ({code})"))),
-        // Without the URL, which is long.
-        Err(ureq::Error::Transport(t)) => {
-            let why = t.message().map_or_else(|| t.kind().to_string(), |m| format!("{}: {m}", t.kind()));
-            Err(slow(if t.to_string().contains("timed out") { "timed out".into() } else { why }))
+        Ok(b) => Ok(b),
+        Err(ureq::Error::StatusCode(code @ (408 | 504))) => Err(Failure::Slow(format!("server time-out, {code}"))),
+        Err(ureq::Error::StatusCode(code @ (429 | 500..))) => Err(Failure::Passing(format!("server error {code}"))),
+        Err(ureq::Error::StatusCode(code)) => Err(Failure::Refused(format!("the server refused it ({code})"))),
+        Err(ureq::Error::Timeout(_)) => Err(Failure::Slow("no answer in time".into())),
+        Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(Failure::Slow("no answer in time".into()))
         }
+        Err(e) => Err(Failure::Passing(e.to_string())),
     }
 }
 
@@ -539,8 +543,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// What the fake server answers to the `n`th request, for a picture `w` px wide.
+    /// What the fake server answers to the `n`th request, for a picture `w` px wide: a status, or
+    /// one of these two.
     type Script = fn(n: usize, w: usize) -> u16;
+    /// Nothing, for longer than the test waits.
+    const SILENCE: u16 = 0;
+    /// The start of an answer, and then nothing.
+    const HALF: u16 = 1;
 
     /// An elevation server on this computer: the height of a pixel follows from where it is.
     fn server(script: Script) -> (String, Arc<AtomicUsize>) {
@@ -566,6 +575,13 @@ mod tests {
                     let (bbox, size) = (list("bbox="), list("size="));
                     let (w, h) = (size[0] as usize, size[1] as usize);
                     let status = script(count.fetch_add(1, Ordering::SeqCst), w);
+                    if status == SILENCE || status == HALF {
+                        if status == HALF {
+                            let _ = stream.write_all(b"HTTP/1.1 200 X\r\nContent-Length: 1000\r\n\r\nhalf");
+                        }
+                        std::thread::sleep(Duration::from_secs(30));
+                        return;
+                    }
                     let mut body = std::io::Cursor::new(vec![]);
                     if status == 200 {
                         let px: Vec<f32> = (0..w * h)
@@ -681,5 +697,26 @@ mod tests {
         is_right(&d.dem(&request()).unwrap());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         std::fs::remove_dir_all(&d.cache).ok();
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn a_tile_that_the_server_never_finishes_comes_in_parts() {
+            let scripts: [(&str, Script); 2] = [
+                ("silence", |_, w| if w > 600 { SILENCE } else { 200 }),
+                ("half", |_, w| if w > 600 { HALF } else { 200 }),
+            ];
+            for (name, script) in scripts {
+                let (address, asked) = server(script);
+                let mut d = downloader(name, &address);
+                d.agent = agent(Duration::from_secs(3));
+                is_right(&d.dem(&request()).unwrap());
+                assert_eq!(asked.load(Ordering::SeqCst), 1 + 4, "{name}: the whole tile is tried once");
+                std::fs::remove_dir_all(&d.cache).ok();
+            }
+        }
     }
 }

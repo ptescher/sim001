@@ -379,7 +379,7 @@ fn picture(id: &str) -> Option<Arc<Image>> {
             "place-towers" => TOWERS.to_vec(),
             _ => of_map(&layout().home.join("maps").join(id.strip_prefix("map-")?))?,
         };
-        Some(Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg)))
+        Some(Arc::new(Image::from_bytes(ImageFormat::JPEG, jpeg)))
     };
     PICTURES.lock().unwrap().entry(id.to_string()).or_insert_with(read).clone()
 }
@@ -1577,7 +1577,7 @@ exec sleep 60
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("app::tests::{test}"), "--exact", "--nocapture"])
+            .args([&format!("app::tests::real_time::{test}"), "--exact", "--nocapture"])
             .env("LAUNCHER_TEST_STAND_IN", &exe)
             .env("SIM001_MAPS", dir.join("maps"))
             .env("SIM001_DATA", &dir)
@@ -1621,48 +1621,53 @@ exec sleep 60
         l
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn launch_downloads_the_picked_place_before_the_others_and_then_starts() {
-        if !in_a_process_of_its_own("launch_downloads_the_picked_place_before_the_others_and_then_starts") {
-            return;
-        }
-        let mut l = first_start();
-        l.launch();
-        // Berkeley alone, in the log and with its bar; the download of all the places made way.
-        assert!(l.fetch.is_none() && l.busy() && l.log_open);
-        assert!(l.job.as_ref().unwrap().command().ends_with("-- --if-changed berkeley"));
-        assert_eq!((l.pack("berkeley"), l.pack("cypress")), (Pack::Downloading, Pack::Missing));
-        until(&mut l, "the progress bar", |l| l.job.as_ref().unwrap().progress().is_some_and(|(p, _)| p == 0.42));
-        write_pack("berkeley");
-        until(&mut l, "the simulator", |l| l.busy() && l.job.as_ref().unwrap().title.starts_with("Simulator"));
-        assert!(l.job.as_ref().unwrap().command().contains("--map berkeley"));
-        assert_eq!(l.pack("berkeley"), Pack::Ready);
-        assert!(l.fetch.is_some(), "the other places go on in the background");
-        // The next time it starts at once.
-        l.stop();
-        until(&mut l, "the end of the simulator", |l| !l.busy());
-        l.launch();
-        assert!(l.job.as_ref().unwrap().title.starts_with("Simulator"));
-        l.shutdown();
-    }
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn a_download_that_fails_or_is_stopped_starts_nothing() {
-        if !in_a_process_of_its_own("a_download_that_fails_or_is_stopped_starts_nothing") {
-            return;
+        #[cfg(unix)]
+        #[test]
+        fn launch_downloads_the_picked_place_before_the_others_and_then_starts() {
+            if !in_a_process_of_its_own("launch_downloads_the_picked_place_before_the_others_and_then_starts") {
+                return;
+            }
+            let mut l = first_start();
+            l.launch();
+            // Berkeley alone, in the log and with its bar; the download of all the places made way.
+            assert!(l.fetch.is_none() && l.busy() && l.log_open);
+            assert!(l.job.as_ref().unwrap().command().ends_with("-- --if-changed berkeley"));
+            assert_eq!((l.pack("berkeley"), l.pack("cypress")), (Pack::Downloading, Pack::Missing));
+            until(&mut l, "the progress bar", |l| l.job.as_ref().unwrap().progress().is_some_and(|(p, _)| p == 0.42));
+            write_pack("berkeley");
+            until(&mut l, "the simulator", |l| l.busy() && l.job.as_ref().unwrap().title.starts_with("Simulator"));
+            assert!(l.job.as_ref().unwrap().command().contains("--map berkeley"));
+            assert_eq!(l.pack("berkeley"), Pack::Ready);
+            assert!(l.fetch.is_some(), "the other places go on in the background");
+            // The next time it starts at once.
+            l.stop();
+            until(&mut l, "the end of the simulator", |l| !l.busy());
+            l.launch();
+            assert!(l.job.as_ref().unwrap().title.starts_with("Simulator"));
+            l.shutdown();
         }
-        let mut l = first_start();
-        l.launch();
-        l.stop();
-        until(&mut l, "the end of the download", |l| !l.busy());
-        assert!(l.job.as_ref().unwrap().title.starts_with("Map of") && l.after_map.is_none());
-        std::fs::write(folders::pack_dir("down"), "").unwrap();
-        l.launch();
-        until(&mut l, "the end of the download that fails", |l| !l.busy());
-        assert!(l.job.as_ref().unwrap().title.starts_with("Map of") && l.notice.contains("click LAUNCH"));
-        assert_eq!(l.pack("berkeley"), Pack::Missing);
-        l.shutdown();
+
+        #[cfg(unix)]
+        #[test]
+        fn a_download_that_fails_or_is_stopped_starts_nothing() {
+            if !in_a_process_of_its_own("a_download_that_fails_or_is_stopped_starts_nothing") {
+                return;
+            }
+            let mut l = first_start();
+            l.launch();
+            l.stop();
+            until(&mut l, "the end of the download", |l| !l.busy());
+            assert!(l.job.as_ref().unwrap().title.starts_with("Map of") && l.after_map.is_none());
+            std::fs::write(folders::pack_dir("down"), "").unwrap();
+            l.launch();
+            until(&mut l, "the end of the download that fails", |l| !l.busy());
+            assert!(l.job.as_ref().unwrap().title.starts_with("Map of") && l.notice.contains("click LAUNCH"));
+            assert_eq!(l.pack("berkeley"), Pack::Missing);
+            l.shutdown();
+        }
     }
 }

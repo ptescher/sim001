@@ -237,7 +237,7 @@ pub fn plugin(
             deadline: Mutex::new(None),
             needs: if services.is_empty() { vec![] } else { vec!["ardupilot".to_string()] },
         };
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 100, ..Default::default() };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 100, share_starts: false, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let began = std::time::Instant::now();
         for plan in &acceptance.plans {
@@ -1181,8 +1181,7 @@ mod tests {
     /// The stand-in pilot's sticks give the surfaces it wants, through MANUAL's expo.
     #[test]
     fn a_plane_flown_from_the_sticks_is_never_on_the_ground() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("sim", None);
         let (tx, _rx) = channel();
         let driver = |flight_controller, ardupilot_flying| SimDriver {
             tx: tx.clone(),
@@ -1222,8 +1221,7 @@ mod tests {
     /// the driver can do everything its tests need. Running it needs the window: `--expect`.
     #[test]
     fn the_suite_checks_clean_and_the_driver_covers_it() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("sim", None);
         let (tx, _rx) = channel();
         let driver = SimDriver {
             tx,

@@ -63,9 +63,9 @@ Vocabulary:
     Shows: round the arena: the other aircraft circles the arena centre at 16 m/s and 35 m, 40 m from the centre
     Shows: after your plane: the other aircraft flies straight at your plane at 15 m/s, from 30 m behind it
     Shows: across your path: the other aircraft flies across the path of your plane at your height, and it does not look out for your plane
-  State: the track of the other aircraft is heard | not heard
+  State: the track of the other aircraft is heard | lost
     Set: stop the ADSB_VEHICLE messages of the other aircraft: type `silent` in the console
-    Shows: not heard: the plane hears nothing more from the other aircraft
+    Shows: lost: the plane hears nothing more from the other aircraft
   State: the separation limit is 0..50 m
     Set: set AGENT_SEP to {value}
   State: the fence radius is 0..2000 m

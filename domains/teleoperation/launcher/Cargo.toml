@@ -6,7 +6,8 @@ description = "SIM001 launcher: set up controllers, render the docs, start the s
 
 [dependencies]
 sim001_cli.workspace = true
-gpui = "0.2.2"
+gpui.workspace = true
+gpui_platform.workspace = true
 # Lists the USB controllers that are plugged in.
 hidapi = "2"
 # The shared look (the console, the sim's HUD and the docs use it too).

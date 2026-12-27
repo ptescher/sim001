@@ -230,24 +230,29 @@ fn the_stream_gives_what_the_game_wants() {
     assert!(live.0.lock().unwrap().cues.is_empty(), "taken");
 }
 
-/// The whole way through Bevy to the sound card, with nothing to hear. Not in CI, which has none:
-/// `cargo test -p visualization_sound -- --ignored`.
-#[test]
-#[ignore = "needs a sound card"]
-fn the_sound_card_plays_the_stream() {
-    let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::audio::AudioPlugin::default()))
-        .init_resource::<Scene>()
-        .add_plugins(SoundPlugin::default());
-    app.world_mut().spawn((MainCamera, Transform::default()));
-    app.update();
-    let live = app.world().resource::<Live>().0.clone();
-    live.lock().unwrap().cues.push((Cue::Crash, 0.0, 0.0));
-    let began = std::time::Instant::now();
-    while !live.lock().unwrap().cues.is_empty() {
-        assert!(began.elapsed() < Duration::from_secs(5), "the audio thread never took the cue");
+/// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+mod real_time {
+    use super::*;
+
+    /// The whole way through Bevy to the sound card, with nothing to hear. Not in CI, which has none:
+    /// `cargo test -p visualization_sound -- --ignored`.
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn the_sound_card_plays_the_stream() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::audio::AudioPlugin::default()))
+            .init_resource::<Scene>()
+            .add_plugins(SoundPlugin::default());
+        app.world_mut().spawn((MainCamera, Transform::default()));
         app.update();
-        std::thread::sleep(Duration::from_millis(16));
+        let live = app.world().resource::<Live>().0.clone();
+        live.lock().unwrap().cues.push((Cue::Crash, 0.0, 0.0));
+        let began = std::time::Instant::now();
+        while !live.lock().unwrap().cues.is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(5), "the audio thread never took the cue");
+            app.update();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert_eq!(app.world_mut().query::<&AudioSink>().iter(app.world()).count(), 1);
     }
-    assert_eq!(app.world_mut().query::<&AudioSink>().iter(app.world()).count(), 1);
 }

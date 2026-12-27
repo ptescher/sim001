@@ -136,7 +136,7 @@ fn run(address: String, vehicle: Shared, rx: Receiver<Cmd>) {
 }
 
 fn header() -> MavHeader {
-    MavHeader { system_id: GCS_SYSID, component_id: GCS_COMPID, sequence: 0 }
+    MavHeader { system_id: GCS_SYSID.into(), component_id: GCS_COMPID, sequence: 0 }
 }
 
 impl Session {
@@ -497,7 +497,7 @@ impl Session {
     // --- telemetry ----------------------------------------------------------------------
 
     fn handle(&mut self, vehicle: &Shared, hdr: MavHeader, msg: MavMessage) {
-        if hdr.system_id == GCS_SYSID {
+        if hdr.system_id == u32::from(GCS_SYSID) {
             return;
         }
         let mut v = vehicle.lock().unwrap();
@@ -507,8 +507,10 @@ impl Session {
         if v.hear_traffic(hdr, &msg) {
             return;
         }
+        // ArduPilot's system ids are 8 bits; a MAVLink 32-bit one is not our vehicle.
+        let Ok(sysid) = u8::try_from(hdr.system_id) else { return };
         // Once the vehicle is known, messages from any other system are not about it.
-        if v.have_heartbeat && hdr.system_id != v.sysid {
+        if v.have_heartbeat && sysid != v.sysid {
             return;
         }
         match msg {
@@ -516,8 +518,8 @@ impl Session {
                 if hb.mavtype == MavType::MAV_TYPE_GCS || hb.autopilot == MavAutopilot::MAV_AUTOPILOT_INVALID {
                     return;
                 }
-                self.target = (hdr.system_id, hdr.component_id);
-                v.sysid = hdr.system_id;
+                self.target = (sysid, hdr.component_id);
+                v.sysid = sysid;
                 v.compid = hdr.component_id;
                 let armed = hb.base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
                 if armed != v.armed && v.have_heartbeat {
@@ -547,7 +549,7 @@ impl Session {
                 v.have_heartbeat = true;
                 v.armed = armed;
                 v.custom_mode = hb.custom_mode;
-                v.system_status = hb.system_status as u8;
+                v.system_status = hb.system_status.to_raw() as u8;
                 v.link.last_heartbeat = Some(Instant::now());
             }
             MavMessage::ATTITUDE(a) => {
@@ -596,7 +598,7 @@ impl Session {
                 }
             }
             MavMessage::GPS_RAW_INT(g) => {
-                v.gps_fix = g.fix_type as u8;
+                v.gps_fix = g.fix_type.to_raw() as u8;
                 v.sats = g.satellites_visible;
                 v.hdop = if g.eph == u16::MAX { 99.9 } else { g.eph as f32 * 0.01 };
             }
@@ -660,7 +662,7 @@ impl Session {
                 // A chunk that fills all 50 bytes (no NUL) continues in the next one.
                 let last_chunk = raw.contains(&0);
                 let piece = String::from_utf8_lossy(raw).trim_end_matches('\0').to_string();
-                let severity = t.severity as u8;
+                let severity = t.severity.to_raw() as u8;
                 let full = if t.id == 0 {
                     Some((severity, piece))
                 } else {
@@ -833,7 +835,7 @@ fn waypoint_from(it: &MISSION_ITEM_INT_DATA) -> Waypoint {
         MavCmd::MAV_CMD_NAV_LOITER_TURNS => WpKind::LoiterTurns,
         MavCmd::MAV_CMD_NAV_LAND => WpKind::Land,
         MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH => WpKind::Rtl,
-        c => WpKind::Other(c as u16),
+        c => WpKind::Other(c.to_raw() as u16),
     };
     Waypoint { kind, lat: it.x as f64 * 1e-7, lon: it.y as f64 * 1e-7, alt: it.z }
 }

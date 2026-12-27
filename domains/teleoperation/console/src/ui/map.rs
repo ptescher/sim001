@@ -213,7 +213,7 @@ fn paint_inner(
             let (l, top) = to_s(t.centre_n + half, t.centre_e - half);
             let side = t.size_m / st.mpp;
             let b = Bounds { origin: pt(l, top), size: gpui::size(gpui::px(side), gpui::px(side)) };
-            let _ = window.paint_image(b, Corners::default(), img.clone(), 0, false);
+            let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
             fill_rect(window, x, y, w, h, ca(0x000000, 0.22));
         }
         _ => {

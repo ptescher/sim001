@@ -369,7 +369,7 @@ impl LauncherDriver {
     /// dirty window before a key press the same way.)
     fn click_button(&self, id: String) -> Result<(), String> {
         self.with_window(move |w, cx| {
-            w.draw(cx).clear();
+            w.draw(cx).clear(cx);
             let b = app::button_bounds(&id).ok_or_else(|| format!("the {id} button isn't on screen"))?;
             click(w, cx, b.center());
             Ok::<(), String>(())
@@ -381,9 +381,9 @@ impl LauncherDriver {
     /// Lets the log slide up. The slide starts when it is first drawn, and a window that is covered gets
     /// no frames: without a draw here the log would still be at the bottom at the next click.
     fn slide(&self) -> Result<(), String> {
-        self.with_window(|w, cx| w.draw(cx).clear())?;
+        self.with_window(|w, cx| w.draw(cx).clear(cx))?;
         std::thread::sleep(SLIDE);
-        self.with_window(|w, cx| w.draw(cx).clear())
+        self.with_window(|w, cx| w.draw(cx).clear(cx))
     }
 
     /// Waits until `done` holds of what the launcher shows.
@@ -686,7 +686,7 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         loop {
             cx.background_executor().timer(Duration::from_millis(5)).await;
             while let Ok(job) = rx.try_recv() {
-                let _ = cx.update(|cx| job(cx, window));
+                cx.update(|cx| job(cx, window));
             }
         }
     })
@@ -696,7 +696,7 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         // The window paints once before the first click.
         std::thread::sleep(Duration::from_secs(1));
         println!("expect: {} tests of the launcher", acceptance.plans.len());
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 20, ..Default::default() };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 20, share_starts: false, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let suite_time = suite_budget::Budget::from_env();
         for plan in &acceptance.plans {

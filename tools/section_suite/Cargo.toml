@@ -1,0 +1,13 @@
+[package]
+name = "section_suite"
+version = "0.1.0"
+edition = "2024"
+description = "One section of expectations/ as a suite of its own: the same tests as with the whole spec, planned in a second or two and not a minute"
+
+[dependencies]
+expectation_graph.workspace = true
+expectation_harness.workspace = true
+expectation_language.workspace = true
+
+[dev-dependencies]
+expectation_story.workspace = true

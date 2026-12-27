@@ -14,21 +14,22 @@
 //! battlefield; Q and E turn it by 45°; the wheel takes it nearer to the ground or further; a click
 //! on the minimap looks there; Space looks at the selected drones.
 
+use crate::bars::{self, Part};
 use crate::cameras::Cameras;
 use crate::field::{self, Drag, PING, Scene, team_colour, team_name};
 use crate::ground::Ground;
 use crate::seat::{Seat, Status};
 use glam::Vec2;
 use gpui::{
-    Bounds, Context, Div, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderImage, ScrollWheelEvent, SharedString, Window, canvas, div,
-    prelude::*, px,
+    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderImage, ScrollEvent, SharedString, StyleRefinement, Window,
+    canvas, div, prelude::*, px,
 };
 use recreation_towers::map::Map;
 use recreation_towers::seat::Join;
-use recreation_towers::{Class, Order, Phase, Rules, Team, TeamView};
+use recreation_towers::{Class, Order, Team, TeamView};
 use recreation_towers_ground::advisors;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ use std::time::{Duration, Instant};
 use teleoperation_battlefield::draw::*;
 use teleoperation_battlefield::orders::CircleTool;
 use teleoperation_battlefield::theme::*;
-use teleoperation_battlefield::widgets::{camera_tile, command, panel, recorder};
+use teleoperation_battlefield::widgets::{camera_tile, panel, recorder};
 use teleoperation_battlefield::{Battlefield, Flat, Lens, Rig, warp};
 use teleoperation_shared::battlefield::Eye;
 
@@ -53,6 +54,8 @@ const CIRCLE_MAX: f32 = 300.0;
 /// A drone on a route is at its point this near it (m), and goes on to the next.
 const ROUTE_ARRIVED: f32 = 60.0;
 
+/// The height of the top bar.
+const TOP: f32 = 30.0;
 /// The height of the bottom bar, and the side of its minimap (px).
 const BAR: f32 = 212.0;
 const MINIMAP: f32 = 176.0;
@@ -86,15 +89,16 @@ pub struct CommanderView {
     /// Where the last right-click sent the drones, and when.
     ping: Option<(Vec2, Instant)>,
     /// CIRCLE: armed, or being dragged on the battlefield.
-    circle: CircleTool,
+    pub circle: CircleTool,
     /// The route of each drone that has one: the point it flies to now, then the others in turn.
     routes: HashMap<usize, Vec<Vec2>>,
-    /// The tower chips of the top bar, as last drawn: the team that holds each.
-    pub chips: RefCell<Vec<Option<Team>>>,
+    /// The parts of the bars that are kept from one draw to the next.
+    pub top: Entity<Part<bars::Top>>,
+    pub cards: Entity<Part<bars::Cards>>,
+    unit: Entity<Part<bars::Unit>>,
+    commands: Entity<Part<bars::Commands>>,
     /// The drone whose camera the PORTRAIT showed when last drawn.
     pub portrait: Cell<Option<usize>>,
-    /// The icon on each drone's card, by drone, as the cards were last built.
-    pub card_icons: RefCell<Vec<Option<Class>>>,
 }
 
 impl CommanderView {
@@ -139,7 +143,7 @@ impl CommanderView {
             .detach();
         }
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         CommanderView {
             seat,
             selected: vec![],
@@ -158,9 +162,11 @@ impl CommanderView {
             ping: None,
             circle: CircleTool::default(),
             routes: HashMap::new(),
-            chips: RefCell::default(),
+            top: Part::new(cx),
+            cards: Part::new(cx),
+            unit: Part::new(cx),
+            commands: Part::new(cx),
             portrait: Cell::new(None),
-            card_icons: RefCell::default(),
         }
     }
 
@@ -249,7 +255,7 @@ impl CommanderView {
     }
 
     /// How many drones the team has.
-    fn drone_count(&self) -> usize {
+    pub fn drone_count(&self) -> usize {
         self.seat.state().rules.map_or(0, |r| r.drones)
     }
 
@@ -286,7 +292,7 @@ impl CommanderView {
     }
 
     /// Whether drone `k`'s order is flown low now, as the server has it.
-    fn low_of(&self, k: usize) -> bool {
+    pub fn low_of(&self, k: usize) -> bool {
         self.seat.state().view.as_ref().and_then(|v| v.drones.get(k)).is_some_and(|d| d.low)
     }
 
@@ -403,7 +409,7 @@ impl CommanderView {
     }
 
     /// Space: the camera looks at the middle of the selected drones.
-    fn focus_selection(&mut self) {
+    pub fn focus_selection(&mut self) {
         let Some(view) = self.seat.state().view.clone() else { return };
         let at: Vec<Vec2> = view.drones.iter().filter(|d| self.selected.contains(&d.k)).map(|d| d.at).collect();
         self.rig.focus(&at);
@@ -419,7 +425,7 @@ impl CommanderView {
                     self.select_many(&[n], m.shift)
                 }
             }
-            "a" if m.secondary() || m.control => {
+            "a" if m.platform || m.control => {
                 let all: Vec<usize> = (0..self.drone_count()).collect();
                 self.select_many(&all, false)
             }
@@ -440,7 +446,7 @@ impl CommanderView {
     }
 
     /// CIRCLE (C): the next press on the battlefield is the centre of a circle for the selected drones.
-    fn arm_circle(&mut self) {
+    pub fn arm_circle(&mut self) {
         if self.commands() && !self.selected.is_empty() {
             self.circle.arm();
         }
@@ -451,7 +457,7 @@ impl CommanderView {
     }
 
     /// The wheel takes the camera nearer to the ground, or further.
-    fn map_scroll(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn map_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         self.rig.scroll(ev.delta);
         cx.notify();
     }
@@ -532,12 +538,12 @@ pub fn order_text(order: Option<Order>, view: &TeamView) -> String {
     }
 }
 
-fn clock(secs: f32) -> String {
+pub fn clock(secs: f32) -> String {
     let s = secs.max(0.0).round() as u32;
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-fn theme_team(t: Team) -> u32 {
+pub fn theme_team(t: Team) -> u32 {
     team_colour(t)
 }
 
@@ -571,143 +577,6 @@ impl CommanderView {
         }
         new
     }
-
-    /// The details of the first selected drone: its icon and basic stats.
-    fn unit_panel(&self, view: &Option<TeamView>, rules: Option<&Rules>) -> Option<Div> {
-        let (v, r) = (view.as_ref()?, rules?);
-        let k = *self.selected.first()?;
-        let d = v.drones.iter().find(|d| d.k == k)?;
-        let class = r.class(k);
-        let tint = theme_team(v.team);
-        let state = match d.phase {
-            Phase::Flying => "FLYING",
-            Phase::Ground => "GROUND",
-            Phase::Down => "DOWN",
-        };
-        let more =
-            if self.selected.len() > 1 { format!("  (+{} more)", self.selected.len() - 1) } else { String::new() };
-        let rows = [
-            ("CLASS", class.name().to_uppercase()),
-            ("WEIGHT", format!("{} on a tower", class.weight())),
-            ("MASS", format!("{:.2} kg", class.mass_kg())),
-            ("SPEED", format!("{:.0} m/s", d.vel.length())),
-            ("ALTITUDE", format!("{:.0} m", d.alt)),
-            ("STATE", format!("{state}{}", if d.low { " LOW" } else { "" })),
-        ];
-        let mut stats = div().flex().flex_col().flex_1().text_xs();
-        stats = stats.child(div().text_sm().text_color(c(tint)).child(format!(
-            "{}{}{more}",
-            &team_name(v.team)[..1],
-            k + 1
-        )));
-        for (name, value) in rows {
-            stats = stats.child(
-                div()
-                    .flex()
-                    .gap(px(6.0))
-                    .child(div().w(px(58.0)).text_color(c(GREY)).child(name))
-                    .child(div().text_color(c(WHITE)).child(value)),
-            );
-        }
-        let icon = canvas(
-            |_, _, _| {},
-            move |b, _, window, _| {
-                let (x, y, w, h) = rect(b);
-                fill_rect(window, x, y, w, h, c(0x000000));
-                unit_icon(window, x + w * 0.5, y + h * 0.5, 1.0, class, c(tint));
-            },
-        )
-        .size_full();
-        Some(
-            div()
-                .flex()
-                .gap(px(8.0))
-                .p_2()
-                .child(div().w(px(84.0)).h(px(84.0)).flex_none().border_1().border_color(c(BEZEL_EDGE)).child(icon))
-                .child(stats),
-        )
-    }
-
-    /// The card of each drone: its icon, its name, its altitude and its order.
-    fn cards(&self, view: &Option<TeamView>, cx: &mut Context<Self>) -> Div {
-        let mut cards = div().flex().flex_wrap().content_start().gap(px(6.0)).p(px(6.0));
-        let Some(v) = view else { return cards };
-        let tint = theme_team(v.team);
-        let rules = self.seat.state().rules;
-        let rules = rules.as_ref();
-        let battery = rules.is_some_and(|r| r.battery(r.class(0)) > 0.0);
-        let mut icons = vec![];
-        for d in &v.drones {
-            let k = d.k;
-            let picked = self.selected.contains(&k);
-            let name = format!("{}{}", &team_name(v.team)[..1], k + 1);
-            let state = match d.phase {
-                // No telemetry: the last the drone sent, and how long ago.
-                _ if !d.linked => format!("NO LINK {:.0} s", d.silent),
-                Phase::Flying => format!("{:.0} m", d.alt),
-                Phase::Ground => "GROUND".into(),
-                Phase::Down => "DOWN".into(),
-            };
-            let mut tags = vec![];
-            if d.low {
-                tags.push("LOW".to_string());
-            }
-            if battery {
-                tags.push(format!("BAT {:.0} s", d.battery));
-            }
-            // The icon of the drone, as in a strategy game: only the PORTRAIT shows a camera.
-            let class = rules.map(|r| r.class(k));
-            icons.push(class);
-            let colour = c(if d.linked && d.phase != Phase::Down { tint } else { GREY });
-            let tile = div().w(px(118.0)).h(px(66.0)).flex_none().border_1().border_color(c(BEZEL_EDGE)).child(
-                canvas(
-                    |_, _, _| {},
-                    move |b, _, window, _| {
-                        let (x, y, w, h) = rect(b);
-                        fill_rect(window, x, y, w, h, c(0x000000));
-                        if let Some(class) = class {
-                            unit_icon(window, x + w * 0.5, y + h * 0.5, 0.7, class, colour);
-                        }
-                    },
-                )
-                .size_full(),
-            );
-            let card = div()
-                .id(SharedString::from(format!("drone-{k}")))
-                .relative()
-                .w(px(122.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .p(px(1.0))
-                .bg(c(if picked { ACTIVE_FILL } else { CONTROL }))
-                .border_1()
-                .border_color(c(if picked { tint } else { BEZEL_EDGE }))
-                .rounded(px(CONTROL_RADIUS))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(CONTROL_HOVER)))
-                .text_xs()
-                .child(tile)
-                .child(
-                    div()
-                        .flex()
-                        .px_1()
-                        .child(div().text_color(c(tint)).child(name))
-                        .child(div().flex_1())
-                        .child(div().text_color(c(WHITE)).child(state)),
-                )
-                .child(div().px_1().text_color(c(GREY)).child(order_text(d.order, v)))
-                .child(div().px_1().h(px(14.0)).text_color(c(AMBER)).child(tags.join("  ")))
-                .child(recorder(format!("drone-{k}").into()))
-                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
-                    this.select_many(&[k], ev.modifiers().shift);
-                    cx.notify();
-                }));
-            cards = cards.child(card);
-        }
-        *self.card_icons.borrow_mut() = icons;
-        cards
-    }
 }
 
 impl Render for CommanderView {
@@ -718,81 +587,15 @@ impl Render for CommanderView {
             self.rig.tick(self.map_bounds.get());
             window.request_animation_frame();
         }
-        let (status, rules, view) = {
+        let (rules, view) = {
             let s = self.seat.state();
-            (s.status.clone(), s.rules, s.view.clone())
+            (s.rules, s.view.clone())
         };
         let join = self.seat.join();
         let team = match join {
             Join::Command(t) | Join::Compute(t) | Join::Watch(t) | Join::Unit { team: t, .. } => Some(t),
             Join::Spectate => None,
         };
-        let seat_text = match &status {
-            Status::Connecting => "CONNECTING TO THE GAME SERVER...".to_string(),
-            Status::Refused(why) => format!("REFUSED: {why}"),
-            Status::Seated(Join::Command(t) | Join::Compute(t)) => format!("{} COMMANDER", team_name(*t)),
-            Status::Seated(Join::Watch(t)) => format!("WATCHING {}", team_name(*t)),
-            Status::Seated(Join::Spectate) => "SPECTATOR".into(),
-            Status::Seated(Join::Unit { team, drone }) => format!("PILOT OF {}{}", team_name(*team), drone + 1),
-        };
-
-        // The top bar: the seat, a chip for each tower, the scores and the clock.
-        let mut chips = div().flex().gap(px(4.0));
-        let mut held = vec![];
-        let flash = view.as_ref().is_some_and(|v| (v.time * 3.0) as i64 % 2 == 0);
-        if let Some(v) = &view {
-            for t in &v.towers {
-                held.push(t.holder);
-                let colour = t.holder.map_or(GREY, theme_team);
-                let edge = if t.contested && flash { AMBER } else { colour };
-                chips = chips.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .text_xs()
-                        .bg(ca(colour, if t.seen { 0.35 } else { 0.15 }))
-                        .border_1()
-                        .border_color(c(edge))
-                        .rounded(px(CONTROL_RADIUS))
-                        .text_color(c(WHITE))
-                        .child(crate::field::chip_name(t)),
-                );
-            }
-        }
-        *self.chips.borrow_mut() = held.clone();
-        let count = |t: Team| held.iter().filter(|h| **h == Some(t)).count();
-        let (game_text, score) = match &view {
-            None => (String::new(), [0.0, 0.0]),
-            Some(v) => {
-                let state = match v.outcome {
-                    Some(recreation_towers::Outcome::Won(t)) => format!("{} WINS", team_name(t)),
-                    Some(recreation_towers::Outcome::Draw) => "DRAW".into(),
-                    None if v.time == 0.0 => "WAITING FOR GO".into(),
-                    None => "PLAYING".into(),
-                };
-                (format!("{}  {}", clock(v.time_left), state), v.score)
-            }
-        };
-        let top = div()
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .px_3()
-            .h(px(30.0))
-            .flex_none()
-            .bg(c(BEZEL))
-            .border_b_1()
-            .border_color(c(BEZEL_EDGE))
-            .text_sm()
-            .text_color(c(WHITE))
-            .child(div().text_color(c(GREY)).child("TOWERS"))
-            .child(div().text_color(c(team.map_or(WHITE, theme_team))).child(seat_text))
-            .child(chips)
-            .child(div().flex_1())
-            .child(div().text_color(c(BLUE)).child(format!("BLUE {:.0}  ({} held)", score[0], count(Team::Blue))))
-            .child(div().text_color(c(RED)).child(format!("RED {:.0}  ({} held)", score[1], count(Team::Red))))
-            .child(div().text_color(c(AMBER)).child(game_text));
-
         if self.valley.is_none()
             && let Some(r) = &rules
         {
@@ -903,7 +706,7 @@ impl Render for CommanderView {
             .child(toasts)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev, _, cx| this.map_down(ev, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev, _, cx| this.map_down(ev, cx)))
-            .on_scroll_wheel(cx.listener(|this, ev, _, cx| this.map_scroll(ev, cx)))
+            .on_scroll(cx.listener(|this, ev, _, cx| this.map_scroll(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev, _, cx| this.map_up(ev, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev, _, cx| this.map_up(ev, cx)));
 
@@ -947,53 +750,9 @@ impl Render for CommanderView {
         let first = self.selected.first().copied();
         self.cameras.watch(first);
         let images = self.camera_images(window);
-        let cards = self.cards(&view, cx);
         let linked = |k: usize| view.as_ref().and_then(|v| v.drones.get(k)).is_none_or(|d| d.linked);
         let portrait_img = first.and_then(|k| images.get(k).cloned().flatten().filter(|_| linked(k)));
         self.portrait.set(first.filter(|_| portrait_img.is_some()));
-        let unit = self.unit_panel(&view, rules.as_ref());
-        let any = !self.selected.is_empty();
-        let all_low = any && self.selected.iter().all(|&k| self.low_of(k));
-        let card = div()
-            .flex()
-            .flex_wrap()
-            .w(px(3.0 * 62.0 + 2.0 * 6.0 + 12.0))
-            .gap(px(6.0))
-            .p(px(6.0))
-            .child(command("hold", "HOLD", "H", false).on_click(cx.listener(|this, _, _, cx| {
-                this.give(Order::Hold);
-                cx.notify();
-            })))
-            .child(command("home", "HOME", "B", false).on_click(cx.listener(|this, _, _, cx| {
-                this.give(Order::Home);
-                cx.notify();
-            })))
-            .child(command("low", "LOW", "L", all_low).on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_low();
-                cx.notify();
-            })))
-            .child(command("circle", "CIRCLE", "C", self.circle.armed()).on_click(cx.listener(|this, _, _, cx| {
-                this.arm_circle();
-                cx.notify();
-            })))
-            .child(command("all", "ALL", "^A", false).on_click(cx.listener(|this, _, _, cx| {
-                let all: Vec<usize> = (0..this.drone_count()).collect();
-                this.select_many(&all, false);
-                cx.notify();
-            })))
-            .child(command("focus", "FOCUS", "SPC", false).on_click(cx.listener(|this, _, _, cx| {
-                this.focus_selection();
-                cx.notify();
-            })))
-            .child(command("none", "NONE", "ESC", false).on_click(cx.listener(|this, _, _, cx| {
-                this.selected.clear();
-                cx.notify();
-            })))
-            .child(div().w_full().text_xs().text_color(c(GREY)).child(if any {
-                "Right-click: take a tower, or fly to a point."
-            } else {
-                "Select a drone: click it, or drag a box."
-            }));
         let mut bottom = div()
             .flex()
             .flex_none()
@@ -1004,7 +763,7 @@ impl Render for CommanderView {
             .border_t_1()
             .border_color(c(BEZEL_EDGE))
             .child(panel("MAP", minimap).flex_none())
-            .child(panel("DRONES", cards).flex_1().min_w(px(0.0)));
+            .child(self.cards.clone().cached(StyleRefinement::default().flex_1().min_w(px(0.0))));
         if let Some(k) = first {
             let label = team.map_or(String::new(), |t| format!("{}{}", &team_name(t)[..1], k + 1));
             let portrait = div().p(px(4.0)).child(camera_tile(
@@ -1018,10 +777,11 @@ impl Render for CommanderView {
             ));
             bottom = bottom.child(panel("PORTRAIT", portrait).flex_none());
         }
-        if let Some(unit) = unit {
-            bottom = bottom.child(panel("UNIT", unit).w(px(250.0)).flex_none());
+        if self.unit.read(cx).shows.0.is_some() {
+            bottom = bottom.child(self.unit.clone().cached(StyleRefinement::default().w(px(250.0)).flex_none()));
         }
-        let bottom = bottom.child(panel("COMMANDS", card).flex_none());
+        let bottom =
+            bottom.child(self.commands.clone().cached(StyleRefinement::default().w(px(bars::COMMANDS)).flex_none()));
 
         div()
             .track_focus(&self.focus)
@@ -1043,7 +803,7 @@ impl Render for CommanderView {
             .pt(px(28.0))
             .bg(c(CONSOLE))
             .font_family(FONT)
-            .child(top)
+            .child(self.top.clone().cached(StyleRefinement::default().w_full().h(px(TOP)).flex_none()))
             .child(map)
             .child(bottom)
     }
@@ -1051,7 +811,7 @@ impl Render for CommanderView {
 
 /// A top-down silhouette of a drone of `class`, nose up, centred on (`x`, `y`) in a square of 84 pixels
 /// times `k`.
-fn unit_icon(window: &mut Window, x: f32, y: f32, k: f32, class: Class, colour: gpui::Hsla) {
+pub fn unit_icon(window: &mut Window, x: f32, y: f32, k: f32, class: Class, colour: gpui::Hsla) {
     match class {
         Class::Light => {
             // A quadcopter: two arms crossed, a rotor at each end.
