@@ -685,6 +685,137 @@ pub fn portal_width(r: &Railway, along: f32) -> f32 {
     2.0 * (r.formation_half(along, 1.0) + depth / CUT_SLOPE) + 2.0
 }
 
+/// The ballast lies this high over the formation between the sleepers (m), a little under their
+/// tops.
+pub const BALLAST_TOP: f32 = BALLAST_DEPTH + SLEEPER_DEPTH - 0.06;
+/// A rail's head: its width (m), and its middle this far from the middle of the track.
+pub const HEAD: f32 = 0.065;
+pub const RAIL_AT: f32 = GAUGE / 2.0 + HEAD / 2.0;
+/// The plough's banks either side of the track in winter: from the ballast's foot, their crest
+/// this far out and this high over the formation (m).
+const BANK_CREST: f32 = 2.7;
+pub const BANK_HIGH: f32 = 0.55;
+/// The ballast stops this far either side of a level crossing's middle, under the road (m).
+pub const UNDER_ROAD: f32 = 4.5;
+
+/// The ballast's cross-section in summer (across, up, texture u): its skirt under the formation
+/// (to hide where the ground's mesh is coarse), its sides, and its top with the sleepers in it.
+pub fn ballast_section() -> Vec<(f32, f32, f32)> {
+    let u = |v: f32| (v + BALLAST_TOP_HALF) / (2.0 * BALLAST_TOP_HALF);
+    let side = BALLAST_TOP_HALF - 0.2;
+    vec![
+        (-BALLAST_FOOT_HALF - 0.35, -0.5, 0.0),
+        (-BALLAST_FOOT_HALF, 0.03, 0.02),
+        (-BALLAST_TOP_HALF, BALLAST_DEPTH, 0.04),
+        (-side, BALLAST_TOP, u(-side)),
+        (side, BALLAST_TOP, u(side)),
+        (BALLAST_TOP_HALF, BALLAST_DEPTH, 0.96),
+        (BALLAST_FOOT_HALF, 0.03, 0.98),
+        (BALLAST_FOOT_HALF + 0.35, -0.5, 1.0),
+    ]
+}
+
+/// The snow over the track in winter (across, up, texture u): up to just under the rails' heads
+/// between them, a little lower outside them, and down the ballast's sides.
+pub fn snow_section() -> Vec<(f32, f32, f32)> {
+    let between = RAIL_AT - HEAD / 2.0 - 0.01;
+    let outside = RAIL_AT + HEAD / 2.0 + 0.01;
+    vec![
+        (-BALLAST_FOOT_HALF - 0.35, -0.5, 0.0),
+        (-BALLAST_FOOT_HALF - 0.05, 0.06, 0.1),
+        (-BALLAST_TOP_HALF - 0.05, BALLAST_DEPTH + 0.1, 0.2),
+        (-outside, RAIL_TOP - 0.09, 0.3),
+        (-between, RAIL_TOP - 0.035, 0.4),
+        (between, RAIL_TOP - 0.035, 0.6),
+        (outside, RAIL_TOP - 0.09, 0.7),
+        (BALLAST_TOP_HALF + 0.05, BALLAST_DEPTH + 0.1, 0.8),
+        (BALLAST_FOOT_HALF + 0.05, 0.06, 0.9),
+        (BALLAST_FOOT_HALF + 0.35, -0.5, 1.0),
+    ]
+}
+
+/// A plough's bank's section (metres out from the middle of the track, up over the formation,
+/// texture u) where its crest is `high` over the formation.
+pub fn bank_section(high: f32) -> [(f32, f32, f32); 4] {
+    [
+        (BALLAST_FOOT_HALF + 0.1, -0.1, 0.0),
+        (BANK_CREST - 0.3, high, 0.3),
+        (BANK_CREST + 0.4, high * 0.85, 0.6),
+        (BANK_CREST + 1.6, -0.2, 1.0),
+    ]
+}
+
+/// How high the bank on the side `side` is `along` the line, at the point `k` of a run of `n`:
+/// tapered at the ends of a run, and lumpy along it.
+pub fn bank_high(along: f32, side: f32, k: usize, n: usize) -> f32 {
+    use terrain::{fbm, smoothstep};
+    let taper = smoothstep(0.0, 4.0, k as f32).min(smoothstep(0.0, 4.0, (n - 1 - k) as f32));
+    BANK_HIGH * taper * (0.75 + 0.5 * fbm(along / 9.0, side * 3.0, 2))
+}
+
+/// The points along a run of the banks are this far apart (m).
+const BANK_STEP: f32 = 3.0;
+
+impl Railway {
+    /// The runs of the plough's banks in winter: their side (+1 right, -1 left) and the points along
+    /// the line, [`BANK_STEP`] apart. Broken where the roads cross, on the bridge and along the platform.
+    pub fn bank_runs(&self) -> Vec<(f32, Vec<f32>)> {
+        let (a, b) = (self.portals[0] + 15.0, self.portals[1] - 15.0);
+        let clear = |u: f32, side: f32| {
+            let road = self.hump(u, 0.0) > 0.0 || self.at_ground.iter().any(|&c| (c - u).abs() < 9.0);
+            let bridge = (u - self.bridge.along).abs() < self.bridge.span / 2.0 + 2.0;
+            let platform =
+                side * self.station.side > 0.0 && (u - self.station.along).abs() < PLATFORM_LENGTH / 2.0 + 3.0;
+            !(road || bridge || platform)
+        };
+        let mut out = vec![];
+        for side in [-1.0f32, 1.0] {
+            let mut run: Vec<f32> = vec![];
+            let mut u = a;
+            while u <= b {
+                if clear(u, side) {
+                    run.push(u);
+                } else {
+                    out.push((side, std::mem::take(&mut run)));
+                }
+                u += BANK_STEP;
+            }
+            out.push((side, run));
+        }
+        out.retain(|(_, run)| run.len() >= 3);
+        out
+    }
+}
+
+/// The top of what is laid on the formation at (x, z), as it is drawn: the ballast, and in winter
+/// the snow over it and the plough's banks beside it. None off the line, on its bridge, in its
+/// tunnels and under the roads that cross it.
+pub fn laid(x: f32, z: f32, winter: bool) -> Option<f32> {
+    static RUNS: OnceLock<Vec<(f32, Vec<f32>)>> = OnceLock::new();
+    let (v, u) = across(x, z)?;
+    let r = railway()?;
+    let bridge = (u - r.bridge.along).abs() < r.bridge.span / 2.0;
+    if v.abs() > BANK_CREST + 1.6 || !r.open(u) || bridge {
+        return None;
+    }
+    let up = |section: &[(f32, f32, f32)], v: f32| {
+        crate::surface::along_section(section.iter().map(|&(v, up, _)| (v, up)), v)
+    };
+    let road = r.at_ground.iter().any(|&c| (c - u).abs() < UNDER_ROAD);
+    let track = if road { None } else { up(&if winter { snow_section() } else { ballast_section() }, v) };
+    let bank = winter.then(|| {
+        let side = v.signum();
+        let runs = RUNS.get_or_init(|| r.bank_runs());
+        let (_, run) = runs.iter().find(|(s, run)| *s == side && (run[0]..=run[run.len() - 1]).contains(&u))?;
+        let k = (((u - run[0]) / BANK_STEP) as usize).min(run.len() - 2);
+        let t = (u - run[k]) / BANK_STEP;
+        let (a, b) = (bank_high(run[k], side, k, run.len()), bank_high(run[k + 1], side, k + 1, run.len()));
+        up(&bank_section(a + (b - a) * t), v.abs())
+    });
+    let top = track.into_iter().chain(bank.flatten()).max_by(f32::total_cmp)?;
+    Some(r.level_at(u) + top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

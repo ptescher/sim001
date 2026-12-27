@@ -1,0 +1,143 @@
+# The structures you know the bay by. Positions are latitude, longitude (OpenStreetMap); heights
+# are metres above mean sea level, but `height` is above the ground there. Dimensions are the
+# published ones. Colours are linear RGB; `seen` is a bridge's colour through the air between,
+# drawn without the view's own haze.
+#   deck      the roadway: lat,lon,height of each bend
+#   towers    where the towers stand; `top` their height, `width` from cable to cable, `leg` the
+#             width of a leg, `struts` the heights of the cross pieces between the legs
+#   cable     lat,lon,height,sag: the sag (at the middle, below the straight line) to the next point
+#   splay     how far apart the cables are at their ends (at the towers: `width`)
+#   piers     every so many metres under the deck
+
+# International Orange. Main span 1280 m, side spans 343 m, towers 227 m, 67 m of clearance.
+[Golden Gate Bridge]
+kind=bridge
+colour=0.52,0.055,0.035
+seen=0.56,0.135,0.065
+deck=37.80790,-122.47640,58; 37.80968,-122.47738,64; 37.81100,-122.47752,68; 37.81401,-122.47789,73; 37.81976,-122.47856,79; 37.82550,-122.47923,73; 37.82858,-122.47960,68; 37.82951,-122.47971,65; 37.83072,-122.47985,62; 37.83174,-122.48030,60
+deck_width=27
+deck_depth=7.6
+towers=37.81401,-122.47789; 37.82550,-122.47923
+top=227
+width=27.4
+leg=10
+struts=222,193,161,121,60,38,16
+cable=37.81096,-122.47752,71,8; 37.81401,-122.47789,227,143; 37.82550,-122.47923,227,8; 37.82858,-122.47960,71,0
+cable_width=0.92
+hangers=15.2
+# The pylons and anchorages at the ends of the side spans, and the viaducts' steel.
+posts=37.81096,-122.47752,74,14; 37.80994,-122.47741,70,14; 37.82858,-122.47960,74,14; 37.82951,-122.47971,69,14; 37.80860,-122.47690,60,5; 37.83110,-122.48000,60,5
+
+# Two suspension bridges end to end (main spans 704 m) sharing the central anchorage.
+[Bay Bridge, west spans]
+kind=bridge
+colour=0.33,0.35,0.36
+deck=37.78547,-122.39184,46; 37.78648,-122.39037,54; 37.78830,-122.38845,60; 37.79075,-122.38582,65; 37.79317,-122.38323,68; 37.79559,-122.38065,66; 37.79819,-122.37786,65; 37.80079,-122.37508,66; 37.80321,-122.37249,68; 37.80562,-122.36990,65; 37.80820,-122.36713,60
+deck_width=20
+deck_depth=9
+towers=37.79075,-122.38582; 37.79559,-122.38065; 37.80079,-122.37508; 37.80562,-122.36990
+top=160
+width=20
+leg=6
+struts=157,128,98,74,48,24
+braced=1
+cable=37.78830,-122.38845,62,9; 37.79075,-122.38582,158,83; 37.79559,-122.38065,158,9; 37.79819,-122.37786,66,9; 37.80079,-122.37508,158,83; 37.80562,-122.36990,158,9; 37.80820,-122.36713,62,0
+cable_width=0.73
+hangers=9.1
+posts=37.79819,-122.37786,67,32; 37.78830,-122.38845,58,14; 37.78648,-122.39037,50,8
+
+# The new east span: one tower of 160 m beside the island, its cable from deck edge to deck edge
+# (180 m to the west, 385 m to the east), then the skyway down to Oakland.
+[Bay Bridge, east span]
+kind=bridge
+colour=0.62,0.63,0.62
+deck=37.81135,-122.36385,46; 37.81260,-122.36245,50; 37.81400,-122.36055,54; 37.81527,-122.35851,57; 37.81750,-122.35453,55; 37.81848,-122.35190,51; 37.81897,-122.35005,47; 37.82035,-122.34050,34; 37.82163,-122.33170,20; 37.82200,-122.32774,11; 37.82240,-122.32300,6
+deck_width=70
+deck_depth=6
+towers=37.81527,-122.35851
+top=160
+width=8
+leg=5
+struts=150,120,90
+cable=37.81425,-122.36012,58,6; 37.81527,-122.35851,158,22; 37.81737,-122.35482,58,0
+splay=66
+cable_width=0.78
+hangers=10
+piers=160
+
+# 8.9 km from Richmond to San Quentin, rising twice over the ship channels.
+[Richmond-San Rafael Bridge]
+kind=bridge
+colour=0.42,0.43,0.42
+deck=37.93227,-122.40536,14; 37.93262,-122.40870,26; 37.93315,-122.41600,48; 37.93365,-122.42330,48; 37.93415,-122.43050,28; 37.93470,-122.43880,34; 37.93535,-122.44807,62; 37.93600,-122.45250,62; 37.93850,-122.46070,34; 37.94084,-122.46841,18; 37.94252,-122.47781,8
+deck_width=14
+deck_depth=9
+trusses=37.93340,-122.41965,330,24; 37.93562,-122.45010,330,26
+piers=88
+
+[Sutro Tower]
+kind=mast
+at=37.75524,-122.45290
+height=298
+colour=0.50,0.11,0.08
+
+[Salesforce Tower]
+kind=obelisk
+at=37.78978,-122.39691
+height=326
+width=51
+colour=0.42,0.47,0.50
+
+[Transamerica Pyramid]
+kind=pyramid
+at=37.79517,-122.40279
+height=260
+width=53
+heading=351
+colour=0.62,0.61,0.57
+
+[555 California Street]
+kind=block
+at=37.79212,-122.40371
+height=237
+width=52
+heading=351
+colour=0.10,0.065,0.055
+
+[Coit Tower]
+kind=column
+at=37.80238,-122.40583
+height=64
+width=14.6
+colour=0.66,0.64,0.58
+
+[Ferry Building]
+kind=column
+at=37.79552,-122.39362
+height=75
+width=10
+colour=0.60,0.58,0.53
+
+[The Campanile]
+kind=spire
+at=37.87206,-122.25783
+height=93.6
+width=11
+heading=345
+colour=0.60,0.59,0.55
+
+[Alcatraz lighthouse]
+kind=column
+at=37.82625,-122.42220
+height=26
+width=4
+colour=0.66,0.65,0.62
+
+[Alcatraz cellhouse]
+kind=block
+at=37.82672,-122.42300
+height=15
+width=45
+length=150
+heading=312
+colour=0.55,0.52,0.46

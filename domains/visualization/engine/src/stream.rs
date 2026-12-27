@@ -17,20 +17,12 @@ use crate::model::rt;
 use bevy::math::Affine2;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
-use visualization_world::stream::{self as course, Bridge, Carries, Node};
+use visualization_world::stream::{self as course, ACROSS, Bridge, Carries, LIFT, Node, cover_in_winter, wet_nodes};
+pub use visualization_world::stream::{Cover, WHITE_WATER};
 use visualization_world::terrain;
 
 /// The water's texture repeats every this many metres down the stream.
 pub const TILE: f32 = 6.0;
-/// Vertices across the water.
-const ACROSS: usize = 6;
-/// The water's surface is drawn this far over the world's (m), clear of the bed.
-const LIFT: f32 = 0.02;
-/// Where the water falls faster than this (m per m) it is white.
-pub const WHITE_WATER: f32 = 0.08;
-/// In winter the snow lies this far over the water's level, where it has bridged it (m).
-const SNOW_BRIDGE: f32 = 0.22;
-
 /// A bridge's deck is drawn this far over its `deck` (m).
 pub const DECK_UP: f32 = 0.06;
 
@@ -39,57 +31,6 @@ pub const DECK_UP: f32 = 0.06;
 pub struct Flowing {
     mat: Handle<StandardMaterial>,
     speed: f32,
-}
-
-/// The nodes to draw water at: from the spring to just past the shore, where the lake's own
-/// surface takes over.
-pub fn wet_nodes(nodes: &[Node]) -> &[Node] {
-    let shore = nodes.iter().position(|k| terrain::lake_factor(k.at.x, k.at.y) < 0.98).unwrap_or(nodes.len() - 1);
-    &nodes[..(shore + 2).min(nodes.len())]
-}
-
-/// What covers the stream in winter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cover {
-    /// Open water: it runs too fast to freeze.
-    Open,
-    /// Shelf ice grown out from the banks: grey, the snow blown off it.
-    Ice,
-    /// Snow lying on ice that has bridged the stream.
-    Snow,
-}
-
-impl Cover {
-    /// Its colour (linear) and how far over the water's level it lies (m).
-    pub fn colour(self) -> [f32; 4] {
-        match self {
-            Cover::Open => [0.012, 0.016, 0.018, 1.0],
-            Cover::Ice => [0.30, 0.36, 0.42, 1.0],
-            Cover::Snow => [0.74, 0.78, 0.84, 1.0],
-        }
-    }
-
-    fn lift(self) -> f32 {
-        match self {
-            Cover::Open => LIFT,
-            Cover::Ice => LIFT + 0.04,
-            Cover::Snow => SNOW_BRIDGE,
-        }
-    }
-}
-
-/// What covers the stream in winter at node `k` (`a` across it, -1 to 1): open water down its
-/// middle, shelf ice at its edges (wider where it runs slow), and a snow bridge right across it in
-/// a few slow stretches.
-pub fn cover_in_winter(k: &Node, a: f32) -> Cover {
-    let fast = (k.fall / WHITE_WATER).min(1.0);
-    let calm = terrain::fbm(k.along / 22.0 + 3.0, 7.5, 2) - 0.3 * fast;
-    if calm > 0.66 {
-        return Cover::Snow;
-    }
-    // The shelf ice reaches in from the banks by a share of the width that wanders along it.
-    let shelf = 0.55 + 0.4 * terrain::fbm(k.along / 9.0 - 4.0, 2.5, 2) - 0.35 * fast + 0.2 * calm;
-    if a.abs() > 1.0 - shelf.clamp(0.1, 0.75) { Cover::Ice } else { Cover::Open }
 }
 
 /// A ribbon along `nodes`, `ACROSS` vertices across the water (a little wider: the banks hide its
