@@ -1,0 +1,10 @@
+[package]
+name = "visualization_sound"
+version = "0.1.0"
+edition = "2024"
+description = "Visualization domain: what the view sounds like (propellers, wind, crashes, beeps), made in code from the same Scene that the engine draws"
+
+[dependencies]
+visualization_engine = { path = "../engine" }
+simulation_aircraft = { path = "../../simulation/aircraft" }
+bevy.workspace = true

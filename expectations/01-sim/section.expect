@@ -45,6 +45,10 @@ Vocabulary:
     Set: press Z to turn auto-zoom {value}
     Shows: on: the CAM line on the HUD says (auto-zoom) again, and the view zooms to keep the plane in sight
     Shows: off: (auto-zoom) goes away from the CAM line on the HUD, and the zoom stays the same
+  State: the sound is on | off
+    Set: press O to turn the sound {value}
+    Shows: on: you hear the plane again, and "sound off" goes away from the CAM line on the HUD
+    Shows: off: the sim is silent, and the CAM line on the HUD says sound off
   State: the help screen is shown | hidden
     Shows: shown: the help screen appears on the view
     Shows: hidden: the help screen goes away
@@ -86,6 +90,8 @@ Vocabulary:
     Say: press C
   Event: the pilot toggles auto-zoom
     Say: press Z
+  Event: the pilot toggles the sound
+    Say: press O
   Event: the pilot toggles the help
     Say: press H
   Event: the pilot closes the help
@@ -108,6 +114,7 @@ Vocabulary:
     And differential thrust is on
     And the view is line of sight
     And auto-zoom is on
+    And the sound is on
     And the help screen is hidden
     And the takeoff steps are shown
     And the sim is running

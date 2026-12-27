@@ -271,7 +271,7 @@ are read by the sim's own input layer (`visualization_pads::input`): the same ke
 roll, Q/E yaw, Shift/Ctrl throttle), the same gamepad mapping (mode 2; the left stick moves the
 throttle, ZL cuts it, ZR opens it) and the same `controls.cfg` for a radio, which `towers_app` points
 the cockpit at (`SIM001_CONTROLS`, the file the launcher's sim uses). F2 in the cockpit sets up a
-radio as in the sim. The bottom line says what is flying the drone and where the throttle is. The window is on screen only with `--fly`.
+radio as in the sim, and O turns the sound off and on. The bottom line says what is flying the drone and where the throttle is. The window is on screen only with `--fly`.
 
 The rules are checked by the server's tests with seat clients and no ArduPilot
 (`cargo test --release -p recreation_towers_server --bins` and `-p recreation_towers_ground`); they are

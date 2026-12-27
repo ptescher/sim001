@@ -111,7 +111,8 @@ fn main() {
         tips: vec!["Waiting for the valley. The drones appear when the game server sends them."],
     });
     if let Some(fly) = fly {
-        cockpit::plugin(&mut app, fly, &server, arg("--tx15-serial"));
+        let class = rules.class(fly.drone);
+        cockpit::plugin(&mut app, fly, class, &server, arg("--tx15-serial"));
         app.run();
         return;
     }

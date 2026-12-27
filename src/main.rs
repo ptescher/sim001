@@ -26,6 +26,7 @@
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
 //!   --ap-port PORT                              with --ardupilot: the SITL's JSON physics port (default 9002)
 //!   --feed-size WxH                             with --feed: the sensor camera's picture (default 320x240)
+//!   --mute                                      start with the sound off (O switches it)
 //!   --shots [dir]                               take the scripted screenshots (into dir)
 //!   --calibrate                                 start with the controller calibration open
 //!   --debug-input                               log every gamepad event
@@ -56,6 +57,7 @@ mod script;
 mod selftest;
 mod sim;
 mod sitl;
+mod sound;
 mod takeoff;
 mod test_radio;
 
@@ -281,6 +283,12 @@ fn main() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
     app.add_plugins(EnginePlugin { raytracing, liveries, tips: TIPS.to_vec() });
+    // (Pictures and tests need no sound, and nobody wants to hear them.)
+    app.add_plugins(visualization_sound::SoundPlugin {
+        mute: flag("--mute"),
+        silent: shots,
+        own: Some(visualization_sound::Props::of(&params)),
+    });
     app.insert_resource(SharedSim(core.clone()))
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()
@@ -294,7 +302,9 @@ fn main() {
         .add_systems(Update, take_obstacles.run_if(resource_added::<Obstacles>))
         .add_systems(
             Update,
-            (sim_update.run_if(in_state(loading::AppState::Running)), publish_scene).chain().in_set(SimSet::Logic),
+            (sim_update.run_if(in_state(loading::AppState::Running)), publish_scene, sound::sim_sounds)
+                .chain()
+                .in_set(SimSet::Logic),
         )
         .add_systems(
             Update,

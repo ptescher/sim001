@@ -44,6 +44,11 @@ pub fn params() -> AircraftParams {
             lift: true,
             reaction: if ccw { -0.0035 } else { 0.0035 },
             tip_speed: 88.0,
+            // An estimate: what the prop needs for this thrust with a thrust coefficient of 0.18,
+            // and about 27000 KV * 4 V * 0.7 loaded.
+            full_rps: 1240.0,
+            // Gemfan 1219S or 1207, by the version.
+            blades: 3,
         })
         .collect();
     // It rests on the ducts, and lies on its canopy when it is upside down. The ducts guard the
