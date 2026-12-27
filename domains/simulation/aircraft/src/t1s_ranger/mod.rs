@@ -179,6 +179,7 @@ pub fn params() -> AircraftParams {
         contacts,
         contact_stiffness: 2500.0,
         contact_damping: 45.0,
+        survives: None,
         servo_rate: 600.0 * DEG,
         battery_cells: 4.0,
         battery_hv: false,

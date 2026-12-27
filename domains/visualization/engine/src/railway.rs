@@ -20,24 +20,19 @@ use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
+pub use visualization_world::railway::RAIL_AT;
 use visualization_world::railway::{
-    self as line, BALLAST_DEPTH, BALLAST_FOOT_HALF, BALLAST_TOP_HALF, GAUGE, LevelCrossing, PLATFORM_EDGE,
+    self as line, BALLAST_DEPTH, BALLAST_FOOT_HALF, BALLAST_TOP, BALLAST_TOP_HALF, HEAD, LevelCrossing, PLATFORM_EDGE,
     PLATFORM_HEIGHT, PLATFORM_LENGTH, PLATFORM_WIDTH, PORTAL_LENGTH, RAIL_TOP, Railway, SHELTER_ALONG, SHELTER_SIZE,
-    SLEEPER_DEPTH, TUNNEL_HEIGHT, TUNNEL_WIDTH,
+    SLEEPER_DEPTH, TUNNEL_HEIGHT, TUNNEL_WIDTH, UNDER_ROAD, ballast_section, bank_high, snow_section,
 };
 
 /// The sleepers: one every this many metres, this long and wide (m).
 pub const SLEEPER_EVERY: f32 = 0.65;
 const SLEEPER_LENGTH: f32 = 1.8;
 const SLEEPER_WIDTH: f32 = 0.24;
-/// The ballast lies this high over the formation between the sleepers (m), a little under their
-/// tops.
-const BALLAST_TOP: f32 = BALLAST_DEPTH + SLEEPER_DEPTH - 0.06;
-/// The sleepers' tops over the formation (m), and a rail's head: its width (m), and its middle
-/// this far from the middle of the track.
+/// The sleepers' tops over the formation (m).
 const SLEEPER_TOP: f32 = BALLAST_DEPTH + SLEEPER_DEPTH;
-const HEAD: f32 = 0.065;
-pub const RAIL_AT: f32 = GAUGE / 2.0 + HEAD / 2.0;
 /// The blocks of the sleepers are drawn this far from the eye (m), in pieces this long (m).
 const SLEEPERS_SEEN_TO: f32 = 160.0;
 const SLEEPER_PIECE: f32 = 60.0;
@@ -56,10 +51,6 @@ const CATENARY: f32 = 6.6;
 const SAG: f32 = 0.5;
 /// How thick the wires are drawn (m): thicker than they are, so that they do not flicker away.
 const WIRE: f32 = 0.025;
-/// The plough's banks either side of the track in winter: from the ballast's foot, their crest
-/// this far out and this high over the formation (m).
-const BANK_CREST: f32 = 2.7;
-const BANK_HIGH: f32 = 0.55;
 
 /// The train: three cars this long over their ends (m), this far apart, this wide and high over
 /// the rails (m), their bogies' middles this far apart (m).
@@ -202,42 +193,6 @@ fn strip(g: &mut GeoBuilder, r: &Railway, a: f32, b: f32, section: &[(f32, f32, 
     }
 }
 
-/// The ballast's cross-section in summer (across, up, texture u): its skirt under the formation
-/// (to hide where the ground's mesh is coarse), its sides, and its top with the sleepers in it.
-pub fn ballast_section() -> Vec<(f32, f32, f32)> {
-    let u = |v: f32| (v + BALLAST_TOP_HALF) / (2.0 * BALLAST_TOP_HALF);
-    let side = BALLAST_TOP_HALF - 0.2;
-    vec![
-        (-BALLAST_FOOT_HALF - 0.35, -0.5, 0.0),
-        (-BALLAST_FOOT_HALF, 0.03, 0.02),
-        (-BALLAST_TOP_HALF, BALLAST_DEPTH, 0.04),
-        (-side, BALLAST_TOP, u(-side)),
-        (side, BALLAST_TOP, u(side)),
-        (BALLAST_TOP_HALF, BALLAST_DEPTH, 0.96),
-        (BALLAST_FOOT_HALF, 0.03, 0.98),
-        (BALLAST_FOOT_HALF + 0.35, -0.5, 1.0),
-    ]
-}
-
-/// The snow over the track in winter (across, up, texture u): up to just under the rails' heads
-/// between them, a little lower outside them, and down the ballast's sides.
-pub fn snow_section() -> Vec<(f32, f32, f32)> {
-    let between = RAIL_AT - HEAD / 2.0 - 0.01;
-    let outside = RAIL_AT + HEAD / 2.0 + 0.01;
-    vec![
-        (-BALLAST_FOOT_HALF - 0.35, -0.5, 0.0),
-        (-BALLAST_FOOT_HALF - 0.05, 0.06, 0.1),
-        (-BALLAST_TOP_HALF - 0.05, BALLAST_DEPTH + 0.1, 0.2),
-        (-outside, RAIL_TOP - 0.09, 0.3),
-        (-between, RAIL_TOP - 0.035, 0.4),
-        (between, RAIL_TOP - 0.035, 0.6),
-        (outside, RAIL_TOP - 0.09, 0.7),
-        (BALLAST_TOP_HALF + 0.05, BALLAST_DEPTH + 0.1, 0.8),
-        (BALLAST_FOOT_HALF + 0.05, 0.06, 0.9),
-        (BALLAST_FOOT_HALF + 0.35, -0.5, 1.0),
-    ]
-}
-
 /// The ballast (or in winter, the snow on it) along the whole line.
 pub fn ballast(r: &Railway, winter: bool) -> Mesh {
     let mut g = GeoBuilder::default();
@@ -254,9 +209,6 @@ pub fn ballast(r: &Railway, winter: bool) -> Mesh {
     strip(&mut g, r, from, b, &section, if winter { 4.0 } else { SLEEPER_EVERY });
     g.build()
 }
-
-/// The ballast stops this far either side of a level crossing's middle, under the road (m).
-const UNDER_ROAD: f32 = 4.5;
 
 /// The rails: their heads (polished) and their sides (rusty), the whole length of the line.
 pub fn rails(r: &Railway) -> (Mesh, Mesh) {
@@ -307,60 +259,23 @@ pub fn sleeper_pieces(r: &Railway) -> Vec<(Vec3, Mesh)> {
 /// the roads cross, on the bridge and along the platform.
 pub fn banks(r: &Railway) -> Mesh {
     let mut g = GeoBuilder::default();
-    let (a, b) = (r.portals[0] + 15.0, r.portals[1] - 15.0);
-    let clear = |u: f32, side: f32| {
-        let road = r.hump(u, 0.0) > 0.0 || r.at_ground.iter().any(|&c| (c - u).abs() < 9.0);
-        let bridge = (u - r.bridge.along).abs() < r.bridge.span / 2.0 + 2.0;
-        let platform = side * r.station.side > 0.0 && (u - r.station.along).abs() < PLATFORM_LENGTH / 2.0 + 3.0;
-        !(road || bridge || platform)
-    };
-    for side in [-1.0f32, 1.0] {
-        let mut run: Vec<f32> = vec![];
-        let mut u = a;
-        while u <= b {
-            if clear(u, side) {
-                run.push(u);
-            } else if !run.is_empty() {
-                bank_run(&mut g, r, &run, side);
-                run.clear();
+    for (side, run) in r.bank_runs() {
+        let mut last: Option<[u32; 4]> = None;
+        for (k, &u) in run.iter().enumerate() {
+            let level = r.level_at(u);
+            let row = line::bank_section(bank_high(u, side, k, run.len())).map(|(v, up, tu)| {
+                let p = r.point(u, side * v);
+                g.vert(Vec3::new(p.x, level + up, p.y), Vec2::new(tu, u / 4.0))
+            });
+            if let Some(prev) = last {
+                for j in 0..3 {
+                    g.quad(prev[j], prev[j + 1], row[j + 1], row[j], Vec3::Y);
+                }
             }
-            u += 3.0;
-        }
-        if !run.is_empty() {
-            bank_run(&mut g, r, &run, side);
+            last = Some(row);
         }
     }
     g.build()
-}
-
-fn bank_run(g: &mut GeoBuilder, r: &Railway, along: &[f32], side: f32) {
-    if along.len() < 3 {
-        return;
-    }
-    let n = along.len();
-    let mut last: Option<[u32; 4]> = None;
-    for (k, &u) in along.iter().enumerate() {
-        // Tapered at the ends of a run, and lumpy along it.
-        let taper = smoothstep(0.0, 4.0, k as f32).min(smoothstep(0.0, 4.0, (n - 1 - k) as f32));
-        let high = BANK_HIGH * taper * (0.75 + 0.5 * fbm(u / 9.0, side * 3.0, 2));
-        let level = r.level_at(u);
-        let at = |v: f32, up: f32| {
-            let p = r.point(u, side * v);
-            Vec3::new(p.x, level + up, p.y)
-        };
-        let row = [
-            g.vert(at(BALLAST_FOOT_HALF + 0.1, -0.1), Vec2::new(0.0, u / 4.0)),
-            g.vert(at(BANK_CREST - 0.3, high), Vec2::new(0.3, u / 4.0)),
-            g.vert(at(BANK_CREST + 0.4, high * 0.85), Vec2::new(0.6, u / 4.0)),
-            g.vert(at(BANK_CREST + 1.6, -0.2), Vec2::new(1.0, u / 4.0)),
-        ];
-        if let Some(prev) = last {
-            for j in 0..3 {
-                g.quad(prev[j], prev[j + 1], row[j + 1], row[j], Vec3::Y);
-            }
-        }
-        last = Some(row);
-    }
 }
 
 /// The ballast's texture, one sleeper's spacing along the track (v) and the ballast's top across
@@ -1610,6 +1525,7 @@ mod tests {
     use super::*;
     use crate::terrain::ground_height;
     use bevy::mesh::VertexAttributeValues;
+    use visualization_world::railway::BANK_HIGH;
 
     fn r() -> &'static Railway {
         line::railway().expect("the valley has its railway")

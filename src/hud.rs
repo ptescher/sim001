@@ -6,8 +6,8 @@ use crate::camera::CamState;
 use crate::input::{Action, PilotInput, Profile};
 use crate::sim::{SimCore, wrap_deg};
 use crate::takeoff::{self, Hands};
-use crate::terrain;
 use crate::theme::{P, alpha, color, geometry};
+use crate::{surface, terrain};
 use bevy::prelude::*;
 use simulation_physics::{self as physics, Phase};
 use visualization_engine::RenderSettings;
@@ -180,10 +180,11 @@ fn whoop_line(c: &SimCore, beeper: bool) -> String {
         None => "low rates",
     };
     format!(
-        "{} | {} | {on}{}",
+        "{} | {} | {on}{}{}",
         c.mode.label(),
         if c.armed { "ARMED" } else { "DISARMED" },
-        if beeper { " | BEEPER" } else { "" }
+        if beeper { " | BEEPER" } else { "" },
+        if c.turtle { " | TURTLE" } else { "" }
     )
 }
 
@@ -250,7 +251,7 @@ pub fn update_hud(
     let countdown = c.reset_countdown();
     hud.watch.update(&c);
     let s = &c.state;
-    let ground = terrain::ground_height(s.pos.x, s.pos.z);
+    let ground = surface::height(s.pos.x, s.pos.z);
     let agl = s.pos.y - ground;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let gs = Vec3::new(s.vel.x, 0.0, s.vel.z).length();
@@ -421,6 +422,8 @@ mod tests {
         assert_eq!(whoop_line(&c, false), "ANGLE | DISARMED | high rates");
         c.set_arm_switch(true);
         assert_eq!(whoop_line(&c, true), "ANGLE | ARMED | high rates | BEEPER");
+        c.set_turtle_switch(true);
+        assert_eq!(whoop_line(&c, false), "ANGLE | ARMED | high rates | TURTLE");
     }
 
     /// On the real Betaflight the HUD says so.

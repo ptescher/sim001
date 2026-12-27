@@ -165,7 +165,7 @@ Settled on the way:
   to 40 m before it transitions and has its own airspeeds (`t2-cruza.parm`); at 15 m it sank under
   the AGENT floor and flew into the ground.
 - The map under the commander's field is the 3D view's own ground: `towers_view --export-map DIR`
-  (the commander app does it into `domains/teleoperation/command/assets`) writes the sim's
+  (the commander app does it into `assets/maps/towers`) writes the sim's
   `terrain_map.png` format, with the field's centre (SITL's home) as the origin, so the ground
   station (`--assets` that directory) draws it where the game and the cameras have it.
 - A drone's order echoes back in its team's map, so the app shows what the server has. Until its

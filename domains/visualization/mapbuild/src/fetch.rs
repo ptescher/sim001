@@ -423,11 +423,32 @@ impl Downloader {
 
     /// OSM runways and buildings in a lat/lon box, as Overpass JSON elements.
     pub fn osm(&self, lat0: f64, lon0: f64, lat1: f64, lon1: f64) -> Result<Vec<serde_json::Value>, String> {
-        let q = format!(
-            "[out:json][timeout:90];(way[\"aeroway\"=\"runway\"]({lat0},{lon0},{lat1},{lon1});\
+        self.overpass(
+            "runway and buildings",
+            &format!(
+                "[out:json][timeout:90];(way[\"aeroway\"=\"runway\"]({lat0},{lon0},{lat1},{lon1});\
 way[\"building\"]({lat0},{lon0},{lat1},{lon1}););out tags geom;"
-        );
-        let name = "runway and buildings";
+            ),
+        )
+    }
+
+    /// What says more about the buildings (their parts, those with courtyards, what the land is used
+    /// for), and the marinas and their piers. Parts are asked for a little way out, for a building on
+    /// the edge. A query of its own, so that the kept answer to the other one is still good.
+    pub fn osm_more(&self, lat0: f64, lon0: f64, lat1: f64, lon1: f64) -> Result<Vec<serde_json::Value>, String> {
+        let bb = format!("({lat0:.6},{lon0:.6},{lat1:.6},{lon1:.6})");
+        let wide = format!("({:.6},{:.6},{:.6},{:.6})", lat0 - 0.002, lon0 - 0.0025, lat1 + 0.002, lon1 + 0.0025);
+        self.overpass(
+            "building parts and marinas",
+            &format!(
+                "[out:json][timeout:90];(relation[\"building\"]{bb};way[\"building:part\"]{wide};\
+way[\"man_made\"=\"pier\"]{bb};way[\"leisure\"=\"marina\"]{bb};\
+way[\"landuse\"~\"^(residential|retail|commercial|industrial)$\"]{bb};);out body geom;"
+            ),
+        )
+    }
+
+    fn overpass(&self, name: &str, q: &str) -> Result<Vec<serde_json::Value>, String> {
         let read = |b: &[u8]| -> Result<Vec<serde_json::Value>, String> {
             let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("not JSON ({e})"))?;
             // Overpass says so here when it ran out of time, with only some of the features.
@@ -436,17 +457,17 @@ way[\"building\"]({lat0},{lon0},{lat1},{lon1}););out tags geom;"
                 _ => Ok(v["elements"].as_array().cloned().unwrap_or_default()),
             }
         };
-        let got = match self.kept(&q, read) {
+        let got = match self.kept(q, read) {
             Some(v) => Ok(v),
             None => {
                 self.progress.say(name);
                 self.ask(name, false, |n| {
                     // Another server each time, so one that refuses is not the end.
                     let server = &self.overpass[n as usize % self.overpass.len()];
-                    let b = answer(self.agent.post(server).send_form(&[("data", &q)]))
+                    let b = answer(self.agent.post(server).send_form(&[("data", q)]))
                         .map_err(|e| Failure::Passing(e.why()))?;
                     let v = read(&b).map_err(Failure::Passing)?;
-                    self.keep(&q, &b);
+                    self.keep(q, &b);
                     Ok(v)
                 })
                 .map_err(Failure::why)

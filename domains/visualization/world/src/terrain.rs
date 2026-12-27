@@ -75,11 +75,11 @@ pub fn alpine() -> bool {
     real().is_none() && arena().is_none()
 }
 
-/// Loads a real place from `maps/<name>/build`. Call once, before anything asks about the
+/// Loads the real place `maps/<name>` from its pack. Call once, before anything asks about the
 /// ground; without it the sim flies the Alpine Valley.
 pub fn load_site(maps_dir: &std::path::Path, name: &str) -> Result<(), String> {
     let dir = maps_dir.join(name);
-    let site = RealSite::load(&dir.join("build"))?;
+    let site = RealSite::load(&visualization_mappack::folders::pack_dir(name))?;
     SITE.set(Some(site)).map_err(|_| "a site is already loaded".to_string())?;
     let _ = MAP_DIR.set(dir);
     Ok(())
@@ -587,7 +587,10 @@ fn tree_at(ix: i32, iz: i32, spacing: f32, min_r: f32, max_r: f32) -> Option<Tre
 /// Young conifers and shrubs: among the trees and along the edges of the woods, thickets by the
 /// lake, and a few in the open. Deterministic, like the trees.
 pub fn undergrowth() -> Vec<Plant> {
-    if real().is_some() || arena().is_some() {
+    if let Some(r) = real() {
+        return r.brush.clone();
+    }
+    if arena().is_some() {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -722,30 +725,36 @@ pub fn buildings() -> Vec<Building> {
 pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {
     let mut o: Vec<Obstacle> =
         trees.iter().map(|t| simulation_physics::tree::obstacle(t.pos, t.height, t.conifer)).collect();
-    for b in buildings {
-        o.push(Obstacle {
-            pos: b.center,
-            radius: 0.5 * b.size.x.max(b.size.z),
-            top: b.center.y + b.size.y * 0.5,
-            bottom: b.center.y - b.size.y,
-            shape: simulation_physics::Shape::Solid,
-        });
-    }
+    o.extend(buildings.iter().map(|b| block(b.center, b.size, b.yaw)));
+    o.extend(real().into_iter().flat_map(|r| crate::town::obstacles(&r.docks, &r.boats)));
     o
 }
 
-/// The world's ground, as the physics sees it.
+/// A box to fly into: `size` round `center`, turned by `yaw` about +Y, and as far down again.
+pub fn block(center: Vec3, size: Vec3, yaw: f32) -> Obstacle {
+    let half = 0.5 * Vec2::new(size.x, size.z);
+    Obstacle {
+        pos: center,
+        radius: half.length(),
+        top: center.y + size.y * 0.5,
+        bottom: center.y - size.y,
+        shape: simulation_physics::Shape::Block { half, yaw },
+    }
+}
+
+/// The world's ground, as the physics sees it: the first surface there, as it is drawn
+/// ([`crate::surface`]).
 pub struct WorldTerrain;
 
 impl simulation_physics::Terrain for WorldTerrain {
     fn height(&self, x: f32, z: f32) -> f32 {
-        ground_height(x, z)
+        crate::surface::height(x, z)
     }
     fn normal(&self, x: f32, z: f32) -> Vec3 {
-        ground_normal(x, z)
+        crate::surface::normal(x, z)
     }
     fn is_water(&self, x: f32, z: f32) -> bool {
-        is_water(x, z)
+        crate::surface::is_water(x, z)
     }
     fn is_runway(&self, x: f32, z: f32) -> bool {
         is_runway(x, z)

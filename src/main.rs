@@ -4,7 +4,7 @@
 //!   cargo run --release --bin sim001 -- --raytrace   ray-traced lighting (Bevy Solari)
 //!   cargo run --release --bin sim001 -- --ardupilot  physics backend for ArduPilot SITL (JSON, UDP 9002)
 //!   cargo run --release --bin sim001 -- --selftest   headless flight-model checks
-//!   cargo run --release -- --export-map domains/teleoperation/console/assets   map + heights for the ground station
+//!   cargo run --release -- --export-map assets/maps/valley [--if-changed]   map + heights for the ground station
 //!   cargo run --release --bin sim001 -- --ardupilot --feed  also stream the sensor camera (TCP 5600)
 //!   --battlefield                               serve the ground station's battlefield: the 3D picture of the field
 //!                                               from its camera (TCP 5620, see visualization_battlefield)
@@ -38,7 +38,7 @@
 
 mod acceptance;
 // The 3D view is the visualization domain's engine; the sim is one of its sources.
-use visualization_engine::{camera, loading, mapgen, mesh_util, model, terrain, theme};
+use visualization_engine::{camera, loading, mapgen, mesh_util, model, surface, terrain, theme};
 mod ardupilot;
 mod betaflight;
 mod betaflight_sitl;
@@ -97,9 +97,9 @@ fn main() {
     if let Some(dir) = args
         .iter()
         .position(|a| a == "--export-map")
-        .map(|i| args.get(i + 1).map_or("domains/teleoperation/console/assets", |s| s.as_str()))
+        .map(|i| args.get(i + 1).map_or("assets/maps/valley", |s| s.as_str()))
     {
-        mapgen::export(dir);
+        mapgen::export(dir, flag("--if-changed"));
         return;
     }
     // Which version of the Alpine Valley: chosen before anything asks about the ground.
@@ -112,7 +112,7 @@ fn main() {
     }
     // A real place, from a map pack: must be loaded before anything asks about the ground.
     if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
-        let maps = visualization_mappack::Dirs::from_env(&sitl::resource_root()).maps_with(name);
+        let maps = sitl::resource_root().join("maps");
         if let Err(e) = terrain::load_site(&maps, name) {
             eprintln!(
                 "--map {name}: {e}\nThe launcher downloads it when you pick the place, or: cargo run --release -p visualization_mapbuild -- {name}"
@@ -571,6 +571,7 @@ fn sim_update(
     if c.reset_countdown() == Some(0.0) {
         if whoop_keys {
             put(&mut c, replay::Input::ArmSwitch(false));
+            put(&mut c, replay::Input::TurtleSwitch(false));
         }
         put(&mut c, replay::Input::AutoReset);
     }
@@ -589,8 +590,18 @@ fn sim_update(
             Action::Reset => {
                 if whoop_keys {
                     put(&mut c, replay::Input::ArmSwitch(false));
+                    put(&mut c, replay::Input::TurtleSwitch(false));
                 }
                 put(&mut c, replay::Input::Reset);
+            }
+            Action::Turtle if whoop_keys => {
+                // On the ground it goes with a whoop that is disarmed: B arms it after that. In the
+                // air the switch does nothing, and the whoop flies on.
+                if c.state.on_ground {
+                    put(&mut c, replay::Input::ArmSwitch(false));
+                }
+                let on = !c.turtle;
+                put(&mut c, replay::Input::TurtleSwitch(on));
             }
             Action::ApArm if whoop_keys => {
                 // B is a push button: a try that was refused starts again from off.
@@ -606,8 +617,8 @@ fn sim_update(
                 let next = betaflight::next_mode(c.wanted_mode());
                 put(&mut c, replay::Input::Mode(next));
             }
-            Action::ApArm | Action::Mode if whoop => {
-                input.notice = "The switches of the radio arm it and pick the mode".into();
+            Action::ApArm | Action::Mode | Action::Turtle if whoop => {
+                input.notice = "The switches of the radio arm it, pick the mode and switch turtle mode".into();
             }
             // Self-levelling and rate hold are a flight controller's: a plane without one stays in MANUAL.
             Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => {
@@ -753,7 +764,7 @@ mod tests {
         fn frame(&mut self, aux: Option<(u16, u16)>, throttle: f32, key: Option<Action>) -> (bool, &'static str) {
             let mut input = self.0.world_mut().resource_mut::<PilotInput>();
             input.sticks = Sticks { throttle, ..Default::default() };
-            input.radio_aux = aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch8: 1000 });
+            input.radio_aux = aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch7: 1000, ch8: 1000 });
             input.actions = key.into_iter().collect();
             self.0.update();
             let c = self.0.world().resource::<SharedSim>().0.lock().unwrap();
@@ -814,6 +825,34 @@ mod tests {
         assert!(!w.frame(None, 0.0, Some(Action::ApArm)).0);
         let modes: Vec<_> = (0..3).map(|_| w.frame(None, 0.0, Some(Action::Mode)).1).collect();
         assert_eq!(modes, ["HORIZON", "ACRO", "ANGLE"]);
+    }
+
+    /// On its back, F and B put the whoop in turtle mode, and F again ends it, disarmed. In the air F
+    /// does not disarm it.
+    #[test]
+    fn the_keyboard_switches_turtle_mode() {
+        let mut w = Whoop::new();
+        let core = w.0.world().resource::<SharedSim>().0.clone();
+        let state = |c: &sim::SimCore| (c.turtle, c.armed, c.flipping);
+        core.lock().unwrap().state.on_ground = true;
+        w.frame(None, 0.0, Some(Action::ApArm));
+        core.lock().unwrap().state.on_ground = true;
+        w.frame(None, 0.0, Some(Action::Turtle));
+        assert_eq!(state(&core.lock().unwrap()), (true, false, false), "it disarms on the ground");
+        w.frame(None, 0.0, Some(Action::ApArm));
+        assert_eq!(state(&core.lock().unwrap()), (true, true, true));
+        w.frame(None, 0.0, Some(Action::Turtle));
+        assert_eq!(state(&core.lock().unwrap()), (false, false, false));
+        w.frame(None, 0.0, Some(Action::ApArm));
+        {
+            let mut c = core.lock().unwrap();
+            c.state.on_ground = false;
+            c.state.pos.y += 20.0;
+        }
+        w.frame(None, 0.0, Some(Action::Turtle));
+        assert_eq!(state(&core.lock().unwrap()), (true, true, false), "in the air it flies on");
+        w.frame(None, 0.0, Some(Action::Reset));
+        assert_eq!(state(&core.lock().unwrap()), (false, false, false));
     }
 
     /// Every plane is flown by a radio on its serial line. CH2 is ArduPlane's: high is nose up.

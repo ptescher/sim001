@@ -1,0 +1,69 @@
+diff --git a/src/main/fc/core.c b/src/main/fc/core.c
+index 56c7210..e83b953 100644
+--- a/src/main/fc/core.c
++++ b/src/main/fc/core.c
+@@ -360,7 +360,7 @@ void updateArmingStatus(void)
+     if (ARMING_FLAG(ARMED)) {
+         LED0_ON;
+ 
+-#ifdef USE_DSHOT
++#if defined(USE_DSHOT) || defined(SIMULATOR_BUILD)
+ // --- handle crashFlip behaviours while armed ---
+ if (crashFlipModeActive) {
+     if (!IS_RC_MODE_ACTIVE(BOXCRASHFLIP)) {
+@@ -374,7 +374,9 @@ if (crashFlipModeActive) {
+             disarm(DISARM_REASON_CRASHFLIP); // stop the motors, revert crashflipMode and set motor direction normal
+         } else {
+             // we are in auto re-arm mode, terminate crashflip mode and set motor direction normal
++#ifdef USE_DSHOT
+             setMotorSpinDirection(DSHOT_CMD_SPIN_DIRECTION_NORMAL);
++#endif
+             crashFlipModeActive = false;
+         }
+     }
+@@ -681,6 +683,9 @@ if (isMotorProtocolDshot()) {
+     crashFlipModeActive = IS_RC_MODE_ACTIVE(BOXCRASHFLIP);
+     setMotorSpinDirection(crashFlipModeActive ? DSHOT_CMD_SPIN_DIRECTION_REVERSED : DSHOT_CMD_SPIN_DIRECTION_NORMAL);
+ }
++#elif defined(SIMULATOR_BUILD)
++        // The simulator turns the motors round: see pwmCompleteMotorUpdate() in sitl.c.
++        crashFlipModeActive = IS_RC_MODE_ACTIVE(BOXCRASHFLIP);
+ #endif // USE_DSHOT
+ 
+ #ifdef USE_LAUNCH_CONTROL
+diff --git a/src/main/msp/msp_box.c b/src/main/msp/msp_box.c
+index 6ee7f19..7fbc85d 100644
+--- a/src/main/msp/msp_box.c
++++ b/src/main/msp/msp_box.c
+@@ -310,6 +310,8 @@ void initActiveBoxIds(void)
+     if (configuredMotorProtocolDshot) {
+         BME(BOXCRASHFLIP);
+     }
++#elif defined(SIMULATOR_BUILD)
++    BME(BOXCRASHFLIP);
+ #endif
+ 
+     if (featureIsEnabled(FEATURE_SERVO_TILT)) {
+diff --git a/src/platform/SIMULATOR/sitl.c b/src/platform/SIMULATOR/sitl.c
+index 1139ab6..c2b3268 100644
+--- a/src/platform/SIMULATOR/sitl.c
++++ b/src/platform/SIMULATOR/sitl.c
+@@ -70,6 +70,7 @@
+ #include "rx/rx.h"
+ #include "rx/spektrum.h"
+ 
++#include "fc/core.h"
+ #include "fc/rc.h"
+ #include "fc/rc_controls.h"
+ #include "fc/runtime_config.h"
+@@ -868,6 +869,10 @@ static void pwmCompleteMotorUpdate(void)
+ 
+     for (int i = 0; i < 4; i++) {
+         pwmPkt.motor_speed[i] = motorsPwm[i] / outScale;
++        // Flip over after crash (turtle mode): the motors turn backwards.
++        if (isCrashFlipModeActive()) {
++            pwmPkt.motor_speed[i] = -pwmPkt.motor_speed[i];
++        }
+     }
+ 
+     // get one "fdm_packet" can only send one "servo_packet"!!

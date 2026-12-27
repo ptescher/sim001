@@ -66,6 +66,11 @@ Term: HORIZON
   A flight mode of the whoop, between [[ANGLE]] and [[ACRO]]. Near the centre of the sticks the
   whoop becomes level, as in ANGLE. At full stick it flips, as in ACRO.
 
+Term: Turtle mode
+  A mode of [[Betaflight]] that turns a quadcopter over after a crash. The motors turn backwards, and
+  only the motors on one side run. SC (channel 7) switches it on. See
+  [[Turning the whoop over after a crash]].
+
 Term: Home
   The point where you armed the plane. RTL brings the plane back to it. The map shows it.
 

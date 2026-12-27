@@ -24,6 +24,23 @@ Vocabulary:
     Say: close the throttle. Then move SA, the arm switch, to on. On the keyboard, press B
   Event: the pilot disarms the whoop
     Say: move SA to off. On the keyboard, press B
+  State: the position of the whoop is upright | upside down
+    Set: upside down: crash the whoop, close the throttle and disarm it. If it does not stop upside down, fly and crash it again
+    Shows: upright: the whoop is the right way up on the ground
+    Shows: upside down: the whoop lies on its back, and the HUD says UPSIDE DOWN and shows how to turn it over
+  State: turtle mode is on | off
+    Set: on: disarm the whoop, and then move SC to on. On the keyboard, press F
+    Shows: on: the top line of the HUD ends with TURTLE
+    Shows: off: TURTLE goes away from the top line of the HUD
+
+  Event: the pilot switches turtle mode on
+    Say: disarm the whoop, and then move SC to on. On the keyboard, press F
+  Event: the pilot switches turtle mode off
+    Say: move SC to off. On the keyboard, press F
+  Event: the pilot turns the whoop over
+    Say: move the right stick all the way to one side, and release it when the whoop goes over. On the keyboard, hold D
+  Event: a minute passes
+    Say: wait for a minute
   Event: the whoop drifts into a tree
     Say: fly slowly into the branches of a tree
   Event: the whoop flies fast into a tree

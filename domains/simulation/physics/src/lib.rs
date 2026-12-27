@@ -8,7 +8,7 @@
 //! Nothing here knows about a renderer or a particular world: the ground comes in through
 //! [`Terrain`], and the plane through `simulation_aircraft`.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use simulation_aircraft::{ActuatorCommands, AeroSurface, AircraftParams, MAX_MOTORS, StartStyle, SurfaceControl};
 use std::f32::consts::PI;
 
@@ -76,11 +76,15 @@ pub struct Obstacle {
 }
 
 /// What an obstacle is like to fly into.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Shape {
-    /// A cylinder of `radius`: a building, a pylon. Any touch is a crash.
+    /// A cylinder of `radius`: a pylon. Any touch is a crash, except for an aircraft that
+    /// [survives](AircraftParams::survives) it: that one bounces off, and can lie on top.
     #[default]
     Solid,
+    /// A box inside `radius`, turned by `yaw` about +Y, with these half sides along its own x and z: a
+    /// building, a dock. To fly into, it is like [`Solid`](Shape::Solid).
+    Block { half: Vec2, yaw: f32 },
     /// A spruce: a cone of branches round a trunk. A gentle touch bounces off (see [`tree`]).
     Conifer,
     /// An aspen: a rounded crown on a bare trunk.
@@ -107,6 +111,8 @@ pub struct FlightState {
     /// Per motor: how spun up it is (0..1), its thrust (N), and the propeller's angle.
     pub spool: Vec<f32>,
     pub thrust: Vec<f32>,
+    /// Per motor: it turns backwards, as in a quadcopter's turtle mode. The thrust is then below 0.
+    pub backwards: Vec<bool>,
     pub deflection: Vec<f32>,
     pub alpha: Vec<f32>,
     pub stalled: Vec<bool>,
@@ -224,6 +230,7 @@ impl FlightState {
             omega: Vec3::ZERO,
             spool: vec![0.0; params.motors.len()],
             thrust: vec![0.0; params.motors.len()],
+            backwards: vec![false; params.motors.len()],
             deflection: vec![0.0; n],
             alpha: vec![0.0; n],
             stalled: vec![false; n],
@@ -279,6 +286,7 @@ impl FlightState {
         self.launch_timer = 0.0;
         self.on_ground = false;
         self.spool.fill(0.0);
+        self.backwards.fill(false);
         self.specific_force = self.rot.inverse() * Vec3::Y * GRAVITY;
     }
 
@@ -332,6 +340,16 @@ impl FlightState {
         }
     }
 }
+
+/// A motor below this spool can start the other way round.
+const TURNS_ROUND: f32 = 0.03;
+/// The thrust of a prop that turns backwards, of what it has forwards: its camber and its twist are
+/// the wrong way round.
+const BACKWARDS_THRUST: f32 = 0.5;
+/// How fast the ground stops the prop of an aircraft that survives it (s).
+const PROP_STOPS: f32 = 0.02;
+/// How deep below the edge of a roof is still the roof, and not the wall (m).
+const ROOF: f32 = 0.25;
 
 /// Open-circuit LiPo cell voltage vs state of charge (0..1).
 fn cell_ocv(soc: f32, hv: bool) -> f32 {
@@ -403,7 +421,14 @@ pub fn step(
     let mut spin_up = [0.0f32; MAX_MOTORS]; // how fast each spool changes (1/s)
     for (m, spin_up) in spin_up.iter_mut().enumerate().take(p.motors.len()) {
         let before = s.spool[m];
-        let target = if soc > 0.0 { cmd.out[p.motors[m].channel].clamp(0.0, 1.0) } else { 0.0 };
+        // (Only the ESCs of a quadcopter on Betaflight turn a motor backwards.)
+        let least = if p.betaflight.is_some() { -1.0 } else { 0.0 };
+        let want = if soc > 0.0 { cmd.out[p.motors[m].channel].clamp(least, 1.0) } else { 0.0 };
+        // To turn the other way, it has to run down first.
+        if want != 0.0 && s.spool[m] < TURNS_ROUND {
+            s.backwards[m] = want < 0.0;
+        }
+        let target = if s.backwards[m] == (want < 0.0) { want.abs() } else { 0.0 };
         s.spool[m] += (target - s.spool[m]) * (dt / p.motors[m].spool_tau).min(1.0);
         *spin_up = (s.spool[m] - before) / dt;
         current += p.motors[m].max_current * s.spool[m].powf(2.6);
@@ -436,15 +461,25 @@ pub fn step(
         let dir = motor_dir(p, s, m);
         dirs[m] = dir;
         let va_raw = air_body.dot(dir);
-        let va = va_raw.max(0.0);
+        let back = s.backwards[m];
+        let va = if back { -va_raw } else { va_raw }.max(0.0);
         let f = s.spool[m];
-        let mut t = if f > 0.001 {
+        let mut t = if back {
+            -BACKWARDS_THRUST
+                * spec.static_thrust
+                * volt_scale
+                * f
+                * f
+                * (1.0 - va / (spec.pitch_speed * f.max(0.05))).max(0.0)
+        } else if f > 0.001 {
             spec.static_thrust * volt_scale * f * f * (1.0 - va / (spec.pitch_speed * f.max(0.05)))
         } else {
             0.0
         };
         // Windmilling drag when the prop is overrun.
-        t = t.max(-0.08 * spec.static_thrust * (va / spec.pitch_speed).powi(2));
+        if !back {
+            t = t.max(-0.08 * spec.static_thrust * (va / spec.pitch_speed).powi(2));
+        }
         if spec.lift && t > 0.0 {
             let radius = (spec.disk_area / PI).sqrt();
             let axis = s.rot * dir;
@@ -474,14 +509,16 @@ pub fn step(
         // And while it speeds up, by what it takes to turn the rotor.
         if spec.rotor_inertia > 0.0 {
             let full = 2.0 * PI * spec.full_rps;
-            torque += dir * (spec.reaction.signum() * spec.rotor_inertia * full * spin_up[m]);
+            let way = if back { -spec.reaction.signum() } else { spec.reaction.signum() };
+            torque += dir * (way * spec.rotor_inertia * full * spin_up[m]);
         }
         if t > 0.0 {
             let vi = 0.5 * (-va + (va * va + 2.0 * t / (RHO * spec.disk_area)).sqrt());
             slipstream[m] = 2.0 * vi;
         }
         let rps = f * 560.0; // ~33,600 rpm at full throttle
-        s.prop_angle[m] = (s.prop_angle[m] + rps * 2.0 * PI * dt * if m == 0 { 1.0 } else { -1.0 }) % (2.0 * PI);
+        s.prop_angle[m] =
+            (s.prop_angle[m] + rps * 2.0 * PI * dt * if (m == 0) != back { 1.0 } else { -1.0 }) % (2.0 * PI);
     }
 
     // Wing downwash at the tail, from last step's wing lift coefficient.
@@ -541,29 +578,52 @@ pub fn step(
     s.on_ground = false;
     if s.phase != Phase::Held {
         let ground_clearance = s.pos.y - ground.height(s.pos.x, s.pos.z);
-        if ground_clearance < 1.5 {
+        // What survives a touch can lie on a roof.
+        let roof = p.survives.and_then(|_| obstacles.iter().find(|o| on_roof(o, s.pos)));
+        // A building can be several boxes: the ones beside this one that are as high carry on its roof.
+        let reach = p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
+        let roofs: Vec<&Obstacle> = roof.map_or_else(Vec::new, |r| {
+            let near = |o: &&Obstacle| {
+                let far = o.radius + reach;
+                (o.top - r.top).abs() < ROOF
+                    && !matches!(o.shape, Shape::Conifer | Shape::Broadleaf)
+                    && (o.pos.x - s.pos.x).powi(2) + (o.pos.z - s.pos.z).powi(2) < far * far
+            };
+            obstacles.iter().filter(near).collect()
+        });
+        if ground_clearance < 1.5 || roof.is_some() {
             for c in &p.contacts {
                 let r = s.rot * c.pos;
                 let wp = s.pos + r;
-                let h = ground.height(wp.x, wp.z);
+                let roof = roofs.iter().find(|o| within(o, wp));
+                let h = roof.map_or_else(|| ground.height(wp.x, wp.z), |o| o.top);
                 let pen = h - wp.y;
                 if pen <= 0.0 {
                     continue;
                 }
                 s.on_ground = true;
-                let n = ground.normal(wp.x, wp.z);
+                let n = if roof.is_some() { Vec3::Y } else { ground.normal(wp.x, wp.z) };
                 let v = s.vel + (s.rot * s.omega).cross(r);
                 let vn = v.dot(n);
                 let speed = v.length();
-                if ground.is_water(wp.x, wp.z) {
+                if roof.is_none() && ground.is_water(wp.x, wp.z) {
                     crash(s, "Splashdown in the lake");
                     return;
                 }
-                if -vn > 5.0 || (speed > 14.0 && -vn > 2.0) {
+                let breaks = match p.survives {
+                    Some(most) => -vn > most,
+                    None => -vn > 5.0 || (speed > 14.0 && -vn > 2.0),
+                };
+                if breaks {
                     crash(s, &format!("Hard impact at {:.1} m/s", speed));
                     return;
                 }
-                if c.prop.is_some_and(|m| s.spool[m] > 0.25) && speed > 4.0 {
+                if p.survives.is_some() {
+                    // The ground slows the prop.
+                    if let Some(m) = c.prop {
+                        s.spool[m] *= (1.0 - dt / PROP_STOPS).max(0.0);
+                    }
+                } else if c.prop.is_some_and(|m| s.spool[m] > 0.25) && speed > 4.0 {
                     // Prop strike: kills the motors, like the real thing would.
                     crash(s, "Prop strike");
                     return;
@@ -579,12 +639,13 @@ pub fn step(
         }
 
         // Trees and buildings.
-        if ground_clearance < 40.0 {
+        // (Towers go up to 60 m.)
+        if ground_clearance < 70.0 {
             // About half the airframe is in the twigs before they push back.
             let reach = 0.5 * p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
             for o in obstacles {
-                if o.shape != Shape::Solid {
-                    match tree::push(o, s.pos, s.vel, reach) {
+                if matches!(o.shape, Shape::Conifer | Shape::Broadleaf) {
+                    match tree::push(o, s.pos, s.vel, reach, p.survives) {
                         Ok(push) => {
                             world_force += push.accel * p.mass;
                             tree_turn += push.turn;
@@ -596,11 +657,29 @@ pub fn step(
                     }
                     continue;
                 }
-                let dx = s.pos.x - o.pos.x;
-                let dz = s.pos.z - o.pos.z;
-                if s.pos.y < o.top && s.pos.y > o.bottom && dx * dx + dz * dz < o.radius * o.radius {
-                    crash(s, "Hit an obstacle");
-                    return;
+                if s.pos.y >= o.top || s.pos.y <= o.bottom {
+                    continue;
+                }
+                let Some(most) = p.survives else {
+                    if within(o, s.pos) {
+                        crash(s, "Hit an obstacle");
+                        return;
+                    }
+                    continue;
+                };
+                // (On a roof, the box beside it that is no higher is more roof, not a wall.)
+                if on_roof(o, s.pos) || roof.is_some_and(|r| o.top < r.top + ROOF) {
+                    continue;
+                }
+                match tree::push_off_wall(o, s.pos, s.vel, reach, most) {
+                    Ok(push) => {
+                        world_force += push.accel * p.mass;
+                        tree_turn += push.turn;
+                    }
+                    Err(speed) => {
+                        crash(s, &format!("Hit an obstacle at {speed:.1} m/s"));
+                        return;
+                    }
                 }
             }
         }
@@ -680,11 +759,30 @@ pub fn step(
     if s.on_ground
         && s.vel.length() < 0.05
         && s.omega.length() < 0.05
-        && p.motors.iter().map(|m| cmd.out[m.channel]).sum::<f32>() < 0.05
+        && p.motors.iter().map(|m| cmd.out[m.channel].abs()).sum::<f32>() < 0.05
     {
         s.vel = Vec3::ZERO;
         s.omega = Vec3::ZERO;
     }
+}
+
+/// A point is over or in a building.
+fn within(o: &Obstacle, at: Vec3) -> bool {
+    let (dx, dz) = (at.x - o.pos.x, at.z - o.pos.z);
+    // The circle round a box comes first: a town has thousands of boxes.
+    dx * dx + dz * dz < o.radius * o.radius
+        && match o.shape {
+            Shape::Block { half, yaw } => {
+                let (sin, cos) = yaw.sin_cos();
+                (dx * cos - dz * sin).abs() <= half.x && (dx * sin + dz * cos).abs() <= half.y
+            }
+            _ => true,
+        }
+}
+
+/// It is just over the roof of a building, or has pushed a little into it.
+fn on_roof(o: &Obstacle, at: Vec3) -> bool {
+    matches!(o.shape, Shape::Solid | Shape::Block { .. }) && (-ROOF..1.5).contains(&(at.y - o.top)) && within(o, at)
 }
 
 fn crash(s: &mut FlightState, reason: &str) {
@@ -712,6 +810,9 @@ pub fn body_rates(omega: Vec3) -> (f32, f32, f32) {
 }
 
 #[cfg(test)]
+mod crashes;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use simulation_aircraft::t1s_ranger;
@@ -719,6 +820,28 @@ mod tests {
     /// A pilot standing at the origin, facing north.
     fn pilot() -> Start {
         Start { pos: Vec3::new(-0.5, 0.0, -0.6), heading: 0.0 }
+    }
+
+    #[test]
+    fn a_long_building_is_hit_in_its_box_and_not_beside_it() {
+        let p = t1s_ranger::params();
+        // 60 m by 10 m and 50 m high, its long side turned to 30 degrees.
+        let half = Vec2::new(5.0, 30.0);
+        let yaw = std::f32::consts::FRAC_PI_6;
+        let shape = Shape::Block { half, yaw };
+        let house = Obstacle { pos: Vec3::Y * 25.0, radius: half.length(), top: 50.0, bottom: -1.0, shape };
+        let crashes = |x: f32, y: f32, z: f32| {
+            let mut s = FlightState::new(&p, &pilot());
+            s.phase = Phase::Flying;
+            s.pos = Quat::from_rotation_y(yaw) * Vec3::new(x, y, z);
+            let calm = Environment { wind: Vec3::ZERO };
+            step(&p, &mut s, &ActuatorCommands::default(), &calm, &Flat, &[house], 1.0 / 1200.0);
+            s.phase == Phase::Crashed
+        };
+        assert!(crashes(4.0, 10.0, 0.0) && crashes(-4.0, 10.0, 28.0), "inside it");
+        assert!(!crashes(7.0, 10.0, 0.0) && !crashes(-12.0, 10.0, 0.0), "beside its long wall");
+        assert!(!crashes(0.0, 10.0, 31.5), "past its end");
+        assert!(crashes(0.0, 47.0, 0.0) && !crashes(0.0, 51.0, 0.0), "up to its roof, however high");
     }
 
     /// After a crash, reset turns the plane into the hand with body rates that integrate to the

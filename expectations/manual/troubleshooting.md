@@ -15,9 +15,11 @@ Find your problem in the first column.
 | The picture is slow | Do not use `--raytrace`. Press F5 to lower the render size. Set `SIM001_TREE_FRAC=0.5`. |
 | `--raytrace` fails or the view is black | Ray tracing needs hardware ray tracing (Apple M3 or M4). Start without `--raytrace`. |
 | The plane will not throw | Hold the throttle above 55 %, or press Space. During a pause (P), the plane waits. |
+| The Air65 II or the Seeker 3 lies upside down | Turn it over: see [[Turning the whoop over after a crash]]. Or press R. |
+| The whoop does not arm in turtle mode, and Betaflight flies it | A Betaflight that you built before the sim had turtle mode does not know it. Run `betaflight/build_native.sh` again. |
 | I crashed | The sim resets the plane after 20 seconds. To start again immediately, press R. Press V to fit a fresh battery. |
 | The mission does nothing in AUTO | Press UPLOAD first, and arm the plane. A hand launch waits for your throw: see [[Takeoff and return]]. |
-| A map or a place is missing | In [[The launcher]], pick the place and click LAUNCH: it downloads the map first. |
-| The download of a map stops | The map servers are often slow or down. Click LAUNCH again: the download continues from the parts that you have. See [[Downloading the map of a real place]]. |
+| CYPRESS or BERKELEY says *NOT DOWNLOADED* | The launcher downloads the real places from public servers when it starts, and a server did not answer. Pick the place and click LAUNCH: it downloads the map first, and then starts. See [[Downloading the map of a real place]]. |
+| The download of a map stops | The map servers are often slow or down. Click LAUNCH again: the download continues from the parts that you have. |
 
 If your problem is not here, look in the glossary for the word, or press H in the sim for the keys.

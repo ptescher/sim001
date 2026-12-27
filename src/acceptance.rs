@@ -38,6 +38,8 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot changes flight mode", KeyCode::KeyM),
     ("pilot arms the whoop", KeyCode::KeyB),
     ("pilot disarms the whoop", KeyCode::KeyB),
+    ("pilot switches turtle mode on", KeyCode::KeyF),
+    ("pilot switches turtle mode off", KeyCode::KeyF),
     ("pilot changes rates", KeyCode::KeyL),
     ("pilot toggles differential thrust", KeyCode::KeyX),
     ("pilot changes the view", KeyCode::KeyC),
@@ -79,6 +81,8 @@ const FLOWN: &[&str] = &[
     "pilot sends the plane home",
     "whoop drifts into a tree",
     "whoop flies fast into a tree",
+    "pilot turns the whoop over",
+    "minute passes",
     "reset countdown ends",
     "scenery is ready",
 ];
@@ -92,6 +96,8 @@ const OBSERVED: &[&str] = &[
     "wings",
     "flight mode",
     "whoop",
+    "position of the whoop",
+    "turtle mode",
     "rates",
     "differential thrust",
     "view",
@@ -660,6 +666,8 @@ impl SimDriver {
                 self.standin.lock().unwrap().stunt = Some(Stunt::new(Trick::Roll));
                 self.until(20.0, "a roll", move |c| flown(c) > before)
             }
+            "minute passes" => self.wait(60.0),
+            "pilot turns the whoop over" => self.turn_over(),
             "whoop drifts into a tree" => self.hit_a_tree(3.0),
             "whoop flies fast into a tree" => self.hit_a_tree(10.0),
             other => Err(format!("no way to do `{other}`")),
@@ -677,6 +685,16 @@ impl SimDriver {
             (c.state.rot, c.state.omega) = (Quat::IDENTITY, Vec3::ZERO);
         })?;
         self.until(5.0, "the plane to fly into the place", |c| c.game.is_some() || c.tricks.is_some())
+    }
+
+    /// Holds the stick to the right until the whoop goes over, and waits until it lies still.
+    fn turn_over(&self) -> Result<(), String> {
+        let up = |c: &SimCore| (c.state.rot * Vec3::Y).y;
+        self.standin.lock().unwrap().held.roll = 1.0;
+        let over = self.until(5.0, "the whoop to go over", move |c| up(c) > 0.2);
+        self.standin.lock().unwrap().held.roll = 0.0;
+        over?;
+        self.until(5.0, "the whoop to lie still", |c| c.state.on_ground && c.state.vel.length() < 0.1)
     }
 
     /// Puts the plane 30 cm from the branches of a spruce, half-way up it, flying straight at the
@@ -794,6 +812,7 @@ impl Driver for SimDriver {
                 let sim = w.resource::<SharedSim>().0.clone();
                 let mut c = sim.lock().unwrap();
                 c.set_arm_switch(false);
+                c.set_turtle_switch(false);
                 c.reset();
                 c.state.snap_to_hand();
                 c.state.recharge();
@@ -863,6 +882,23 @@ impl Driver for SimDriver {
                     c.set_arm_switch(false);
                     c.set_arm_switch(armed);
                 })
+            }
+            // As a crash leaves it: dropped on its back.
+            "position of the whoop" => {
+                let over = name()? == "upside down";
+                self.sim(move |c| {
+                    if over != c.turned_over() {
+                        c.state.rot *= bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+                        c.state.pos.y += 0.1;
+                    }
+                })?;
+                self.until(5.0, "the whoop to lie still", move |c| {
+                    c.state.on_ground && c.state.vel.length() < 0.1 && c.turned_over() == over
+                })
+            }
+            "turtle mode" => {
+                let on = name()? == "on";
+                self.sim(move |c| c.set_turtle_switch(on))
             }
             "rates" => {
                 let high = name()? == "high";
@@ -1067,6 +1103,8 @@ impl Driver for SimDriver {
                 }
                 "flight mode" => Value::from(c.mode.label()),
                 "whoop" => on_off(c.armed, "armed", "disarmed"),
+                "position of the whoop" => on_off(c.turned_over(), "upside down", "upright"),
+                "turtle mode" => on_off(c.turtle, "on", "off"),
                 "rates" => on_off(c.high_rates, "high", "low"),
                 "differential thrust" => on_off(c.diff_thrust, "on", "off"),
                 "view" => Value::from(match cam_mode {

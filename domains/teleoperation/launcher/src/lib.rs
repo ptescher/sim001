@@ -48,6 +48,9 @@ pub fn main() {
         let _ = std::fs::create_dir_all(&data);
         // SAFETY: no other thread runs yet.
         unsafe { std::env::set_var("SIM001_DATA", &data) };
+        // ...and real places of its own.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("SIM001_MAPS", data.join("maps")) };
         job::use_stand_in(std::env::current_exe().expect("the launcher's own path"));
         assert_eq!(job::layout().data, data, "the tests must not touch the user's own files");
     }

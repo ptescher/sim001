@@ -88,14 +88,14 @@ pub fn use_stand_in(exe: PathBuf) {
 
 /// The stand-in's part (`sim001_launcher --stand-in PROGRAM ARGS...`): wait to be stopped, as the
 /// sim and the station do. It says nothing: the log's first line already has the command. In place
-/// of `mapbuild` it says how far it is, and ends when the pack is there.
+/// of `mapbuild` it says how far it is, and ends when the packs are there.
 pub fn stand_in(program: &[String]) -> ! {
-    if program.iter().any(|a| a.contains("mapbuild"))
-        && let (Some(name), Some(data)) = (program.last(), std::env::var_os("SIM001_DATA"))
-    {
-        println!("[ 42%] NAIP near-infrared: tile 5 of 9");
-        let dirs = visualization_mappack::Dirs { home: data.clone().into(), data: data.into() };
-        while !visualization_mappack::is_built(&dirs.pack(name)) {
+    if program.iter().any(|a| a.contains("mapbuild")) {
+        println!("[ 42%] near-infrared photo: tile 5 of 9");
+        let places = program.iter().rev().take_while(|a| *a != "--" && !a.contains("mapbuild"));
+        let packs: Vec<PathBuf> =
+            places.filter(|a| !a.starts_with("--")).map(|n| visualization_mappack::folders::pack_dir(n)).collect();
+        while !packs.iter().all(|p| p.join(visualization_mappack::PackMeta::FILE).exists()) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         std::process::exit(0);
@@ -120,19 +120,6 @@ fn spawned(program: &str, args: &[String]) -> (String, Vec<String>) {
 pub fn layout() -> &'static Layout {
     static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
     L.get_or_init(Layout::detect)
-}
-
-/// Where the maps of the real places are.
-pub fn maps() -> visualization_mappack::Dirs {
-    let l = layout();
-    // The tests see only the maps of their own data folder, not the checkout's.
-    let home = if STAND_IN.get().is_some() { &l.data } else { &l.home };
-    visualization_mappack::Dirs { home: home.clone(), data: l.data.clone() }
-}
-
-/// Whether the map of a real place is on this computer.
-pub fn map_built(name: &str) -> bool {
-    visualization_mappack::is_built(&maps().pack(name))
 }
 
 /// `[ 42%] what it does now`, as `mapbuild` says how far it is.
