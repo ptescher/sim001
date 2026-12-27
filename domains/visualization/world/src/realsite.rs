@@ -5,6 +5,7 @@
 //! pilot box), with y = 0 at the ground there. The ground is coloured from the photos.
 
 use crate::terrain::{Building, Tree};
+use crate::town::{self, Boat, Dock, TownBuilding};
 use glam::{Vec2, Vec3};
 use std::path::Path;
 use visualization_mappack::{self as mappack, PackBox, PackMeta, Square, cover};
@@ -54,7 +55,11 @@ pub struct RealSite {
     core: Photo,
     landcover: Vec<u8>,
     pub trees: Vec<Tree>,
+    /// The buildings' boxes, for the physics and the map, and how each is built, for the renderer.
     pub buildings: Vec<Building>,
+    pub town: Vec<TownBuilding>,
+    pub docks: Vec<Dock>,
+    pub boats: Vec<Boat>,
     pub runway: Option<PackBox>,
     /// Sea level in world y (home ground is y = 0).
     pub water_level: f32,
@@ -111,6 +116,9 @@ impl RealSite {
             landcover,
             trees: vec![],
             buildings: vec![],
+            town: vec![],
+            docks: vec![],
+            boats: vec![],
             runway: None,
             water_level,
         };
@@ -132,21 +140,12 @@ impl RealSite {
                 }
             })
             .collect();
-        site.buildings = mappack::read_boxes(&dir.join("buildings.txt"))
-            .iter()
-            .map(|b| {
-                let (x, z) = (b.east, -b.north);
-                let base = site.height(x, z);
-                Building {
-                    center: Vec3::new(x, base + b.height * 0.5, z),
-                    // Long axis along local Z, rotated by `yaw` (heading clockwise from north).
-                    size: Vec3::new(b.width, b.height, b.length),
-                    yaw: -b.heading.to_radians(),
-                    roof: crate::terrain::Roof::Auto,
-                    look: crate::terrain::Look::Plain,
-                }
-            })
-            .collect();
+        let ground = |x: f32, z: f32| site.height(x, z);
+        let town = town::buildings(&mappack::read_buildings(&dir.join("buildings.txt")), ground);
+        let docks = town::docks(&mappack::read_docks(&dir.join("docks.txt")), water_level, ground);
+        site.boats = town::boats(&mappack::read_boats(&dir.join("boats.txt")), water_level);
+        site.buildings = town.iter().map(|b| b.body).collect();
+        (site.town, site.docks) = (town, docks);
         site.runway = mappack::read_boxes(&dir.join("runway.txt")).first().copied();
         Ok(site)
     }

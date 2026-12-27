@@ -15,6 +15,7 @@ pub mod recreation;
 pub mod runs;
 pub mod stream;
 pub mod terrain;
+pub mod town;
 pub mod trails;
 pub mod village;
 pub mod wildlife;

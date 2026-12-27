@@ -722,16 +722,21 @@ pub fn buildings() -> Vec<Building> {
 pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {
     let mut o: Vec<Obstacle> =
         trees.iter().map(|t| simulation_physics::tree::obstacle(t.pos, t.height, t.conifer)).collect();
-    for b in buildings {
-        o.push(Obstacle {
-            pos: b.center,
-            radius: 0.5 * b.size.x.max(b.size.z),
-            top: b.center.y + b.size.y * 0.5,
-            bottom: b.center.y - b.size.y,
-            shape: simulation_physics::Shape::Solid,
-        });
-    }
+    o.extend(buildings.iter().map(|b| block(b.center, b.size, b.yaw)));
+    o.extend(real().into_iter().flat_map(|r| crate::town::obstacles(&r.docks, &r.boats)));
     o
+}
+
+/// A box to fly into: `size` round `center`, turned by `yaw` about +Y, and as far down again.
+pub fn block(center: Vec3, size: Vec3, yaw: f32) -> Obstacle {
+    let half = 0.5 * Vec2::new(size.x, size.z);
+    Obstacle {
+        pos: center,
+        radius: half.length(),
+        top: center.y + size.y * 0.5,
+        bottom: center.y - size.y,
+        shape: simulation_physics::Shape::Block { half, yaw },
+    }
 }
 
 /// The world's ground, as the physics sees it.

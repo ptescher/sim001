@@ -71,7 +71,7 @@ fn crown(o: &Obstacle, pos: Vec3) -> Option<(Vec3, f32)> {
     let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
     let from_trunk = side.length();
     match o.shape {
-        Shape::Solid => None,
+        Shape::Solid | Shape::Block { .. } => None,
         Shape::Conifer => {
             let base = foot + CONIFER_BASE * height;
             let tall = o.top - base;
@@ -103,7 +103,8 @@ fn crown(o: &Obstacle, pos: Vec3) -> Option<(Vec3, f32)> {
 fn trunk(o: &Obstacle, pos: Vec3) -> Option<(Vec3, f32)> {
     let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
     let thick = TRUNK * (o.top - o.pos.y);
-    (o.shape != Shape::Solid && pos.y < o.top).then(|| (side.normalize_or(Vec3::X), side.length() - thick))
+    let tree = matches!(o.shape, Shape::Conifer | Shape::Broadleaf);
+    (tree && pos.y < o.top).then(|| (side.normalize_or(Vec3::X), side.length() - thick))
 }
 
 /// What a tree does to an aircraft that is against it.

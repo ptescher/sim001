@@ -14,3 +14,19 @@ launch_heading=250
 tree_min_m=6
 tree_max_m=14
 conifer_fraction=0.4
+# What OpenStreetMap has wrong or leaves out: osm.<way or relation>=<key>=<value>.
+# The Gateview towers beside Albany Hill have 15 storeys, on a deck of two.
+osm.435405909=building:levels=15
+osm.435405911=building:levels=15
+osm.1291386498=building:levels=2
+# The marina's hotel: three storeys of rooms in four wings, and a low pavilion.
+osm.32211451=building:levels=3
+osm.32211480=building:levels=3
+osm.32211476=building:levels=3
+osm.32211466=building:levels=3
+osm.32211446=building:levels=1
+osm.32211446=roof:shape=pyramidal
+osm.13166352=building:levels=1
+# The charter yachts lie along the dock in front of the hotel; the other one is a concrete quay.
+osm.28239206=mooring=alongside
+osm.28239164=floating=no

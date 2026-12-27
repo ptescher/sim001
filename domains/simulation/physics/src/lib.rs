@@ -8,7 +8,7 @@
 //! Nothing here knows about a renderer or a particular world: the ground comes in through
 //! [`Terrain`], and the plane through `simulation_aircraft`.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use simulation_aircraft::{ActuatorCommands, AeroSurface, AircraftParams, MAX_MOTORS, StartStyle, SurfaceControl};
 use std::f32::consts::PI;
 
@@ -76,11 +76,14 @@ pub struct Obstacle {
 }
 
 /// What an obstacle is like to fly into.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Shape {
-    /// A cylinder of `radius`: a building, a pylon. Any touch is a crash.
+    /// A cylinder of `radius`: a pylon. Any touch is a crash.
     #[default]
     Solid,
+    /// A box inside `radius`, turned by `yaw` about +Y, with these half sides along its own x and z: a
+    /// building, a dock. Any touch is a crash.
+    Block { half: Vec2, yaw: f32 },
     /// A spruce: a cone of branches round a trunk. A gentle touch bounces off (see [`tree`]).
     Conifer,
     /// An aspen: a rounded crown on a bare trunk.
@@ -579,11 +582,12 @@ pub fn step(
         }
 
         // Trees and buildings.
-        if ground_clearance < 40.0 {
+        // (Towers go up to 60 m.)
+        if ground_clearance < 70.0 {
             // About half the airframe is in the twigs before they push back.
             let reach = 0.5 * p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
             for o in obstacles {
-                if o.shape != Shape::Solid {
+                if matches!(o.shape, Shape::Conifer | Shape::Broadleaf) {
                     match tree::push(o, s.pos, s.vel, reach) {
                         Ok(push) => {
                             world_force += push.accel * p.mass;
@@ -598,7 +602,17 @@ pub fn step(
                 }
                 let dx = s.pos.x - o.pos.x;
                 let dz = s.pos.z - o.pos.z;
-                if s.pos.y < o.top && s.pos.y > o.bottom && dx * dx + dz * dz < o.radius * o.radius {
+                if s.pos.y >= o.top || s.pos.y <= o.bottom || dx * dx + dz * dz >= o.radius * o.radius {
+                    continue;
+                }
+                let inside = match o.shape {
+                    Shape::Block { half, yaw } => {
+                        let (sin, cos) = yaw.sin_cos();
+                        (dx * cos - dz * sin).abs() < half.x && (dx * sin + dz * cos).abs() < half.y
+                    }
+                    _ => true,
+                };
+                if inside {
                     crash(s, "Hit an obstacle");
                     return;
                 }
@@ -719,6 +733,28 @@ mod tests {
     /// A pilot standing at the origin, facing north.
     fn pilot() -> Start {
         Start { pos: Vec3::new(-0.5, 0.0, -0.6), heading: 0.0 }
+    }
+
+    #[test]
+    fn a_long_building_is_hit_in_its_box_and_not_beside_it() {
+        let p = t1s_ranger::params();
+        // 60 m by 10 m and 50 m high, its long side turned to 30 degrees.
+        let half = Vec2::new(5.0, 30.0);
+        let yaw = std::f32::consts::FRAC_PI_6;
+        let shape = Shape::Block { half, yaw };
+        let house = Obstacle { pos: Vec3::Y * 25.0, radius: half.length(), top: 50.0, bottom: -1.0, shape };
+        let crashes = |x: f32, y: f32, z: f32| {
+            let mut s = FlightState::new(&p, &pilot());
+            s.phase = Phase::Flying;
+            s.pos = Quat::from_rotation_y(yaw) * Vec3::new(x, y, z);
+            let calm = Environment { wind: Vec3::ZERO };
+            step(&p, &mut s, &ActuatorCommands::default(), &calm, &Flat, &[house], 1.0 / 1200.0);
+            s.phase == Phase::Crashed
+        };
+        assert!(crashes(4.0, 10.0, 0.0) && crashes(-4.0, 10.0, 28.0), "inside it");
+        assert!(!crashes(7.0, 10.0, 0.0) && !crashes(-12.0, 10.0, 0.0), "beside its long wall");
+        assert!(!crashes(0.0, 10.0, 31.5), "past its end");
+        assert!(crashes(0.0, 47.0, 0.0) && !crashes(0.0, 51.0, 0.0), "up to its roof, however high");
     }
 
     /// After a crash, reset turns the plane into the hand with body rates that integrate to the

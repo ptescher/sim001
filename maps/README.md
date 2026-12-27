@@ -22,14 +22,22 @@ The launcher downloads the map packs in the background when it starts, which tak
 | Elevation | [USGS 3DEP](https://www.usgs.gov/3d-elevation-program), bare-earth lidar DEM | 1 m, resampled to 2 m | Public domain |
 | Aerial photos | [USGS/USDA NAIP](https://naip-usdaonline.hub.arcgis.com/) | 0.3 m. The pack keeps 1 m over the whole map and 0.4 m within 800 m of home | Public domain |
 | Near-infrared | NAIP band 4 | 1 m | Public domain |
-| Runway, buildings | [OpenStreetMap](https://www.openstreetmap.org/) via Overpass | vector | © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/) |
+| Runway, buildings, docks, land use | [OpenStreetMap](https://www.openstreetmap.org/) via Overpass | vector | © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/) |
 
-Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives them from the photos:
+Trees, land cover and moored boats aren't downloaded. `domains/visualization/mapbuild` derives them from the photos:
 
 - **Water:** near sea level and unvegetated, or very dark in near-infrared. Dark patches smaller than 0.5 ha are shadows and are dropped, which keeps inland lakes.
 - **Trees:** a stronger vegetation signal (NDVI) than the image's typical land, darker than it, and textured like crowns where the signal is weak. The thresholds adapt to each region, because NAIP differs a lot between states and years: Berkeley's photos are far brighter than Washington's.
 - **Paved:** neutral grey and unvegetated. Dry grass is just as unvegetated, but it's warm in hue. OSM runways and building footprints are drawn on top.
 - **Tree placement:** trees are grown on a jittered grid inside the canopy mask. They're 5.5 m apart within 700 m of home, sparser further out (the photo carries the distant forest), and capped at 60,000. Heights and the conifer share come from `map.txt`.
+- **Boats:** a slip along a floating dock has a boat if the photo is bright there, as long as the bright part is. Whether it sails is chance, the same on each build.
+
+The buildings and docks come from OpenStreetMap:
+
+- **Shape:** each outline is cut into a few boxes that follow it, so an L stays an L and a courtyard stays open. A building mapped in parts (`building:part`) is built from its parts, each with its own height.
+- **Use:** house, apartments, hotel, office, shop, warehouse or shed, from the building's tags, else from the land use around it and its size. The use decides the look and the usual height.
+- **Height:** `height` or `building:levels` if the map has them, which is rare (3% of Berkeley's buildings). The rest is a guess from the use and the size.
+- **Docks:** piers and pontoons. In a marina they float, unless they're tagged otherwise.
 
 ## Add a place
 
@@ -47,6 +55,8 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
    tree_max_m=20
    conifer_fraction=0.5
    ```
+
+   Where OpenStreetMap is wrong or says too little, put it right with lines `osm.<way or relation id>=<key>=<value>`, such as `osm.32211451=building:levels=3`. Besides OSM's own tags, `mooring=alongside` on a dock puts big boats along it instead of in slips.
 
 2. Build it:
 
@@ -77,7 +87,9 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
 | `ortho_wide.jpg`, `ortho_core.jpg` | The aerial photos (1 m and 0.4 m) |
 | `landcover.png` | One class per pixel: ground, tree, water, paved, building |
 | `trees.bin` | The trees grown from the canopy |
-| `buildings.txt`, `runway.txt` | OSM footprints as oriented boxes |
+| `buildings.txt` | The buildings as oriented boxes, with their use, roof pitch and which boxes are one building |
+| `docks.txt`, `boats.txt` | Stretches of dock and moored boats, as oriented boxes |
+| `runway.txt` | The runway, as an oriented box |
 | `console/` | The ground station's map: the photo, a height grid and the georeference |
 
 Beside `map.txt`, `preview.jpg` is a picture of the place from the air (16:9). The launcher shows it under Place, and the loading screen fills with it. It is tracked, unlike the pack. `domains/visualization/world/places/capture.sh` takes it; without one, the place has a plain tile and a plain loading screen.

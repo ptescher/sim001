@@ -6,9 +6,12 @@
 //! ArduPilot's home). Heights are metres above mean sea level.
 
 pub mod folders;
+mod town;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+pub use town::{PackBoat, PackBuilding, PackDock, Use, read_boats, read_buildings, read_docks, write_boats};
+pub use town::{write_buildings, write_docks};
 
 const EARTH_R: f64 = 6_378_137.0;
 
@@ -32,6 +35,17 @@ fn get<T: std::str::FromStr>(kv: &HashMap<String, String>, key: &str, file: &Pat
 /// The ground station's map of the place, in the pack.
 pub const CONSOLE_DIR: &str = "console";
 
+/// The `osm.ID=key=value` lines (more than one can be of the same ID).
+fn osm_tags(text: &str) -> Vec<(u64, String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (id, tag) = l.trim().strip_prefix("osm.")?.split_once('=')?;
+            let (key, value) = tag.split_once('=')?;
+            Some((id.trim().parse().ok()?, key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
 /// The hand-edited site description.
 #[derive(Clone, Debug)]
 pub struct MapConfig {
@@ -47,6 +61,9 @@ pub struct MapConfig {
     pub tree_min_m: f32,
     pub tree_max_m: f32,
     pub conifer_fraction: f32,
+    /// What OpenStreetMap has wrong or leaves out: `osm.ID=key=value` gives the way or relation ID
+    /// that tag.
+    pub osm_tags: Vec<(u64, String, String)>,
 }
 
 impl MapConfig {
@@ -68,6 +85,7 @@ impl MapConfig {
             tree_min_m: get(&kv, "tree_min_m", &file).unwrap_or(8.0),
             tree_max_m: get(&kv, "tree_max_m", &file).unwrap_or(20.0),
             conifer_fraction: get(&kv, "conifer_fraction", &file).unwrap_or(0.5),
+            osm_tags: osm_tags(&text),
             dir,
         })
     }
@@ -161,7 +179,8 @@ pub mod cover {
 
 /// The version of the packs: a pack of another one can't be read. Change it with what `mapbuild`
 /// writes, or how it makes it.
-const FORMAT: u32 = 1;
+/// 2: buildings that follow their outlines and have a use, docks and boats.
+const FORMAT: u32 = 2;
 
 /// The end of the stamp of a pack that `mapbuild` could not get everything for.
 pub const INCOMPLETE: &str = "-incomplete";
@@ -331,6 +350,13 @@ pub fn read_boxes(path: &Path) -> Vec<PackBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_can_put_openstreetmap_right() {
+        let text = "size_m=5000\nosm.12=building:levels=3\n# osm.13=building=no\nosm.12=building=hotel\n";
+        let tag = |k: &str, v: &str| (12, k.to_string(), v.to_string());
+        assert_eq!(osm_tags(text), [tag("building:levels", "3"), tag("building", "hotel")]);
+    }
 
     #[test]
     fn square_pixel_roundtrip() {

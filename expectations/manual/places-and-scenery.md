@@ -61,6 +61,10 @@ Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:
 
 Pick one in the launcher: it downloads the maps when it starts ([[Downloading the map of a real place]]). From a terminal, choose one with `--map NAME`. In the station, `cd domains/teleoperation/console && cargo run --release -- --station --map cypress` downloads the place, if the launcher has not done it yet. The station then starts ArduPilot with home at the pilot box of that place, and the tactical map shows its aerial photo. In `sim001_view`, use `--map NAME` so the scenery matches the real field. See [[Watching a real plane]].
 
+The buildings follow their outlines on OpenStreetMap, and look like what they are: houses with pitched roofs, blocks of flats, offices, shops and warehouses. Their roofs have the colours of the aerial photo. OpenStreetMap has the height of few buildings, so most heights are a guess from the kind and size of the building.
+
+At Berkeley, the marina is full: about 900 sailing boats, motor boats and yachts lie at the docks, each where the aerial photo shows one. The hotel beside them has its four wings of rooms with balconies. The buildings, the docks, the boats and their masts are all solid for the drone. You can fly under a pier that stands on piles.
+
 To add a place, see `maps/README.md` in the repository. It has the data, the licenses and the steps.
 
 ## Wind and weather
