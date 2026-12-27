@@ -9587,6 +9587,7 @@ dependencies = [
  "sim001_cli",
  "suite_budget",
  "teleoperation_core",
+ "visualization_mappack",
  "visualization_world",
 ]
 

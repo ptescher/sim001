@@ -10,7 +10,7 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, HAND_FLOWN, Launcher, Target, TowersPlace, TowersSeat};
+use crate::app::{self, HAND_FLOWN, Launcher, Pack, Target, TowersPlace, TowersSeat};
 use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
+use visualization_mappack::folders;
 
 /// The process exit code once the run is over (0 when everything that could run passed).
 pub static EXIT: AtomicI32 = AtomicI32::new(0);
@@ -65,6 +66,7 @@ const STATES: &[&str] = &[
     "the seat of the started game",
     "the place of the started game",
     "the controls file",
+    "the real places",
 ];
 
 /// The choices that only TOWERS shows.
@@ -88,6 +90,7 @@ const ARRANGED: &[&str] = &[
     "the program in the log",
     "the program",
     "the controls file",
+    "the real places",
 ];
 
 /// The choices a step can set.
@@ -104,6 +107,7 @@ const SETTABLE: &[&str] = &[
 ];
 
 const EVENTS: &[&str] = &[
+    "the launcher starts",
     "the pilot launches",
     "the pilot stops the program",
     "the pilot sets up the controller",
@@ -158,6 +162,8 @@ struct Seen {
     /// The job's title, command line and whether it still runs.
     job: Option<(String, String, bool)>,
     mapped: bool,
+    /// Each real place, and whether it can be flown.
+    packs: Vec<(String, Pack)>,
 }
 
 impl Seen {
@@ -176,6 +182,7 @@ impl Seen {
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
+            packs: l.packs(),
             log_open: l.log_open,
             places: l.place_tiles().into_iter().map(|t| t.name).collect(),
         }
@@ -298,6 +305,16 @@ impl Seen {
             }
             "the drone cameras of the started game" => s(if self.has("--no-cameras") { "off" } else { "on" }),
             "the ray tracing of the started program" => s(if self.has("--raytrace") { "on" } else { "off" }),
+            "the real places" => {
+                let all = |p: Pack| !self.packs.is_empty() && self.packs.iter().all(|(_, q)| *q == p);
+                match [(Pack::Missing, "missing"), (Pack::Downloading, "downloading"), (Pack::Ready, "ready")]
+                    .into_iter()
+                    .find(|(p, _)| all(*p))
+                {
+                    Some((_, name)) => s(name),
+                    None => Err(format!("the real places differ: {:?}", self.packs)),
+                }
+            }
             "the controls file" => s(if self.mapped { "mapped" } else { "missing" }),
             other => Err(format!("can't observe {other}")),
         }
@@ -372,6 +389,28 @@ impl LauncherDriver {
 
     fn controls_cfg() -> PathBuf {
         layout().data.join("controls.cfg")
+    }
+
+    /// Has the real places downloaded, as far as the launcher looks (the stamp of each pack), or not.
+    /// A download that runs is ended.
+    fn put_places(&self, there: bool) -> Result<(), String> {
+        self.call(move |l, _, cx| {
+            l.stop_fetch();
+            let maps = layout().home.join("maps");
+            for (name, _) in l.packs() {
+                let pack = folders::pack_dir(&name);
+                let _ = std::fs::remove_dir_all(&pack);
+                if there {
+                    let stamp = visualization_mappack::source_stamp(&maps, &name).map_err(|e| e.to_string())?;
+                    std::fs::create_dir_all(&pack)
+                        .and_then(|()| std::fs::write(pack.join("pack.txt"), format!("source={stamp}\n")))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            l.look_for_places();
+            cx.notify();
+            Ok(())
+        })?
     }
 
     /// The radio wizard's controls.cfg: the example's mapping, a TX15 in joystick mode.
@@ -453,6 +492,7 @@ impl Driver for LauncherDriver {
             l.reset();
             cx.notify();
         })?;
+        self.put_places(true)?;
         std::thread::sleep(SETTLE);
         Ok(())
     }
@@ -489,6 +529,15 @@ impl Driver for LauncherDriver {
                     cx.notify();
                 })
             }
+            "the real places" => {
+                self.put_places(want == "ready")?;
+                if want == "downloading" {
+                    self.call(|l, _, _| l.fetch_places())?;
+                }
+                self.until(&format!("the real places to be {want}"), |s| {
+                    s.read("the real places").is_ok_and(|v| text(&v) == want)
+                })
+            }
             // What runs: a fresh launcher runs nothing; a program is started as a person would.
             "the program" | "the program in the log" | "the launch button" => {
                 let now = self.seen()?;
@@ -518,6 +567,8 @@ impl Driver for LauncherDriver {
 
     fn perform(&mut self, event: &Event) -> Result<(), String> {
         match event.text.to_lowercase().as_str() {
+            // What the launcher does as it opens its window (`Launcher::new`).
+            "the launcher starts" => self.call(|l, _, _| l.fetch_places()),
             // The log slides up as the program starts: let it, before the screenshot.
             "the pilot launches" => self.click_button("launch".into()).map(|()| std::thread::sleep(SLIDE)),
             // A program that does not leave on Ctrl-C is ended after 3 s (`Job::poll`).
@@ -580,6 +631,8 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         Ok(a) => a.with_coverage(),
         Err(e) => {
             eprint!("{e}");
+            // The launcher has started its download already.
+            let _ = window.update(cx, |l, _, _| l.shutdown());
             std::process::exit(1);
         }
     };

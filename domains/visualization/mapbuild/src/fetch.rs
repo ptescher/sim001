@@ -40,7 +40,11 @@ fn cached(key: &str, fetch: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<
     }
     let b = fetch()?;
     if let Some(p) = path {
-        std::fs::write(p, &b).ok();
+        // Whole or not at all: another mapbuild may read it, and this one may be stopped.
+        let part = p.with_extension(std::process::id().to_string());
+        if std::fs::write(&part, &b).is_ok() {
+            std::fs::rename(&part, p).ok();
+        }
     }
     Ok(b)
 }

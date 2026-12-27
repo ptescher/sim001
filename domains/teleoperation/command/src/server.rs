@@ -78,26 +78,20 @@ fn view_place(rules: &Rules) -> Vec<String> {
 
 /// Where the picture of the place under the map is kept: each place has its own.
 pub fn map_dir(rules: &Rules) -> PathBuf {
-    match rules.place {
-        Ground::Valley => crate::ground::assets_dir(),
-        Ground::Alpine => crate::ground::assets_dir().join(rules.place_name()),
-    }
+    crate::ground::assets_dir().join(rules.place_name())
 }
 
 /// `towers_view`'s arguments to export the picture of the place into `dir`.
 fn export_args(dir: &Path, rules: &Rules) -> Vec<String> {
-    let mut args = vec!["--export-map".to_string(), dir.display().to_string()];
+    let mut args = vec!["--export-map".to_string(), dir.display().to_string(), "--if-changed".into()];
     args.extend(view_place(rules));
     args
 }
 
-/// Makes the map's picture of the valley if there is none yet (`towers_view --export-map`: it is
+/// Makes the map's picture of the place, if there is none of today's world yet (`towers_view --export-map`: it is
 /// drawn from the 3D view's own world, so that it is the ground of the game). Needs the view built.
 pub fn ensure_map(rules: &Rules) -> Result<(), String> {
     let dir = map_dir(rules);
-    if dir.join("terrain_map.png").exists() && dir.join("terrain_map.txt").exists() {
-        return Ok(());
-    }
     let _ = std::fs::create_dir_all(&dir);
     let ok = Command::new(place().program("towers_view").0)
         .args(export_args(&dir, rules))
@@ -321,11 +315,12 @@ mod place_tests {
     #[test]
     fn each_place_has_its_own_picture_under_the_map() {
         let dir = |p| map_dir(&game_rules(Some(p), Some(1)).unwrap());
-        assert_eq!(dir("valley"), crate::ground::assets_dir());
+        assert_eq!(dir("valley"), crate::ground::assets_dir().join("valley"));
         assert_eq!(dir("alpine"), crate::ground::assets_dir().join("alpine"));
         assert_eq!(dir("alpine-winter"), crate::ground::assets_dir().join("alpine-winter"));
         let args = export_args(&dir("alpine-winter"), &game_rules(Some("alpine-winter"), Some(1)).unwrap());
         assert!(args.windows(2).any(|w| w[0] == "--place" && w[1] == "alpine-winter"), "{args:?}");
+        assert!(args.contains(&"--if-changed".to_string()), "{args:?}");
     }
 }
 

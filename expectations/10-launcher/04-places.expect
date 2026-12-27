@@ -1,0 +1,42 @@
+Feature: Downloading the real places
+  CYPRESS and BERKELEY are real places, made from public maps and aerial photos. They are not in
+  the app: the launcher downloads them when it starts, about 150 MB the first time. You can fly in
+  the Alpine Valley, or play a game of Towers, while they download. The name of a place under its
+  picture says DOWNLOADING until you can fly there.
+
+  The launcher downloads a place once, and again only when a new version of SIM001 changes it. On
+  macOS the places are in `~/Library/Application Support/SIM001/maps`, and what was downloaded to
+  make them is in `~/Library/Caches/SIM001/maps`. You can delete both folders: the launcher
+  downloads the places again.
+
+  Expectation: The launcher downloads the real places when it starts
+    Given the real places are missing
+    When the launcher starts
+    Then the real places are downloading
+
+  Expectation: LAUNCH waits for a place that is still downloading
+    Overrides: LAUNCH starts the program, and becomes STOP
+    Overrides: LAUNCH starts the station with ArduPilot
+    The log slides up, and says so. Click LAUNCH again when the place is there.
+
+    Given the real places are downloading
+    And the launch target is GROUND STATION
+    And the flight controller choice is WITH ARDUPILOT
+    And the place choice is CYPRESS
+    When the pilot launches
+    Then the program is idle
+    And the program in the log is nothing
+
+  Expectation: LAUNCH downloads a place that is missing
+    Overrides: LAUNCH starts the program, and becomes STOP
+    Overrides: LAUNCH starts the station with ArduPilot
+    If a download failed, for example with no network, LAUNCH tries it again.
+
+    Given the real places are missing
+    And the launch target is GROUND STATION
+    And the flight controller choice is WITH ARDUPILOT
+    And the place choice is CYPRESS
+    When the pilot launches
+    Then the real places are downloading
+    And the program is idle
+    And the program in the log is nothing

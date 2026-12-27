@@ -75,11 +75,11 @@ pub fn alpine() -> bool {
     real().is_none() && arena().is_none()
 }
 
-/// Loads a real place from `maps/<name>/build`. Call once, before anything asks about the
+/// Loads the real place `maps/<name>` from its pack. Call once, before anything asks about the
 /// ground; without it the sim flies the Alpine Valley.
 pub fn load_site(maps_dir: &std::path::Path, name: &str) -> Result<(), String> {
     let dir = maps_dir.join(name);
-    let site = RealSite::load(&dir.join("build"))?;
+    let site = RealSite::load(&visualization_mappack::folders::pack_dir(name))?;
     SITE.set(Some(site)).map_err(|_| "a site is already loaded".to_string())?;
     let _ = MAP_DIR.set(dir);
     Ok(())

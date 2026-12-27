@@ -47,6 +47,7 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `SIM001_MISSION_FILE` | The file that SAVE and LOAD of the console use. The default is `mission.wpl` in the folder that the station started in. |
 | `SIM001_TREE_FRAC` | The share of the forest to draw, for example `0.5` |
 | `SIM001_HOME`, `SIM001_BIN`, `SIM001_DATA` | Where the maps, the programs and your settings are. The app bundle sets them. |
+| `SIM001_MAPS` | A folder for the downloaded real places, in place of the usual one. See [[Downloading the real places]]. |
 
 ## Files
 
