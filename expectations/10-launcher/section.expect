@@ -49,6 +49,10 @@ Vocabulary:
   State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
     Set: click the picture of {value} under Place
     Shows: the picture of {value} has a green frame
+  # The map pack of a real place (the tests have the pack of Cypress from the start).
+  State: the Berkeley map is missing | downloaded
+    Shows: missing: the picture of BERKELEY says NOT DOWNLOADED
+    Shows: downloaded: the picture of BERKELEY has only its name
   # FLY and GROUND STATION offer a picture of each place; TOWERS offers the places a game of
   # Towers is played in: its own valley and the Alpine Valley, in summer or in winter.
   State: the place pictures are the places | the places of Towers
@@ -69,13 +73,17 @@ Vocabulary:
 
   # The program that the launcher started, as the log shows it: its name, its state, and its
   # command line in the first line of the log.
-  State: the program in the log is nothing | the simulator | the ground station | the Towers game | the radio wizard | the manual build
+  State: the program in the log is nothing | the simulator | the ground station | the Towers game | the radio wizard | the manual build | the map download
     Shows: nothing: the log says "Nothing running"
     Shows: the simulator: the name of the program in the log starts with "Simulator"
     Shows: the ground station: the name of the program in the log starts with "Ground station"
     Shows: the Towers game: the name of the program in the log starts with "Towers"
     Shows: the radio wizard: the log says "Controller setup"
     Shows: the manual build: the log says "Render the docs"
+    Shows: the map download: the name of the program in the log starts with "Map of"
+  State: the progress bar is shown | hidden
+    Shows: shown: under the name of the program, a green bar shows how much of the map you have, and the line under it says which part comes now
+    Shows: hidden: the bar is gone from the log
   State: the program is idle | running | stopped
     Shows: idle: no program runs
     Shows: running: the log says running, in green, beside the name of the program
@@ -126,6 +134,10 @@ Vocabulary:
     Say: move each stick and switch when the wizard asks. The wizard saves `controls.cfg`. Then close the sim
   Event: the pilot renders the docs
     Say: click RENDER DOCS, at the bottom right
+  Event: the map download finishes
+    Say: wait until the map is on your computer
+  Event: the map server stops for good
+    Say: wait while the launcher tries again, until it stops
   Event: the pilot closes the log
     Say: click ▾ at the top of the log
   Event: the pilot opens the log
@@ -140,6 +152,8 @@ Vocabulary:
     And the place choice is ALPINE VALLEY
     And the place pictures are the places
     And the ray tracing choice is off
+    And the Berkeley map is missing
+    And the progress bar is hidden
     And the program in the log is nothing
     And the program is idle
     And the launch button is LAUNCH

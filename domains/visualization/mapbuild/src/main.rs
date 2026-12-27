@@ -5,15 +5,17 @@
 //! Reads `maps/<name>/map.txt`, downloads USGS 3DEP lidar elevation, USGS NAIP imagery (colour
 //! and near-infrared) and OpenStreetMap runways/buildings, and writes `maps/<name>/build/`:
 //! `height.f32`, `ortho_wide.jpg`, `ortho_core.jpg`, `landcover.png`, `trees.bin`,
-//! `buildings.txt`, `runway.txt`, `pack.txt`, plus the ground station's map in
-//! `domains/teleoperation/console/assets/<name>/`. Trees are grown where the photo shows canopy.
+//! `buildings.txt`, `runway.txt`, the ground station's map in `console/`, and `pack.txt` last. Trees
+//! are grown where the photo shows canopy. The launcher runs it when a map is missing: there the pack
+//! goes to the user's data folder (`SIM001_DATA`). What is downloaded is kept in `build/cache/`, so a
+//! run that stopped goes on from there.
 
 mod fetch;
 
-use fetch::{Mosaic, Request};
+use fetch::{Downloader, Mosaic, Progress, Request};
 use image::{GrayImage, RgbImage};
-use std::path::{Path, PathBuf};
-use visualization_mappack::{self as mappack, MapConfig, PackBox, PackMeta, PackTree, Square, cover};
+use std::path::Path;
+use visualization_mappack::{self as mappack, Dirs, MapConfig, PackBox, PackMeta, PackTree, Square, cover};
 
 /// Elevation grid spacing, wide photo and core photo resolutions (m/px), core size (m).
 const HEIGHT_M: f32 = 2.0;
@@ -29,19 +31,19 @@ fn main() {
         eprintln!("usage: mapbuild <map name>   (a directory in maps/ with a map.txt)");
         std::process::exit(2);
     };
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().expect("repo root");
-    if let Err(e) = build(&root, name) {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).expect("the checkout");
+    if let Err(e) = build(&Dirs::from_env(checkout), name) {
         eprintln!("mapbuild: {e}");
+        eprintln!("What is downloaded is kept: start it again to go on from there.");
         std::process::exit(1);
     }
 }
 
-fn build(root: &Path, name: &str) -> Result<(), String> {
+fn build(dirs: &Dirs, name: &str) -> Result<(), String> {
     let t0 = std::time::Instant::now();
-    let cfg = MapConfig::load(&root.join("maps"), name)?;
-    let out = cfg.build_dir();
+    let cfg = MapConfig::load(&dirs.home.join("maps"), name)?;
+    let out = dirs.build_dir(name);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    fetch::set_cache(out.join("cache"));
     let geo = cfg.geo();
     println!(
         "{}: {:.0} m square around {:.5}, {:.5}; home {:.5}, {:.5}",
@@ -67,16 +69,19 @@ fn build(root: &Path, name: &str) -> Result<(), String> {
         Request { lat0, lat1, lon0, lon1, m_per_px: m as f64 }
     };
 
-    println!("downloading");
-    let dem = fetch::dem(&bbox(&height_sq, HEIGHT_M))?;
-    let wide_rgb = fetch::naip(&bbox(&wide_sq, WIDE_M), false)?;
-    let wide_nir = fetch::naip(&bbox(&wide_sq, WIDE_M), true)?;
-    let core_rgb = fetch::naip(&bbox(&core_sq, CORE_M), false)?;
+    let (dem_box, wide_box, core_box) = (bbox(&height_sq, HEIGHT_M), bbox(&wide_sq, WIDE_M), bbox(&core_sq, CORE_M));
+    // The wide photo twice (colour and near-infrared), and OpenStreetMap.
+    let tiles = fetch::tiles(&dem_box, true) + 2 * fetch::tiles(&wide_box, false) + fetch::tiles(&core_box, false) + 1;
+    let net = Downloader::new(out.join("cache"), Progress::new(tiles));
+    let dem = net.dem(&dem_box)?;
+    let wide_rgb = net.naip(&wide_box, false)?;
+    let wide_nir = net.naip(&wide_box, true)?;
+    let core_rgb = net.naip(&core_box, false)?;
     let (lat0, lon0) =
         geo.to_ll((wide_sq.centre_n - wide_sq.size_m * 0.5) as f64, (wide_sq.centre_e - wide_sq.size_m * 0.5) as f64);
     let (lat1, lon1) =
         geo.to_ll((wide_sq.centre_n + wide_sq.size_m * 0.5) as f64, (wide_sq.centre_e + wide_sq.size_m * 0.5) as f64);
-    let osm = match fetch::osm(lat0, lon0, lat1, lon1) {
+    let osm = match net.osm(lat0, lon0, lat1, lon1) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("  OpenStreetMap unavailable ({e}); continuing without runway/buildings");
@@ -85,7 +90,7 @@ fn build(root: &Path, name: &str) -> Result<(), String> {
     };
     println!("  OpenStreetMap: {} features", osm.len());
 
-    println!("processing");
+    net.progress.processing();
     // Elevation onto the metric grid.
     let heights = resample(&height_sq, |n, e| {
         let (lat, lon) = geo.to_ll(n as f64, e as f64);
@@ -220,15 +225,9 @@ fn build(root: &Path, name: &str) -> Result<(), String> {
             "Elevation: USGS 3DEP. Imagery: USGS/USDA NAIP. Runway and buildings: (c) OpenStreetMap contributors, ODbL."
                 .into(),
     };
+    write_gcs_assets(&out.join(mappack::CONSOLE_DIR), &meta, &wide, &height_at, runways.first())?;
+    // Last: a pack with it is all there (`mappack::is_built`).
     meta.write(&out).map_err(|e| e.to_string())?;
-
-    write_gcs_assets(
-        &root.join("domains/teleoperation/console/assets").join(name),
-        &meta,
-        &wide,
-        &height_at,
-        runways.first(),
-    )?;
     println!("done in {:.0} s: {}", t0.elapsed().as_secs_f32(), out.display());
     Ok(())
 }

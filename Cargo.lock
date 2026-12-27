@@ -8884,6 +8884,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_pads",
  "visualization_sound",
 ]
@@ -9589,6 +9590,7 @@ dependencies = [
  "sim001_cli",
  "suite_budget",
  "teleoperation_core",
+ "visualization_mappack",
 ]
 
 [[package]]
@@ -10435,6 +10437,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_telemetry",
 ]
 
