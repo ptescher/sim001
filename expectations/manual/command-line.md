@@ -10,6 +10,7 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `--aircraft t1s-ranger` | The plain T1-S Ranger, with no flight controller |
 | `--aircraft seeker3` | The DeepSpace Seeker 3 quadcopter, with its own ArduPilot |
 | `--aircraft air65` | The BETAFPV Air65 II whoop, with the flight modes of Betaflight and no ArduPilot |
+| `--aircraft seeker3-betaflight` | The DeepSpace Seeker 3 on Betaflight, with a 4S 850 mAh battery and no ArduPilot |
 | `--raytrace` | Ray-traced shadows, global illumination and reflections |
 | `--map NAME` | A real place: `cypress` or `berkeley` |
 | `--fullscreen` | Start in borderless full screen |

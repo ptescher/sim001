@@ -58,6 +58,7 @@ pub fn params() -> AircraftParams {
         lift: true,
         // The two props turn opposite ways.
         reaction: -side * 0.012,
+        rotor_inertia: 0.0,
         tip_speed: 90.0,
     };
     let rear = MotorSpec {
@@ -73,6 +74,7 @@ pub fn params() -> AircraftParams {
         tilt: None,
         lift: true,
         reaction: -0.012,
+        rotor_inertia: 0.0,
         tip_speed: 85.0,
     };
     p.motors = vec![wing_motor(-1.0, MOTOR_LEFT, TILT_LEFT), wing_motor(1.0, MOTOR_RIGHT, TILT_RIGHT), rear];

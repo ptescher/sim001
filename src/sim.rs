@@ -270,7 +270,7 @@ fn expo(x: f32, e: f32) -> f32 {
     e * x * x * x + (1.0 - e) * x
 }
 
-/// Where the aircraft starts: a plane beside the pilot, and a whoop on the ground nearly 3 m in
+/// Where the aircraft starts: a plane beside the pilot, and a quad on Betaflight on the ground nearly 3 m in
 /// front, where the pilot sees it without looking at their feet.
 fn start(params: &AircraftParams) -> simulation_physics::Start {
     let mut start = terrain::start();
@@ -379,7 +379,7 @@ impl SimCore {
             high_rates: true,
             diff_thrust: true,
             // The breeze of the field would carry a 25 g whoop away: it starts in still air.
-            wind: if params.betaflight.is_some() {
+            wind: if params.whoop {
                 WindSettings { speed: 0.0, from_dir: 20.0f32.to_radians(), turbulence: 0.0 }
             } else {
                 WindSettings { speed: 3.0, from_dir: 20.0f32.to_radians(), turbulence: 0.3 }
@@ -514,7 +514,7 @@ impl SimCore {
         self.throttle_first = false;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
         self.armed = false;
-        // A whoop's battery lasts minutes: each flight starts on a fresh one.
+        // The battery of a small quadcopter lasts minutes: each flight starts on a fresh one.
         if self.params.betaflight.is_some() {
             self.state.recharge();
         }
@@ -1383,6 +1383,157 @@ mod tests {
             assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
         }
         assert!((4.0..5.0).contains(&(t / 60.0)), "the battery lasts {:.1} minutes", t / 60.0);
+    }
+
+    /// The Seeker 3 on Betaflight in level flight, 100 m up.
+    fn seeker_in_the_air() -> SimCore {
+        let params = (simulation_aircraft::find("seeker3-betaflight").expect("the Seeker 3 is a plane").params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        c.wind = WindSettings { speed: 0.0, from_dir: 0.0, turbulence: 0.0 };
+        c.set_arm_switch(true);
+        run(&mut c, 0.1);
+        c.state.pos.y += 100.0;
+        c.sticks.throttle = 0.32;
+        run(&mut c, 0.5);
+        c
+    }
+
+    /// Flies the Seeker 3 until its battery is empty: the minutes, and the average current (A).
+    /// `flight` gives the pitch stick, and whether the throttle is full, at a time.
+    fn seeker_battery(flight: impl Fn(f32) -> (f32, bool)) -> (f32, f32) {
+        let mut c = seeker_in_the_air();
+        let (height, dt) = (c.state.pos.y, 1.0 / 600.0);
+        let (mut t, mut trim) = (0.0f32, 0.35f32);
+        while t < 1800.0 && c.state.used_mah < c.params.battery_capacity_mah {
+            let (pitch, full) = flight(t);
+            let climb = (0.5 * (height - c.state.pos.y)).clamp(-4.0, 4.0) - c.state.vel.y;
+            if !full {
+                trim = (trim + 0.1 * climb * dt).clamp(0.1, 0.9);
+            }
+            c.sticks.pitch = pitch;
+            c.sticks.throttle = if full { 1.0 } else { (trim + 0.08 * climb).clamp(0.0, 1.0) };
+            c.sticks.yaw = 0.3;
+            c.step_standalone(dt);
+            t += dt;
+            assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
+        }
+        (t / 60.0, c.state.used_mah * 3.6 / t)
+    }
+
+    /// Oscar Liang's review, on a 4S 850 mAh LiPo: 6 to 7 A and about 7 minutes in a gentle cruise,
+    /// and 4 to 5 minutes of aggressive freestyle.
+    #[test]
+    fn a_seeker_battery_lasts_as_long_as_the_real_one() {
+        let (cruise, amps) = seeker_battery(|_| (-0.5, false));
+        println!("cruise: {cruise:.1} min at {amps:.1} A");
+        assert!((6.0..7.0).contains(&amps) && (6.8..8.5).contains(&cruise), "cruise {cruise:.1} min at {amps:.1} A");
+        // Every 10 s: hover 2 s, cruise 4 s, go fast 3 s, and a punch-out of 1 s.
+        let (freestyle, amps) = seeker_battery(|t| match t % 10.0 {
+            0.0..2.0 => (0.0, false),
+            2.0..6.0 => (-0.5, false),
+            6.0..9.0 => (-0.85, false),
+            _ => (0.0, true),
+        });
+        println!("freestyle: {freestyle:.1} min at {amps:.1} A");
+        assert!((4.0..5.0).contains(&freestyle), "freestyle {freestyle:.1} min at {amps:.1} A");
+    }
+
+    /// The same review: about 150 km/h in calm air. In ACRO at full throttle, leaned as far as
+    /// holds the height.
+    #[test]
+    fn the_seeker_tops_out_at_about_150_km_per_hour() {
+        let mut c = seeker_in_the_air();
+        c.apply(&crate::replay::Input::Mode(FlightMode::Acro));
+        let (height, mut trim, mut best) = (c.state.pos.y, 65.0f32, 0.0f32);
+        let dt = 1.0 / 600.0;
+        for _ in 0..(15.0 / dt) as usize {
+            let climb = (0.5 * (height - c.state.pos.y)).clamp(-5.0, 5.0) - c.state.vel.y;
+            trim = (trim - 2.0 * climb * dt).clamp(40.0, 85.0);
+            let want = (trim - 2.0 * climb).clamp(30.0, 88.0);
+            let nose = c.state.rot * Vec3::NEG_Z;
+            let lean = -nose.y.asin().to_degrees();
+            c.sticks.pitch = (0.05 * (lean - want)).clamp(-1.0, 1.0);
+            c.sticks.throttle = 1.0;
+            c.step_standalone(dt);
+            if (c.state.vel.y).abs() < 1.0 {
+                best = best.max(c.state.vel.length() * 3.6);
+            }
+        }
+        println!("top speed {best:.0} km/h, lean {trim:.0}");
+        assert!((140.0..160.0).contains(&best), "top speed {best:.0} km/h");
+    }
+
+    /// It hovers at about a third of the throttle, stands on its feet in the field's breeze, and
+    /// lies on its battery upside down, where it cannot fly from.
+    #[test]
+    fn the_seeker_stands_in_the_breeze_and_hovers_at_a_third() {
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        assert!(c.wind.speed > 0.0, "the whoop's still air is not for it");
+        let from = c.state.pos;
+        run(&mut c, 3.0);
+        let (moved, up) = (c.state.pos - from, c.state.rot * Vec3::Y);
+        assert!(moved.length() < 0.005 && up.y > 0.999 && c.state.on_ground, "it stays where it is put: {moved}, {up}");
+        let mut c = seeker_in_the_air();
+        c.sticks.throttle = 0.32;
+        run(&mut c, 2.0);
+        assert!(c.state.vel.y.abs() < 3.0, "{:.1} m/s", c.state.vel.y);
+        c.set_arm_switch(false);
+        c.state.pos.y = terrain::ground_height(c.state.pos.x, c.state.pos.z) + 0.06;
+        (c.state.vel, c.state.omega) = (Vec3::ZERO, Vec3::ZERO);
+        c.state.rot = bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+        run(&mut c, 2.0);
+        let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
+        assert!(above > 0.02 && c.is_down(), "it lies on its battery: {above:.3} m");
+    }
+
+    /// The manual's first flight, in the field's breeze: off its feet at 60 % throttle, a lean, level
+    /// again, down to a gentle landing on its feet, and off.
+    #[test]
+    fn the_seeker_flies_the_first_flight_of_the_manual() {
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        c.set_arm_switch(true);
+        run(&mut c, 0.5);
+        assert!(c.armed && c.state.on_ground, "it idles on its feet");
+        c.sticks.throttle = 0.6;
+        run(&mut c, 1.0);
+        assert!(c.state.phase == Phase::Flying && c.state.vel.y > 3.0, "it climbs: {:.1} m/s", c.state.vel.y);
+        c.sticks.roll = -0.5;
+        run(&mut c, 0.6);
+        assert!(attitude(&c).0 < -20.0, "it leans to the left: {:.0}", attitude(&c).0);
+        c.sticks.roll = 0.0;
+        run(&mut c, 0.6);
+        assert!(attitude(&c).0.abs() < 3.0, "it is level again: {:.0}", attitude(&c).0);
+        for _ in 0..60 * 600 {
+            let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
+            let sink = -(0.5 * above).clamp(0.4, 4.0);
+            c.sticks.throttle = (0.31 + 0.1 * (sink - c.state.vel.y)).clamp(0.0, 1.0);
+            // Against the breeze, as a pilot does: it touches down without going sideways.
+            let (v, heading) = (c.state.vel, attitude(&c).2);
+            let (sin, cos) = heading.sin_cos();
+            c.sticks.roll = (-0.15 * (v.x * cos + v.z * sin)).clamp(-0.5, 0.5);
+            c.sticks.pitch = (0.15 * (v.x * sin - v.z * cos)).clamp(-0.5, 0.5);
+            c.step_standalone(1.0 / 600.0);
+            if c.state.on_ground {
+                break;
+            }
+        }
+        c.sticks = Sticks::default();
+        run(&mut c, 1.0);
+        c.set_arm_switch(false);
+        run(&mut c, 1.0);
+        let up = c.state.rot * Vec3::Y;
+        assert!(c.state.phase == Phase::Flying && c.state.on_ground && up.y > 0.95, "{} {up}", c.state.crash_reason);
+    }
+
+    /// The yaw stick turns the nose the way it points, with the props turning out too.
+    #[test]
+    fn the_seeker_turns_with_the_yaw_stick() {
+        let mut c = seeker_in_the_air();
+        c.sticks.yaw = 0.5;
+        run(&mut c, 0.5);
+        assert!(c.state.omega.y < -1.0, "nose to the right: {:.1} rad/s", c.state.omega.y);
     }
 
     /// Every flight of a whoop starts on a fresh battery. A T1-S keeps its battery: V changes it.

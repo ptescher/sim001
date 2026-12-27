@@ -270,6 +270,17 @@ mod tests {
         }
     }
 
+    /// On Betaflight the Seeker 3 has the whoop's switches, all of them the pilot's own.
+    #[test]
+    fn the_seeker_on_betaflight_has_the_whoops_switches() {
+        let m = model("seeker3-betaflight");
+        let channels = [5, 6, 7, 8].map(|c| mixes(&m, c)[0].clone());
+        assert_eq!(
+            channels.each_ref().map(|(src, weight, _)| (src.as_str(), *weight)),
+            [("SA", 100), ("SB", 100), ("SC", 100), ("SD", 100)]
+        );
+    }
+
     #[test]
     fn a_model_on_the_card_keeps_its_sticks_and_gets_the_screens() {
         let card = std::env::temp_dir().join(format!("tx15-{}", std::process::id()));
@@ -291,7 +302,7 @@ mod tests {
         // The others took the free numbers, and a second time changes nothing.
         let files = || self::models(&card.join("MODELS")).unwrap();
         let first = files();
-        assert_eq!(first.len(), 5);
+        assert_eq!(first.len(), 6);
         assert!(first.iter().all(|(p, _)| number(p).is_some()));
         install(&edgetx(), &card, &names).unwrap();
         assert_eq!(files(), first);

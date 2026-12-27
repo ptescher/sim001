@@ -43,6 +43,7 @@ pub fn params() -> AircraftParams {
             tilt: None,
             lift: true,
             reaction: if ccw { -0.0035 } else { 0.0035 },
+            rotor_inertia: 0.0,
             tip_speed: 88.0,
         })
         .collect();
@@ -73,7 +74,9 @@ pub fn params() -> AircraftParams {
         battery_resistance: 0.03,
         start: StartStyle::Ground { rest_height: -BOTTOM },
         flight_controller: false,
+        whoop: true,
         betaflight: Some(Betaflight {
+            name: "air65",
             angle_limit: 60f32.to_radians(),
             rate_centre: 70f32.to_radians(),
             rate_max: 670f32.to_radians(),

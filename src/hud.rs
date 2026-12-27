@@ -46,8 +46,8 @@ CONTROLS (keyboard)
   Shift / Ctrl     throttle up / down   1-5 = 20..100%   0 = cut
   Space            hand launch (or hold throttle >55%)
   R                reset to hand        V  fresh battery
-  M                flight mode (MANUAL / ANGLE / ACRO; the whoop: ANGLE / HORIZON / ACRO)
-  B                the whoop: arm / disarm (with the throttle closed)
+  M                flight mode (MANUAL / ANGLE / ACRO; on Betaflight: ANGLE / HORIZON / ACRO)
+  B                on Betaflight: arm / disarm (with the throttle closed)
   L                low/high rates       X  differential thrust
   C                camera (LOS / chase / FPV)   Z  LOS auto-zoom
   G                pylon race   T  tag   (the same key again stops the game)

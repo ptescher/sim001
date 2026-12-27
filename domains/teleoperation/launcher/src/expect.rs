@@ -272,6 +272,8 @@ impl Seen {
                 "the T1-S Ranger"
             } else if self.has("--aircraft air65") {
                 "the Air65 II"
+            } else if self.has("--aircraft seeker3-betaflight") {
+                "the Seeker 3 on Betaflight"
             } else {
                 "none"
             }),

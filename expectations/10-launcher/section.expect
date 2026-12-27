@@ -43,7 +43,7 @@ Vocabulary:
   State: the flight controller choice is WITH ARDUPILOT | WITHOUT ARDUPILOT
     Set: click {value}
     Shows: the {value} button is lit green
-  State: the hand-flown plane choice is T1-S RANGER | AIR65 II (WHOOP)
+  State: the hand-flown plane choice is T1-S RANGER | AIR65 II (WHOOP) | SEEKER 3 (BETAFLIGHT)
     Set: click {value}, with FLY and WITHOUT ARDUPILOT picked
     Shows: the {value} button is lit green
   State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
@@ -80,8 +80,9 @@ Vocabulary:
     Shows: idle: no program runs
     Shows: running: the log says running, in green, beside the name of the program
     Shows: stopped: the log says ended, in red, beside the name of the program
-  State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger | the Air65 II
+  State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger | the Air65 II | the Seeker 3 on Betaflight
     Shows: the Air65 II: the command in the first line of the log has `--aircraft air65`
+    Shows: the Seeker 3 on Betaflight: the command in the first line of the log has `--aircraft seeker3-betaflight`
     Shows: the T1-S VTOL: the command in the first line of the log has `--aircraft t1s-vtol`
     Shows: the T1-S Ranger: the command in the first line of the log has `--aircraft t1s-ranger`
   State: the sticks of the started station are through ArduPilot | direct
