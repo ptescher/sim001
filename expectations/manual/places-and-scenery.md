@@ -65,6 +65,8 @@ The buildings follow their outlines on OpenStreetMap, and look like what they ar
 
 At Berkeley, the marina is full: about 900 sailing boats, motor boats and yachts lie at the docks, each where the aerial photo shows one. The hotel beside them has its four wings of rooms with balconies. The buildings, the docks, the boats and their masts are all solid for the drone. You can fly under a pier that stands on piles.
 
+The shore of the park and the marina is a wall of boulders, as it is there. The boulders are only for the eye: what the drone lands on or hits is the bank under them. The meadow is brown, because the aerial photo was taken in the dry season.
+
 To add a place, see `maps/README.md` in the repository. It has the data, the licenses and the steps.
 
 ## Wind and weather

@@ -30,3 +30,7 @@ osm.13166352=building:levels=1
 # The charter yachts lie along the dock in front of the hotel; the other one is a concrete quay.
 osm.28239206=mooring=alongside
 osm.28239164=floating=no
+# The shore of the park and the marina is a wall of boulders; low brush grows in the park's grass.
+# <name>.<number>=<lat>,<lon>,<radius in metres>
+rocks.1=37.8695,-122.3178,900
+brush.1=37.8727,-122.3192,480

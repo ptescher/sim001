@@ -54,6 +54,7 @@ pub mod rocks;
 pub mod rooftops;
 pub mod scatter;
 pub mod scenery;
+pub mod seawall;
 pub mod sensor;
 pub mod shade;
 pub mod skylight;

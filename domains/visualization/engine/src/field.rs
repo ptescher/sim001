@@ -116,6 +116,7 @@ pub fn spawn_world(
     // ---- a real place's town and marina ----
     crate::cityscape::spawn_town(commands, meshes, materials, images);
     crate::marina::spawn_marina(commands, meshes, materials);
+    crate::seawall::spawn_seawall(commands, meshes, materials, images);
 
     // ---- the valley's buildings ----
     let houses_here = if terrain::real().is_some() { vec![] } else { terrain::buildings() };

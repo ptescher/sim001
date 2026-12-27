@@ -81,6 +81,33 @@ pub struct PackBoat {
     pub sail: bool,
 }
 
+/// Where a boulder lies, or a bush stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackSpot {
+    pub north: f32,
+    pub east: f32,
+    /// A boulder's radius, a bush's height (m).
+    pub size: f32,
+}
+
+/// One spot a line: `north east size`.
+pub fn write_spots(path: &Path, all: &[PackSpot]) -> std::io::Result<()> {
+    std::fs::write(
+        path,
+        all.iter().map(|s| format!("{:.1} {:.1} {:.2}\n", s.north, s.east, s.size)).collect::<String>(),
+    )
+}
+
+/// Empty if the pack has no such file.
+pub fn read_spots(path: &Path) -> Vec<PackSpot> {
+    let spot = |l: &str| {
+        let v: Vec<f32> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        let [north, east, size] = v[..] else { return None };
+        Some(PackSpot { north, east, size })
+    };
+    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(spot).collect()
+}
+
 fn numbers(b: &PackBox) -> String {
     format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.1}", b.north, b.east, b.length, b.width, b.height, b.heading)
 }
@@ -172,6 +199,9 @@ mod tests {
         let boats = [true, false].map(|sail| PackBoat { shape: SHAPE, sail });
         write_boats(&path, &boats).unwrap();
         assert_eq!(read_boats(&path), boats);
+        let spots = [PackSpot { north: -3.5, east: 10.0, size: 1.25 }];
+        write_spots(&path, &spots).unwrap();
+        assert_eq!(read_spots(&path), spots);
         std::fs::remove_file(path).ok();
     }
 

@@ -229,6 +229,12 @@ fn at(b: &PackBox, along: f32, across: f32) -> Point {
     (b.north + p.0, b.east + p.1)
 }
 
+/// Whether `p` is within `margin` of the box.
+pub fn covers(b: &PackBox, p: Point, margin: f32) -> bool {
+    let d = turn((p.0 - b.north, p.1 - b.east), b.heading.to_radians());
+    d.0.abs() < b.length / 2.0 + margin && d.1.abs() < b.width / 2.0 + margin
+}
+
 /// Whether two boxes overlap, seen from above.
 fn overlap(a: &PackBox, b: &PackBox) -> bool {
     let (dn, de) = (b.north - a.north, b.east - a.east);

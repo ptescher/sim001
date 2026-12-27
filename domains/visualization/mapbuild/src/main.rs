@@ -6,7 +6,7 @@
 //! and near-infrared) and OpenStreetMap runways/buildings, and writes the pack in the
 //! user's data folder (`visualization_mappack::folders`):
 //! `height.f32`, `ortho_wide.jpg`, `ortho_core.jpg`, `landcover.png`, `trees.bin`,
-//! `buildings.txt`, `docks.txt`, `boats.txt`, `runway.txt`, the ground station's map in `console/`, and `pack.txt`. Trees are
+//! `buildings.txt`, `docks.txt`, `boats.txt`, `rocks.txt`, `brush.txt`, `runway.txt`, the ground station's map in `console/`, and `pack.txt`. Trees are
 //! grown where the photo shows canopy. The launcher runs it in the background for each place that is
 //! missing or out of date. What it downloads is kept in the user's cache folder, so a run that stopped
 //! goes on from there. With `--if-changed` it leaves a pack that is up to date as it is.
@@ -15,6 +15,7 @@ mod fetch;
 mod footprint;
 mod marina;
 mod osm;
+mod shore;
 mod town;
 
 use fetch::{Downloader, Mosaic, Progress, Request};
@@ -28,6 +29,8 @@ use visualization_mappack::{
 const HEIGHT_M: f32 = 2.0;
 const WIDE_M: f32 = 1.0;
 const CORE_M: f32 = 0.4;
+/// Nothing grows this near the pilot box (m).
+const HOME_CLEAR: f32 = 45.0;
 const CORE_SIZE: f32 = 1600.0;
 /// Keep the forest within what the sim can draw.
 const MAX_TREES: usize = 60_000;
@@ -284,6 +287,25 @@ fn build(maps: &Path, name: &str) -> Result<(), String> {
     RgbImage::from_fn(lc.width(), lc.height(), |x, y| image::Rgb(palette[lc.get_pixel(x, y).0[0].min(4) as usize]))
         .save(out.join("landcover_preview.png"))
         .map_err(|e| e.to_string())?;
+
+    // The sea wall and the brush, off the docks' feet and the buildings.
+    let cover_at = |p: (f32, f32)| {
+        let (x, y) = wide_sq.to_px(p.0, p.1);
+        let at = |v: f32| (v.max(0.0) as u32).min(wide_sq.px - 1);
+        lc.get_pixel(at(x), at(y)).0[0]
+    };
+    let sea = |p: (f32, f32)| cover_at(p) == cover::WATER && height_at(p.0, p.1) < 1.5;
+    let rocks = shore::rocks(
+        &cfg.rocks,
+        |p| height_at(p.0, p.1),
+        sea,
+        |p| cover_at(p) != cover::BUILDING && !marina.docks.iter().any(|d| marina::covers(&d.shape, p, 1.0)),
+    );
+    let open = |p: (f32, f32)| cover_at(p) == cover::GROUND && height_at(p.0, p.1) > 2.0 && p.0.hypot(p.1) > HOME_CLEAR;
+    let brush = shore::brush(&cfg.brush, bright, open);
+    println!("  {} boulders, {} bushes", rocks.len(), brush.len());
+    mappack::write_spots(&out.join("rocks.txt"), &rocks).map_err(|e| e.to_string())?;
+    mappack::write_spots(&out.join("brush.txt"), &brush).map_err(|e| e.to_string())?;
 
     let trees = grow_trees(&cfg, &wide_sq, &lc, &height_at, &runways);
     println!("  {} trees", trees.len());

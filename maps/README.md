@@ -58,6 +58,8 @@ The buildings and docks come from OpenStreetMap:
 
    Where OpenStreetMap is wrong or says too little, put it right with lines `osm.<way or relation id>=<key>=<value>`, such as `osm.32211451=building:levels=3`. Besides OSM's own tags, `mooring=alongside` on a dock puts big boats along it instead of in slips.
 
+   `rocks.<number>=<lat>,<lon>,<radius>` makes the shore in that circle a wall of boulders, and `brush.<number>=...` grows low brush in its grass, where the aerial photo has dark patches. Nothing grows within 45 m of home.
+
 2. Build it:
 
    ```bash
@@ -89,6 +91,7 @@ The buildings and docks come from OpenStreetMap:
 | `trees.bin` | The trees grown from the canopy |
 | `buildings.txt` | The buildings as oriented boxes, with their use, roof pitch and which boxes are one building |
 | `docks.txt`, `boats.txt` | Stretches of dock and moored boats, as oriented boxes |
+| `rocks.txt`, `brush.txt` | The boulders of the sea wall and the bushes: position and size |
 | `runway.txt` | The runway, as an oriented box |
 | `console/` | The ground station's map: the photo, a height grid and the georeference |
 

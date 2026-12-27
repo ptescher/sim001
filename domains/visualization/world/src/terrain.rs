@@ -587,7 +587,10 @@ fn tree_at(ix: i32, iz: i32, spacing: f32, min_r: f32, max_r: f32) -> Option<Tre
 /// Young conifers and shrubs: among the trees and along the edges of the woods, thickets by the
 /// lake, and a few in the open. Deterministic, like the trees.
 pub fn undergrowth() -> Vec<Plant> {
-    if real().is_some() || arena().is_some() {
+    if let Some(r) = real() {
+        return r.brush.clone();
+    }
+    if arena().is_some() {
         return Vec::new();
     }
     let mut out = Vec::new();
