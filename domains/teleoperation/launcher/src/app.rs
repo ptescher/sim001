@@ -4,7 +4,7 @@
 //! the line along the bottom of the window shows its state when the log is down.
 
 use crate::controllers::{self, Device, Mapping, SerialRadio};
-use crate::job::{Job, layout};
+use crate::job::{Job, layout, map_built};
 use crate::theme::*;
 use gpui::{
     Animation, AnimationExt, Bounds, Context, Div, Image, ImageFormat, IntoElement, ObjectFit, Pixels, Render,
@@ -171,6 +171,11 @@ impl Choices {
         }
     }
 
+    /// The real place whose map the program needs. Towers has places of its own.
+    pub fn map_needed(&self) -> Option<&str> {
+        self.map.as_deref().filter(|_| self.target != Target::Towers)
+    }
+
     /// The sim's own arguments.
     pub fn sim_args(&self) -> Vec<String> {
         let mut a: Vec<String> = vec![];
@@ -295,6 +300,8 @@ pub struct Launcher {
     devices: Vec<Device>,
     pub mapping: Mapping,
     pub job: Option<Job>,
+    /// What LAUNCH was set to when it had to download a map first: it starts when the map is there.
+    after_map: Option<Choices>,
     notice: String,
     /// The log pane shows the program's output (`None`) or one of the log files of a run: the
     /// console's debug log, what each ArduPlane printed.
@@ -391,7 +398,7 @@ fn card(id: &'static str, title: &'static str, sub: &'static str, on: bool) -> S
 }
 
 /// A picture under Place, with its name, framed green when it is picked.
-fn tile(id: &str, name: &str, on: bool) -> Stateful<Div> {
+fn tile(id: &str, name: &str, on: bool, missing: bool) -> Stateful<Div> {
     let id: SharedString = id.to_string().into();
     let pic = match picture(&id) {
         Some(p) => img(p).w(px(176.0)).h(px(99.0)).object_fit(ObjectFit::Cover).into_any_element(),
@@ -416,7 +423,10 @@ fn tile(id: &str, name: &str, on: bool) -> Stateful<Div> {
                 .text_size(px(12.0))
                 .bg(c(if on { ACTIVE_FILL } else { CONTROL }))
                 .text_color(c(if on { GREEN } else { WHITE }))
-                .child(name.to_string()),
+                .flex()
+                .justify_between()
+                .child(name.to_string())
+                .children(missing.then(|| div().text_size(px(10.0)).text_color(c(AMBER)).child("NOT DOWNLOADED"))),
         )
         .child(recorded(id))
 }
@@ -521,6 +531,7 @@ impl Launcher {
             devices: controllers::connected(),
             mapping: controllers::mapping(),
             job: None,
+            after_map: None,
             notice: String::new(),
             log_tab: None,
             logs: vec![],
@@ -552,12 +563,29 @@ impl Launcher {
             if was && !j.running() {
                 // The wizard writes controls.cfg; a build may have changed the docs.
                 self.mapping = controllers::mapping();
+                self.map_ended();
             }
             cx.notify();
         }
     }
 
+    /// After the download of a map, the program that LAUNCH was clicked for.
+    fn map_ended(&mut self) {
+        let Some(choices) = self.after_map.take() else { return };
+        match &self.job {
+            // STOP means the program too.
+            Some(j) if j.stopping => {}
+            Some(j) if j.exit.is_some_and(|s| s.success()) => self.start(&choices),
+            Some(_) => {
+                self.notice =
+                    "The map is not complete. The parts that came are kept: click LAUNCH to go on from there.".into();
+            }
+            None => {}
+        }
+    }
+
     pub fn shutdown(&mut self) {
+        self.after_map = None;
         if let Some(j) = &mut self.job {
             j.stop();
             std::thread::sleep(Duration::from_millis(300));
@@ -629,16 +657,35 @@ impl Launcher {
         }
     }
 
+    /// LAUNCH: the map of the place first, if it is missing, then the program.
     fn launch(&mut self) {
-        let title = self.choices.title();
-        let (program, args, dir) = match self.choices.target {
-            Target::Sim => self.program("sim001", "", self.choices.sim_args()),
-            Target::Station => self.program(
-                "sim001_gcs",
-                "domains/teleoperation/console",
-                self.choices.station_args(layout().bundled()),
-            ),
-            Target::Towers => self.program("towers_app", "domains/teleoperation/command", self.choices.towers_args()),
+        let choices = self.choices.clone();
+        match choices.map_needed().filter(|m| !map_built(m)) {
+            Some(name) => {
+                let l = layout();
+                let (program, args) = match l.program("mapbuild") {
+                    Some(p) => (p, vec![name.to_string()]),
+                    None => {
+                        let args = ["run", "--release", "-p", "visualization_mapbuild", "--", name];
+                        ("cargo".to_string(), args.map(String::from).to_vec())
+                    }
+                };
+                let dir = if l.bundled() { &l.data } else { &l.home };
+                self.run(&format!("Map of {}", name.to_uppercase()), &program, args, dir.clone());
+                self.after_map = self.busy().then_some(choices);
+            }
+            None => self.start(&choices),
+        }
+    }
+
+    fn start(&mut self, choices: &Choices) {
+        let title = choices.title();
+        let (program, args, dir) = match choices.target {
+            Target::Sim => self.program("sim001", "", choices.sim_args()),
+            Target::Station => {
+                self.program("sim001_gcs", "domains/teleoperation/console", choices.station_args(layout().bundled()))
+            }
+            Target::Towers => self.program("towers_app", "domains/teleoperation/command", choices.towers_args()),
         };
         self.run(title, &program, args, dir);
     }
@@ -794,7 +841,8 @@ impl Launcher {
                 id => self.choices.map.as_deref() == id.strip_prefix("map-"),
             };
             let id = t.id.clone();
-            tiles = tiles.child(tile(&t.id, &t.name, on).on_click(cx.listener(move |this, _, _, cx| {
+            let missing = t.id.strip_prefix("map-").is_some_and(|m| m != "none" && !map_built(m));
+            tiles = tiles.child(tile(&t.id, &t.name, on, missing).on_click(cx.listener(move |this, _, _, cx| {
                 let c = &mut this.choices;
                 if let Some(p) = TowersPlace::ALL.into_iter().find(|p| p.id() == id) {
                     c.towers_place = p;
@@ -809,7 +857,13 @@ impl Launcher {
                 cx.notify();
             })));
         }
-        div().flex().flex_col().gap_1().child(note("Place")).child(tiles)
+        let missing = self.choices.map_needed().filter(|m| !map_built(m)).map(|m| {
+            note(format!(
+                "The map of {} is not on this computer yet. LAUNCH downloads it first (about 70 MB, some minutes), then starts.",
+                m.to_uppercase()
+            ))
+        });
+        div().flex().flex_col().gap_1().child(note("Place")).child(tiles).children(missing)
     }
 
     fn launch_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -992,6 +1046,27 @@ impl Launcher {
         screen("DEBUG LOG", div().flex().flex_col().gap_1().child(tabs).child(note(path)).child(out))
     }
 
+    /// How far a download is: a bar, and what it does now.
+    fn progress_bar(&self) -> Option<Div> {
+        let j = self.job.as_ref()?;
+        let (done, what) = j.progress()?;
+        let colour = if j.running() { GREEN } else { AMBER };
+        let bar = div()
+            .h(px(10.0))
+            .w_full()
+            .bg(c(CONTROL))
+            .border_1()
+            .border_color(c(BEZEL_EDGE))
+            .rounded(px(CONTROL_RADIUS))
+            .overflow_hidden()
+            .child(div().h_full().w(relative(done)).bg(c(colour)));
+        let line = row()
+            .text_size(px(12.0))
+            .child(div().text_color(c(colour)).child(format!("{:.0} %", done * 100.0)))
+            .child(div().text_color(c(WHITE)).child(what));
+        Some(div().flex().flex_col().gap_1().py_1().child(bar).child(line))
+    }
+
     fn output_panel(&self, tabs: Div) -> Div {
         let (title, status, color, lines) = match &self.job {
             None => ("Nothing running".to_string(), String::new(), GREY, vec![]),
@@ -1023,6 +1098,7 @@ impl Launcher {
                         .child(div().text_color(c(WHITE)).child(title))
                         .child(div().text_color(c(color)).child(status)),
                 )
+                .children(self.progress_bar())
                 .children((!self.notice.is_empty()).then(|| div().text_color(c(AMBER)).child(self.notice.clone())))
                 .child(out),
         )
@@ -1036,7 +1112,10 @@ impl Launcher {
             None => ("Nothing running".to_string(), GREY),
             Some(j) => match j.exit {
                 None if j.stopping => (format!("{}: stopping", j.title), AMBER),
-                None => (format!("{}: running", j.title), GREEN),
+                None => match j.progress() {
+                    Some((done, _)) => (format!("{}: {:.0} %", j.title, done * 100.0), GREEN),
+                    None => (format!("{}: running", j.title), GREEN),
+                },
                 Some(st) if st.success() => (format!("{}: finished", j.title), GREEN),
                 Some(st) => (format!("{}: ended ({st})", j.title), RED),
             },
@@ -1293,6 +1372,15 @@ mod tests {
         // A real place has no winter: its map wins.
         let c = Choices { scene: "winter", map: Some("cypress".into()), ..Choices::default() };
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--map", "cypress"]);
+    }
+
+    #[test]
+    fn towers_needs_no_map_of_a_real_place() {
+        let c = Choices { map: Some("cypress".into()), ..Choices::default() };
+        assert_eq!(c.map_needed(), Some("cypress"));
+        assert_eq!(Choices { target: Target::Sim, ..c.clone() }.map_needed(), Some("cypress"));
+        assert_eq!(Choices { target: Target::Towers, ..c }.map_needed(), None);
+        assert_eq!(Choices::default().map_needed(), None);
     }
 
     #[test]
