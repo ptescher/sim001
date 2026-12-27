@@ -1,0 +1,18 @@
+Feature: Sound
+  You hear the propellers, the wind and the crash. A propeller sounds higher when you open the
+  throttle. It also sounds higher when the plane flies toward you, and lower when the plane
+  flies away. The sound comes from the point where the view is: in [[line of sight]] a far
+  plane is quiet, and in [[FPV]] the air is loud at high speed. In a race and in tag, beeps
+  count down to GO. The sim makes no sound during a pause.
+
+  O turns the sound off and on. When it is off, the CAM line on the HUD says sound off.
+
+  Expectation: O turns the sound off
+    Given the sound is on
+    When the pilot toggles the sound
+    Then the sound is off
+
+  Expectation: O again turns the sound on
+    Given the sound is off
+    When the pilot toggles the sound
+    Then the sound is on

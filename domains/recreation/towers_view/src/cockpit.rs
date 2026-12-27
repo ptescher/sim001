@@ -20,14 +20,15 @@
 use crate::serial::{self, Radio, State};
 use bevy::prelude::*;
 use recreation_towers::seat::{Join, Mission, Sticks};
-use recreation_towers::{Order, Team};
+use recreation_towers::{Class, Order, Team};
 use recreation_towers_ground::pilot::target_text;
 use recreation_towers_ground::seat::{Seat, Status};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use visualization_engine::camera::{CamMode, CamState};
 use visualization_engine::{EngineSet, Pose, Scene};
-use visualization_pads::input::{InputPlugin, InputSet, PilotInput, Sticks as InputSticks};
+use visualization_pads::input::{Action, InputPlugin, InputSet, PilotInput, Sticks as InputSticks};
+use visualization_sound::{Props, Sound, SoundPlugin};
 
 /// The sticks are sent this often (Hz): the server gives the drone back after 2 s without them.
 const SEND_HZ: f32 = 30.0;
@@ -62,6 +63,8 @@ pub fn parse(s: &str) -> Result<Fly, String> {
 struct Cockpit {
     seat: Arc<Seat>,
     fly: Fly,
+    /// What the drone is.
+    class: Class,
     /// The sticks as the pilot holds them now, sent 30 times a second by a thread of its own.
     sticks: Arc<Mutex<Sticks>>,
 }
@@ -79,7 +82,7 @@ struct MapTitle;
 #[derive(Component)]
 struct MapMark(usize);
 
-pub fn plugin(app: &mut App, fly: Fly, server: &str, radio: Option<String>) {
+pub fn plugin(app: &mut App, fly: Fly, class: Class, server: &str, radio: Option<String>) {
     let seat = Seat::connect(server, Join::Unit { team: fly.team, drone: fly.drone });
     let sticks = Arc::new(Mutex::new(Sticks::CENTRED));
     {
@@ -99,14 +102,15 @@ pub fn plugin(app: &mut App, fly: Fly, server: &str, radio: Option<String>) {
     }
     app.insert_resource(on_line);
     app.insert_resource(visualization_pads::GcPads::new(std::env::args().any(|a| a == "--debug-input")))
-        .add_plugins(InputPlugin)
-        .insert_resource(Cockpit { seat, fly, sticks })
+        .add_plugins((InputPlugin, SoundPlugin { own: Props::named(class.aircraft()), ..default() }))
+        .insert_resource(Cockpit { seat, fly, class, sticks })
         .add_systems(Startup, (look_through_the_nose, hud, map_panel))
         .add_systems(
             Update,
             (
                 log_frames,
                 read_sticks.after(InputSet),
+                switch_sound.after(InputSet),
                 show_controls.after(read_sticks),
                 publish.before(EngineSet::Draw),
                 show,
@@ -149,10 +153,21 @@ fn attitude(q: [f32; 4]) -> Quat {
     if q.length_squared() > 0.5 { q.normalize() } else { Quat::IDENTITY }
 }
 
+/// How fast the drone's props turn: its seat is not told, so by the throttle stick.
+fn spool(throttle: f32) -> f32 {
+    0.35 + 0.5 * throttle.clamp(0.0, 1.0)
+}
+
 /// The scene: the drone itself in the first slot, and the enemy drones its camera sees in the slots
 /// of the other team's liveries. Nothing else: a pilot sees what the drone sees.
-fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>, mut seen: Local<Option<(f32, std::time::Instant)>>) {
+fn publish(
+    cockpit: Res<Cockpit>,
+    mut scene: ResMut<Scene>,
+    mut sound: ResMut<Sound>,
+    mut seen: Local<Option<(f32, std::time::Instant)>>,
+) {
     scene.vehicles.fill(None);
+    sound.props[OWN_SLOT] = Props::named(cockpit.class.aircraft());
     let Some(m) = cockpit.seat.state().mission.clone() else { return };
     // The state comes about 25 times a second: between two, the drone goes on at its speed.
     if seen.is_none_or(|(t, _)| t != m.time) {
@@ -167,7 +182,7 @@ fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>, mut seen: Local<Opti
     let own = Pose {
         pos: to_world(m.obs.at, m.obs.alt) + ahead,
         rot: attitude(m.attitude),
-        spool: vec![0.6; 3],
+        spool: vec![spool(cockpit.sticks.lock().unwrap().throttle); 3],
         tilt: vec![0.0, 0.0, 0.0],
         ..default()
     };
@@ -177,6 +192,7 @@ fn publish(cockpit: Res<Cockpit>, mut scene: ResMut<Scene>, mut seen: Local<Opti
     let first = if cockpit.fly.team == Team::Blue { 5 } else { 1 };
     for (k, e) in m.obs.enemies.iter().enumerate() {
         if let Some(slot) = scene.vehicles.get_mut(first + k) {
+            sound.props[first + k] = Props::named(e.class.aircraft());
             let (spool, tilt) = match e.class {
                 recreation_towers::Class::Light => (vec![0.6; 4], vec![]),
                 _ => (vec![0.6; 3], vec![0.0, 0.0, 0.0]),
@@ -199,6 +215,14 @@ fn read_sticks(mut input: ResMut<PilotInput>, cockpit: Res<Cockpit>, radio: Res<
         input.sticks = InputSticks { roll, pitch, throttle, yaw };
     }
     *cockpit.sticks.lock().unwrap() = seat_sticks(input.sticks);
+}
+
+/// O turns the sound off and on, as in the sim.
+fn switch_sound(mut input: ResMut<PilotInput>, mut sound: ResMut<Sound>) {
+    if input.has(Action::Sound) {
+        sound.on = !sound.on;
+        input.notice = if sound.on { "Sound on" } else { "Sound off (O)" }.into();
+    }
 }
 
 // ---- the HUD ----
@@ -253,7 +277,7 @@ pub fn controls_text(input: &PilotInput, radio: State) -> String {
         None if radio == State::Silent => {
             "The radio sends no sticks: put the SIM001FC widget on a screen of its model. The keys fly.".into()
         }
-        None => "W/S pitch   A/D roll   Q/E yaw   Shift/Ctrl throttle   F2 set up a radio".into(),
+        None => "W/S pitch   A/D roll   Q/E yaw   Shift/Ctrl throttle   O sound   F2 set up a radio".into(),
     };
     format!("{what}\n{then}")
 }
@@ -523,7 +547,12 @@ pub mod tests {
         app.insert_resource(pads)
             .init_resource::<Radio>()
             .insert_resource(PilotInput::load())
-            .insert_resource(Cockpit { seat, fly: Fly { team: Team::Blue, drone: 1 }, sticks: sticks.clone() })
+            .insert_resource(Cockpit {
+                seat,
+                fly: Fly { team: Team::Blue, drone: 1 },
+                class: Class::Standard,
+                sticks: sticks.clone(),
+            })
             .add_systems(Update, (visualization_pads::input::read_input, read_sticks).chain());
         for _ in 0..=(secs * 10.0).round() as usize {
             app.update();

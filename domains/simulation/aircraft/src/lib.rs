@@ -211,6 +211,11 @@ pub struct MotorSpec {
     /// Blade tip speed at full throttle (m/s): how fast the rotor turns, for the force it
     /// makes in sideways flow.
     pub tip_speed: f32,
+    /// How fast the propeller really turns at full throttle, static, on a full pack (turns/s), and
+    /// its blades: for what it sounds like. (`tip_speed` is tuned for the flight model, and on
+    /// some planes it is well below what this makes of it.)
+    pub full_rps: f32,
+    pub blades: u8,
 }
 
 #[derive(Clone, Copy, Debug)]

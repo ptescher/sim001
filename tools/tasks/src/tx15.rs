@@ -179,20 +179,31 @@ fn merge(card: &str, ours: &str) -> String {
     out
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod firmware;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// The aircraft with ArduPilot, and their parameters.
+    pub(super) const PLANES: [(&str, &str); 4] = [
+        ("t1s-ranger", "t1s.parm"),
+        ("t1s-vtol", "t1s-vtol.parm"),
+        ("t2-cruza", "t2-cruza.parm"),
+        ("seeker3", "seeker3.parm"),
+    ];
+
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    fn edgetx() -> PathBuf {
+    pub(super) fn edgetx() -> PathBuf {
         root().join("domains/teleoperation/edgetx")
     }
 
-    fn model(id: &str) -> String {
+    pub(super) fn model(id: &str) -> String {
         fs::read_to_string(edgetx().join(format!("MODELS/{id}.yml"))).unwrap_or_else(|e| panic!("{id}: {e}"))
     }
 
@@ -201,7 +212,7 @@ mod tests {
     }
 
     /// The mixer lines of a channel (from 1): source, weight and name.
-    fn mixes(model: &str, channel: u32) -> Vec<(String, i32, String)> {
+    pub(super) fn mixes(model: &str, channel: u32) -> Vec<(String, i32, String)> {
         let mixer = section(model, "mixData");
         let value = |mix: &str, key: &str| {
             let line = mix.lines().find_map(|l| l.trim().strip_prefix(&format!("{key}: "))).expect("the key");
@@ -251,12 +262,7 @@ mod tests {
             (20, "QLAND"),
             (21, "QRTL"),
         ]);
-        for (id, file) in [
-            ("t1s-ranger", "t1s.parm"),
-            ("t1s-vtol", "t1s-vtol.parm"),
-            ("t2-cruza", "t2-cruza.parm"),
-            ("seeker3", "seeker3.parm"),
-        ] {
+        for (id, file) in PLANES {
             let (m, parm) = (model(id), parm(file));
             let buttons = mixes(&m, 8);
             assert_eq!(buttons.len(), 6, "{id}");
@@ -267,6 +273,34 @@ mod tests {
                 assert_eq!(*label, mode[..mode.len().min(6)], "{id}: button {}", i + 1);
             }
             assert_eq!(mixes(&m, 5)[0].0, "SE", "{id}: the arm switch");
+        }
+    }
+
+    /// Betaflight reads SA to SD on channels 5 to 8, and the radio warns if one is not up at the start:
+    /// disarmed, in ANGLE.
+    #[test]
+    fn the_whoops_switches_are_the_ones_betaflight_reads() {
+        let m = model("air65");
+        for (channel, switch) in [(5, "SA"), (6, "SB"), (7, "SC"), (8, "SD")] {
+            let [(source, weight, _)] = &mixes(&m, channel)[..] else { panic!("channel {channel}") };
+            assert_eq!((source.as_str(), *weight), (switch, 100), "channel {channel}");
+        }
+        for switch in ["SA", "SB", "SC"] {
+            assert!(section(&m, "switchWarning").contains(&format!("{switch}:\n      pos: up")), "{switch}");
+        }
+    }
+
+    /// The flight controller has the rates, and the sticks go all the way.
+    #[test]
+    fn the_sticks_of_every_model_go_all_the_way() {
+        for a in simulation_aircraft::AIRCRAFT {
+            let sticks = section(&model(a.id), "expoData");
+            let values = |key: &str| -> Vec<String> {
+                sticks.lines().filter_map(|l| l.trim().strip_prefix(key)).map(|v| v.trim().to_string()).collect()
+            };
+            assert_eq!(values("weight:"), ["100"; 4], "{}", a.id);
+            assert_eq!(values("offset:"), ["0"; 4], "{}", a.id);
+            assert_eq!(values("value:"), ["0"; 4], "{}: expo", a.id);
         }
     }
 

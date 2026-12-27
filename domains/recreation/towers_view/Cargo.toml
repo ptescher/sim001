@@ -16,6 +16,7 @@ recreation_towers_ground = { path = "../towers_ground" }
 visualization_engine = { path = "../../visualization/engine" }
 # The battlefield of each team, for its commander app.
 visualization_battlefield = { path = "../../visualization/battlefield" }
+visualization_sound = { path = "../../visualization/sound" }
 visualization_world = { path = "../../visualization/world" }
 # A radio on its serial line.
 aviation_computer = { path = "../../aviation/computer" }

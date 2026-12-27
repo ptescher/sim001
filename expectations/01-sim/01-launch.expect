@@ -3,9 +3,10 @@ Feature: Hand launch
   field. You can also press Space. R picks the plane up again: the sim carries it back to
   your hand, and then you can throw it again. [[Your first throw]] shows each step.
 
-  Before each flight, the middle of the HUD lists the steps to take off. It names each switch, stick
-  or key for the controller that you use, and an arrow points at the next one. The list goes away
-  when the plane flies.
+  Before each flight, the middle of the HUD shows the steps to take off, for the controller that you
+  use. With a TX15 or a gamepad, there is a picture of it, and the next switch, stick or button is
+  lit. With the keyboard, you see only the keys to press. The next step has an amber frame, and a
+  completed step says OK. The steps go away when the plane flies.
 
   Expectation: The loading screen shows what you fly and where
     The sim makes the scenery first, which takes some seconds. The loading screen shows the plane
@@ -48,6 +49,7 @@ Feature: Hand launch
     the same way. If the throttle is still open, close it first: the plane waits for that before it
     can fly again.
     Given the plane is crashed
+    And the takeoff steps are hidden
     When the reset countdown ends
     Then the plane is in hand
     And the takeoff steps are shown

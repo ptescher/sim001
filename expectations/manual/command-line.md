@@ -19,6 +19,7 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `--feed [PORT]`, `--feed-size WxH` | Stream the sensor camera over TCP (default port 5600) |
 | `--window-rect x,y,w,h`, `--title-bar N` | Place the window |
 | `--exit-with-parent` | Quit when the program that started the sim quits |
+| `--mute` | Start with the sound off. O turns it on. |
 | `--calibrate` | Open the radio wizard at the start |
 | `--debug-input` | Print every stick and button change |
 | `--selftest` | Print the flight-model numbers, with no window |
