@@ -85,7 +85,7 @@ mkdir -p "$RES/maps"
 for m in maps/*/; do
   n=$(basename "$m")
   mkdir -p "$RES/maps/$n"
-  cp "$m"map.txt "$RES/maps/$n/" 2>/dev/null || true
+  cp "$m"map.txt "$m"preview.jpg "$RES/maps/$n/" 2>/dev/null || true
   # The built pack, without the download cache.
   [ -d "$m/build" ] && rsync -a --exclude cache "$m/build" "$RES/maps/$n/"
 done

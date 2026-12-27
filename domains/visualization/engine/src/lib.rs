@@ -171,6 +171,8 @@ pub enum EngineSet {
 /// The engine: world, sky, planes, cameras and the loading screen.
 pub struct EnginePlugin {
     pub raytracing: bool,
+    /// The heading of the loading screen: the plane that is flown, or what the view is for.
+    pub title: String,
     /// The colour of each plane slot's markings.
     pub liveries: Vec<Color>,
     /// Shown one at a time on the loading screen.
@@ -179,7 +181,7 @@ pub struct EnginePlugin {
 
 impl Default for EnginePlugin {
     fn default() -> Self {
-        Self { raytracing: false, liveries: vec![Color::srgb(1.0, 0.36, 0.05)], tips: vec![] }
+        Self { raytracing: false, title: "SIM001".into(), liveries: vec![Color::srgb(1.0, 0.36, 0.05)], tips: vec![] }
     }
 }
 
@@ -202,6 +204,7 @@ impl Plugin for EnginePlugin {
             .expect("the metering curve's handle is free");
         app.insert_resource(RenderSettings { raytracing: self.raytracing })
             .insert_resource(Liveries(self.liveries.clone()))
+            .insert_resource(loading::Title(self.title.clone()))
             .insert_resource(loading::Tips(self.tips.clone()))
             .insert_resource(ClearColor(Color::BLACK))
             .insert_resource(GlobalAmbientLight::NONE)

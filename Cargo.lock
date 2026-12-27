@@ -9591,6 +9591,7 @@ dependencies = [
  "suite_budget",
  "teleoperation_core",
  "visualization_mappack",
+ "visualization_world",
 ]
 
 [[package]]
@@ -10374,6 +10375,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "illustration_theme",
+ "image",
  "libc",
  "simulation_aircraft",
  "simulation_physics",

@@ -15,6 +15,7 @@ Feature: Downloading the map of a real place
     Overrides: The sim alone with ArduPilot flies the T1-S VTOL
     Overrides: The sim alone without ArduPilot flies the T1-S Ranger
     Overrides: AIR65 II (WHOOP) flies the whoop
+    Overrides: SEEKER 3 (BETAFLIGHT) flies the Seeker 3 on Betaflight
     Given the launch target is not TOWERS
     And the place choice is BERKELEY
     And the Berkeley map is missing

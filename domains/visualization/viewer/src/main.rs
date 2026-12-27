@@ -99,6 +99,7 @@ fn main() {
     }))
     .add_plugins(EnginePlugin {
         raytracing: flag("--raytrace"),
+        title: "SIM001 view".into(),
         tips: vec!["Waiting for the scenery. The plane appears when its telemetry arrives."],
         ..default()
     })
