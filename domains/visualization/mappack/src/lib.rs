@@ -26,6 +26,50 @@ fn get<T: std::str::FromStr>(kv: &HashMap<String, String>, key: &str, file: &Pat
         .map_err(|_| format!("{}: bad value for {key}", file.display()))
 }
 
+/// Where the maps are. `map.txt` comes with the program; the pack is built where the user can write,
+/// which in an app bundle is not beside it.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    /// The checkout, or the app bundle's resources.
+    pub home: PathBuf,
+    /// The checkout, or the user's data folder.
+    pub data: PathBuf,
+}
+
+impl Dirs {
+    /// As the launcher says (`SIM001_HOME`, `SIM001_DATA`), else the checkout.
+    pub fn from_env(checkout: &Path) -> Dirs {
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let home = var("SIM001_HOME").unwrap_or_else(|| checkout.to_path_buf());
+        Dirs { data: var("SIM001_DATA").unwrap_or_else(|| home.clone()), home }
+    }
+
+    /// Where `mapbuild` writes the pack of `name`.
+    pub fn build_dir(&self, name: &str) -> PathBuf {
+        self.data.join("maps").join(name).join("build")
+    }
+
+    /// The `maps` folder that has the pack of `name`: the one built here, else the one that came
+    /// with the program (which may not have it either).
+    pub fn maps_with(&self, name: &str) -> PathBuf {
+        let built = self.data.join("maps");
+        if is_built(&built.join(name).join("build")) { built } else { self.home.join("maps") }
+    }
+
+    /// The pack of `name`, built or not (see [`is_built`]).
+    pub fn pack(&self, name: &str) -> PathBuf {
+        self.maps_with(name).join(name).join("build")
+    }
+}
+
+/// The ground station's map of the place, in the pack.
+pub const CONSOLE_DIR: &str = "console";
+
+/// Whether a pack is all there. `mapbuild` writes `pack.txt` last.
+pub fn is_built(pack: &Path) -> bool {
+    pack.join(PackMeta::FILE).exists() && pack.join(CONSOLE_DIR).join("terrain_map.txt").exists()
+}
+
 /// The hand-edited site description.
 #[derive(Clone, Debug)]
 pub struct MapConfig {
@@ -64,10 +108,6 @@ impl MapConfig {
             conifer_fraction: get(&kv, "conifer_fraction", &file).unwrap_or(0.5),
             dir,
         })
-    }
-
-    pub fn build_dir(&self) -> PathBuf {
-        self.dir.join("build")
     }
 
     pub fn geo(&self) -> Geo {
@@ -289,6 +329,26 @@ pub fn read_boxes(path: &Path) -> Vec<PackBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_built_by_the_user_wins_over_the_one_that_came_with_the_app() {
+        let root = std::env::temp_dir().join(format!("sim001_dirs_test_{}", std::process::id()));
+        let dirs = Dirs { home: root.join("app"), data: root.join("user") };
+        let build = |base: &Path| {
+            let pack = base.join("maps/field/build");
+            std::fs::create_dir_all(pack.join(CONSOLE_DIR)).unwrap();
+            std::fs::write(pack.join(CONSOLE_DIR).join("terrain_map.txt"), "").unwrap();
+            assert!(!is_built(&pack), "pack.txt comes last: without it the pack is not finished");
+            std::fs::write(pack.join(PackMeta::FILE), "").unwrap();
+        };
+        assert!(!is_built(&dirs.pack("field")));
+        build(&dirs.home);
+        assert_eq!(dirs.pack("field"), dirs.home.join("maps/field/build"));
+        build(&dirs.data);
+        assert_eq!(dirs.pack("field"), dirs.build_dir("field"));
+        assert!(is_built(&dirs.pack("field")));
+        std::fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn square_pixel_roundtrip() {

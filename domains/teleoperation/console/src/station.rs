@@ -57,9 +57,14 @@ pub fn ports() -> Ports {
     Ports::new(WORKER.load(std::sync::atomic::Ordering::SeqCst))
 }
 
+/// Where the maps of the real places are.
+pub fn map_dirs() -> visualization_mappack::Dirs {
+    visualization_mappack::Dirs::from_env(&repo_root())
+}
+
 /// The map pack's metadata (home position etc.), if `name` has been built.
 pub fn pack_meta(name: &str) -> Option<visualization_mappack::PackMeta> {
-    visualization_mappack::PackMeta::read(&repo_root().join("maps").join(name).join("build")).ok()
+    visualization_mappack::PackMeta::read(&map_dirs().pack(name)).ok()
 }
 
 /// Repository root (the sim's crate), three levels above this crate (domains/teleoperation/console).
@@ -389,20 +394,23 @@ pub fn prepare(opts: &Options, assets: &Path) -> Result<(), String> {
 
     if let Some(name) = &opts.map {
         step(2, total, &format!("map pack for {name}"));
-        if pack_meta(name).is_some() && assets.join("terrain_map.txt").exists() {
-            println!("  maps/{name}/build (present)");
+        if visualization_mappack::is_built(&map_dirs().pack(name)) {
+            println!("  {} (present)", map_dirs().pack(name).display());
         } else {
             // Downloads USGS lidar + NAIP photos + OSM (a few minutes the first time).
             println!(
                 "  building maps/{name} (USGS 3DEP lidar, NAIP photos, OpenStreetMap): a few minutes the first time"
             );
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            run(
-                Command::new(cargo)
-                    .args(["run", "--release", "-p", "visualization_mapbuild", "--", name])
-                    .current_dir(&root),
-                "building the map pack",
-            )?;
+            let mut build = match std::env::var_os("SIM001_BIN") {
+                // An app bundle has the program, and no cargo.
+                Some(bin) => Command::new(PathBuf::from(bin).join(format!("mapbuild{}", std::env::consts::EXE_SUFFIX))),
+                None => {
+                    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+                    c.args(["run", "--release", "-p", "visualization_mapbuild", "--"]);
+                    c
+                }
+            };
+            run(build.arg(name).current_dir(&root), "building the map pack")?;
         }
     } else {
         step(2, total, "terrain map for the tactical display");

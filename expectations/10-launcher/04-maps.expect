@@ -1,0 +1,51 @@
+Feature: Downloading the map of a real place
+  The pictures of the real places under Place, such as BERKELEY and CYPRESS, need a map pack: the ground, the
+  aerial photo, the trees and the buildings. If the pack is not on your computer, the picture says
+  NOT DOWNLOADED. Pick the place and click LAUNCH. The launcher downloads the map first, and then
+  starts the program that you picked. You download each map one time.
+
+  The map comes from free public servers, which are often slow. A download takes from one minute to
+  more than ten minutes. If a server is too slow for a part of the map, the launcher asks for that
+  part in smaller parts. If a server does not answer, the launcher waits and tries again, up to six
+  times. The line under the bar tells you what it does.
+
+  Expectation: LAUNCH downloads a map that is missing first
+    Overrides: LAUNCH starts the station with ArduPilot
+    Overrides: Without ArduPilot, the station gives the sticks to the sim
+    Overrides: The sim alone with ArduPilot flies the T1-S VTOL
+    Overrides: The sim alone without ArduPilot flies the T1-S Ranger
+    Overrides: AIR65 II (WHOOP) flies the whoop
+    Given the launch target is not TOWERS
+    And the place choice is BERKELEY
+    And the Berkeley map is missing
+    When the pilot launches
+    Then the program in the log is the map download
+    And the progress bar is shown
+
+  Expectation: The program starts when the map is there
+    Given the launch target is FLY
+    And the place choice is BERKELEY
+    And the program in the log is the map download
+    And the progress bar is shown
+    When the map download finishes
+    Then the Berkeley map is downloaded
+    And the program in the log is the simulator
+    And the place of the started program is Berkeley
+    And the progress bar is hidden
+
+  Expectation: A download that fails starts nothing
+    The log stays up and says why. The parts that you have are kept: click LAUNCH to continue the
+    download from there.
+
+    Given the launch target is FLY
+    And the place choice is BERKELEY
+    And the program in the log is the map download
+    And the progress bar is shown
+    And the program is running
+    And the launch button is STOP
+    And the log is open
+    When the map server stops for good
+    Then the program is stopped
+    And the program in the log is the map download
+    And the launch button is LAUNCH
+    And the Berkeley map is missing
