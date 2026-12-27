@@ -104,6 +104,7 @@ fn main() {
     }
     app.add_plugins(EnginePlugin {
         raytracing: false,
+        title: "SIM001 Towers".into(),
         // Blue's five drones, then Red's.
         liveries: (0..10)
             .map(|i| if i < 5 { Color::srgb(0.10, 0.42, 1.0) } else { Color::srgb(1.0, 0.18, 0.12) })
@@ -111,7 +112,8 @@ fn main() {
         tips: vec!["Waiting for the valley. The drones appear when the game server sends them."],
     });
     if let Some(fly) = fly {
-        cockpit::plugin(&mut app, fly, &server, arg("--tx15-serial"));
+        let class = rules.class(fly.drone);
+        cockpit::plugin(&mut app, fly, class, &server, arg("--tx15-serial"));
         app.run();
         return;
     }

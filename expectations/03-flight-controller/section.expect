@@ -25,6 +25,7 @@ Vocabulary:
     And the pitch stick is centred
     And the roll stick is centred
     And the flight mode is MANUAL
+    And the takeoff steps are shown
     And the sim is running
 
   Event: the pilot arms the plane

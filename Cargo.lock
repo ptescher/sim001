@@ -8075,6 +8075,7 @@ dependencies = [
  "visualization_battlefield",
  "visualization_engine",
  "visualization_pads",
+ "visualization_sound",
  "visualization_world",
 ]
 
@@ -8639,7 +8640,9 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_pads",
+ "visualization_sound",
 ]
 
 [[package]]
@@ -9151,6 +9154,8 @@ dependencies = [
  "sim001_cli",
  "suite_budget",
  "teleoperation_core",
+ "visualization_mappack",
+ "visualization_world",
 ]
 
 [[package]]
@@ -9843,6 +9848,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "illustration_theme",
+ "image",
  "libc",
  "simulation_aircraft",
  "simulation_physics",
@@ -9878,6 +9884,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "visualization_sound"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "simulation_aircraft",
+ "visualization_engine",
+]
+
+[[package]]
 name = "visualization_telemetry"
 version = "0.1.0"
 dependencies = [
@@ -9897,6 +9912,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_telemetry",
 ]
 

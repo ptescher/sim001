@@ -1,14 +1,13 @@
 //! On-screen RadioMaster TX15 diagram: both gimbals with live stick positions, the arm switch
 //! and the six positions of the mode channel, with the one the radio is on lit.
 //!
-//! Shown automatically when a radio becomes the active controller, hidden once the plane is
-//! thrown, toggled with H / F1 (the pad overlay's keys; the radio has no HOME button).
+//! Shown and hidden with H / F1 (the pad overlay's keys; the radio has no HOME button), and
+//! hidden once the plane flies.
 
 use crate::SharedSim;
 use crate::input::{Action, PilotInput, Profile};
 use crate::theme::{P, alpha, color};
 use bevy::prelude::*;
-use simulation_physics::Phase;
 
 const W: f32 = 760.0;
 const H: f32 = 300.0;
@@ -41,9 +40,8 @@ pub struct FcPart;
 
 #[derive(Resource, Default)]
 pub struct RadioOverlayState {
-    visible: bool,
-    was_radio: bool,
-    last_phase: Option<Phase>,
+    pub visible: bool,
+    was_flown: bool,
 }
 
 fn abs(left: f32, top: f32, w: f32, h: f32) -> Node {
@@ -133,7 +131,7 @@ pub fn spawn_radio_overlay(commands: &mut Commands) {
         commands
             .spawn((
                 FcPart,
-                Text::new("MODE (CH8: SA + SB)"),
+                Text::new("MODE (CH8: buttons 1 to 6)"),
                 small.clone(),
                 TextColor(MUTED),
                 Node { position_type: PositionType::Absolute, left: px(x0), top: px(38.0), ..default() },
@@ -199,6 +197,7 @@ pub fn spawn_radio_overlay(commands: &mut Commands) {
 pub fn update_radio_overlay(
     input: Res<PilotInput>,
     sim: Res<SharedSim>,
+    hud: Res<crate::hud::HudState>,
     mut state: ResMut<RadioOverlayState>,
     mut overlay: Single<&mut Visibility, (With<RadioOverlay>, Without<RadioHint>)>,
     mut hint: Single<&mut Visibility, (With<RadioHint>, Without<RadioOverlay>)>,
@@ -210,20 +209,16 @@ pub fn update_radio_overlay(
     mut labels: Query<(&GimbalLabel, &mut Text), Without<RadioHint>>,
 ) {
     let is_radio = input.profile == Some(Profile::Radio);
-    let (phase, armed_switch, slot, names) = {
+    let (armed_switch, slot, names) = {
         let c = sim.0.lock().unwrap();
         let slot = simulation_aircraft::rc_mode_slot(c.rc_channels()[7]);
         let names: Vec<&'static str> = (0..6).map(|i| c.rc_mode_name(i)).collect();
-        (c.state.phase, c.arm_switch_is_on(), slot, names)
+        (c.arm_switch_is_on(), slot, names)
     };
-    if is_radio && !state.was_radio {
-        state.visible = true;
-    }
-    state.was_radio = is_radio;
-    if state.last_phase == Some(Phase::Held) && phase != Phase::Held {
+    if hud.watch.flown && !state.was_flown {
         state.visible = false;
     }
-    state.last_phase = Some(phase);
+    state.was_flown = hud.watch.flown;
     if is_radio && input.has(Action::Help) {
         state.visible = !state.visible;
     }

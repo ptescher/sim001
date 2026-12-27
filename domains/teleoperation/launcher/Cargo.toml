@@ -12,8 +12,12 @@ gpui_platform.workspace = true
 hidapi = "2"
 # The shared look (the console, the sim's HUD and the docs use it too).
 illustration_theme = { path = "../../illustration/theme" }
+# The pictures of the places (no renderer in it).
+visualization_world = { path = "../../visualization/world" }
 # The debug log: the files the console and ArduPlane write, read here (the same code the console writes them with).
 teleoperation_core = { path = "../core" }
+# Where the maps of the real places are, and whether they are built.
+visualization_mappack = { path = "../../visualization/mappack" }
 # Acceptance tests (`--expect`): see github.com/ptescher/expectation and expectations/10-launcher.
 expectation_harness = { git = "https://github.com/ptescher/expectation" }
 expectation_model = { git = "https://github.com/ptescher/expectation" }

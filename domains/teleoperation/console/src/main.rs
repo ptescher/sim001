@@ -83,11 +83,14 @@ fn main() {
     });
     let map = arg("--map");
     let mut origin = arg("--origin").and_then(|s| Origin::parse(&s)).unwrap_or(Origin::SITL_DEFAULT);
-    // A real place's map lives in domains/teleoperation/console/assets/<name>; the Alpine Valley's in domains/teleoperation/console/assets.
-    let assets = arg("--assets").map(PathBuf::from).unwrap_or_else(|| match &map {
-        Some(m) => default_assets().join(m),
+    // A real place's map is in its pack; the Alpine Valley's in domains/teleoperation/console/assets. (With a
+    // pack to build, `prepare` puts it where the pack will be.)
+    let own_assets = arg("--assets").map(PathBuf::from);
+    let place_assets = || match &map {
+        Some(m) => station::map_dirs().pack(m).join(visualization_mappack::CONSOLE_DIR),
         None => default_assets(),
-    });
+    };
+    let assets = own_assets.clone().unwrap_or_else(place_assets);
     let layout_mode = if arg("--layout").as_deref() == Some("single") { Mode::Single } else { Mode::Auto };
     // The tests' TX15 is the console's own, on the flight computer's serial line.
     let hosted = (radio_port.is_some() && flag("--expect") && arg("--tx15-serial").is_none()).then(|| {
@@ -133,6 +136,8 @@ fn main() {
         eprintln!("\x1b[1;31mstation: {e}\x1b[0m");
         std::process::exit(1);
     }
+
+    let assets = own_assets.unwrap_or_else(place_assets);
 
     // The map's home is ArduPilot's home and the sim's pilot box: everything is relative to it.
     if let Some(m) = &map {

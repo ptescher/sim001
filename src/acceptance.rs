@@ -10,7 +10,7 @@
 use crate::camera::{CamMode, CamState};
 use crate::hud::HudState;
 use crate::input::PilotInput;
-use crate::loading::AppState;
+use crate::loading::{AppState, Shown};
 use crate::sim::{FlightMode, SimCore, Sticks};
 use crate::{SharedSim, SimSet};
 use bevy::app::AppExit;
@@ -20,11 +20,12 @@ use bevy::window::WindowOccluded;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions};
 use expectation_model::{Event, Value, Variable};
 use recreation_games::{Clock, Errand, Kind, StandIn};
-use simulation_physics::Phase;
+use simulation_physics::{Phase, Shape, tree};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use visualization_sound::Sound;
 
 /// What each event of the vocabulary presses.
 const KEYS: &[(&str, KeyCode)] = &[
@@ -38,6 +39,7 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot toggles differential thrust", KeyCode::KeyX),
     ("pilot changes the view", KeyCode::KeyC),
     ("pilot toggles auto-zoom", KeyCode::KeyZ),
+    ("pilot toggles the sound", KeyCode::KeyO),
     ("pilot toggles the help", KeyCode::KeyH),
     ("pilot closes the help", KeyCode::Escape),
     ("pilot toggles pause", KeyCode::KeyP),
@@ -66,6 +68,10 @@ const FLOWN: &[&str] = &[
     "pilot leaves the arena",
     "clock runs out",
     "pilot sends the plane home",
+    "whoop drifts into a tree",
+    "whoop flies fast into a tree",
+    "reset countdown ends",
+    "scenery is ready",
 ];
 
 /// States the driver can read (all of them), and the ones it can put in place directly.
@@ -81,7 +87,9 @@ const OBSERVED: &[&str] = &[
     "differential thrust",
     "view",
     "auto-zoom",
+    "sound",
     "help screen",
+    "takeoff steps",
     "sim",
     "battery",
     "flight controller",
@@ -92,6 +100,9 @@ const OBSERVED: &[&str] = &[
     "lap count",
     "cut count",
     "chaser",
+    "plane on the loading screen",
+    "place on the loading screen",
+    "picture on the loading screen",
 ];
 const STICKS: &[&str] = &["throttle", "pitch stick", "roll stick"];
 /// Wings within this many degrees of level count as level.
@@ -574,6 +585,8 @@ impl SimDriver {
                 };
                 self.press(key)
             }
+            // The sim answers the tests from then on (see `serve`).
+            "scenery is ready" => self.call(|_| ()),
             "countdown ends" => self
                 .until(10.0, "GO", |c| c.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::CountingDown { .. }))),
             "pilot flies a lap" => {
@@ -614,8 +627,35 @@ impl SimDriver {
             "clock runs out" => self.until(150.0, "the end of the game", |c| {
                 c.game.as_ref().is_some_and(|g| matches!(g.clock, Clock::Stopped { .. }))
             }),
+            "reset countdown ends" => {
+                self.until(40.0, "the sim to reset the plane", |c| c.state.phase != Phase::Crashed)
+            }
+            "whoop drifts into a tree" => self.hit_a_tree(3.0),
+            "whoop flies fast into a tree" => self.hit_a_tree(10.0),
             other => Err(format!("no way to do `{other}`")),
         }
+    }
+
+    /// Puts the plane 30 cm from the branches of a spruce, half-way up it, flying straight at the
+    /// trunk at `speed` (m/s), and waits until it has met them.
+    fn hit_a_tree(&self, speed: f32) -> Result<(), String> {
+        let into = self
+            .sim(move |c| {
+                let spruce = c.obstacles.iter().find(|o| o.shape == Shape::Conifer)?;
+                let into = c.state.rot * Vec3::NEG_Z;
+                let into = Vec3::new(into.x, 0.0, into.z).normalize_or(Vec3::NEG_Z);
+                // (Right beside them: with the throttle up it climbs, and would pass over a cone.)
+                let trunk = spruce.pos.with_y(0.5 * (spruce.pos.y + spruce.top));
+                let mut out = (0..200).map(|k| trunk - into * (0.1 * k as f32));
+                let beside = out.find(|&p| tree::touches(spruce, p, 0.0).next().is_none())?;
+                c.state.pos = beside - into * 0.3;
+                (c.state.vel, c.state.omega) = (into * speed, Vec3::ZERO);
+                Some(into)
+            })?
+            .ok_or("there is no spruce here")?;
+        self.until(10.0, "the plane to meet the tree", move |c| {
+            c.state.phase == Phase::Crashed || c.state.vel.dot(into) < 0.0
+        })
     }
 
     /// Flips the arm switch once ArduPilot's pre-arm checks pass: it looks at the switch when it
@@ -724,6 +764,7 @@ impl Driver for SimDriver {
             cam.mode = CamMode::LineOfSight;
             cam.auto_zoom = true;
             w.resource_mut::<HudState>().show_help = false;
+            w.resource_mut::<Sound>().on = true;
             let mut input = w.resource_mut::<PilotInput>();
             input.wizard = None;
             input.keyboard_only = true;
@@ -755,7 +796,12 @@ impl Driver for SimDriver {
                 c.state.phase == Phase::Flying && c.state.on_ground && c.state.vel.length() < 0.5
             }),
             "wings" if name()? == "level" => Ok(()),
-            "battery" if value.as_f64().is_some_and(|b| b >= 99.0) => self.sim(|c| c.state.recharge()),
+            "battery" => {
+                let percent = value.as_f64().ok_or("the battery needs a number")? as f32;
+                // (A limit such as "at least 99 %" is a full battery.)
+                let left = if percent >= 99.0 { 1.0 } else { percent / 100.0 };
+                self.sim(move |c| c.state.used_mah = (1.0 - left) * c.params.battery_capacity_mah)
+            }
             "flight mode" => {
                 let mode = match name()?.as_str() {
                     "MANUAL" => FlightMode::Manual,
@@ -825,6 +871,10 @@ impl Driver for SimDriver {
                 let on = name()? == "on";
                 self.call(move |w| w.resource_mut::<CamState>().auto_zoom = on)
             }
+            "sound" => {
+                let on = name()? == "on";
+                self.call(move |w| w.resource_mut::<Sound>().on = on)
+            }
             "help screen" => {
                 let shown = name()? == "shown";
                 self.call(move |w| w.resource_mut::<HudState>().show_help = shown)
@@ -842,6 +892,7 @@ impl Driver for SimDriver {
                 })
             }
             // These follow from the game; they can only be what they already are.
+            "takeoff steps" => Ok(()),
             "game clock" | "lap count" | "cut count" | "opponents" | "chaser" => {
                 let now = self.observe(var)?;
                 if now == *value {
@@ -923,6 +974,8 @@ impl Driver for SimDriver {
             let cam = w.resource::<CamState>();
             let (cam_mode, auto_zoom) = (cam.mode, cam.auto_zoom);
             let help = w.resource::<HudState>().show_help;
+            let steps = w.resource::<HudState>().steps_shown;
+            let sound = w.resource::<Sound>().on;
             let c = w.resource::<SharedSim>().0.lock().unwrap();
             let s = &c.state;
             Ok(match key.as_str() {
@@ -959,9 +1012,25 @@ impl Driver for SimDriver {
                     CamMode::Fpv => "FPV",
                 }),
                 "auto-zoom" => on_off(auto_zoom, "on", "off"),
+                "sound" => on_off(sound, "on", "off"),
                 "help screen" => on_off(help, "shown", "hidden"),
+                "takeoff steps" => on_off(steps, "shown", "hidden"),
                 "sim" => on_off(c.paused, "paused", "running"),
                 "flight controller" => Value::from(fitted(&c.params)),
+                // What the loading screen had on it: it is gone by the time a test runs.
+                "plane on the loading screen" => {
+                    let title = &w.resource::<Shown>().title;
+                    // The spec's names leave out the maker.
+                    let names = ["T1-S Ranger", "T1-S VTOL", "T2 Cruza", "Seeker 3", "Air65 II"];
+                    let name = names.iter().find(|n| title.contains(**n));
+                    Value::from(*name.ok_or_else(|| format!("the loading screen says {title:?}"))?)
+                }
+                "place on the loading screen" => Value::from(match w.resource::<Shown>().place.as_str() {
+                    "Alpine Valley" => "Alpine Valley",
+                    "Alpine Winter" => "Alpine Winter",
+                    _ => "another place",
+                }),
+                "picture on the loading screen" => on_off(w.resource::<Shown>().picture, "the place", "missing"),
                 "autopilot" => match c.ap.vehicle() {
                     Some((armed, _)) => Value::from(if armed { "armed" } else { "disarmed" }),
                     None => return Err("ArduPilot is not reporting (its heartbeat is missing)".into()),

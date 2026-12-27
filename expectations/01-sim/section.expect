@@ -45,14 +45,29 @@ Vocabulary:
     Set: press Z to turn auto-zoom {value}
     Shows: on: the CAM line on the HUD says (auto-zoom) again, and the view zooms to keep the plane in sight
     Shows: off: (auto-zoom) goes away from the CAM line on the HUD, and the zoom stays the same
+  State: the sound is on | off
+    Set: press O to turn the sound {value}
+    Shows: on: you hear the plane again, and "sound off" goes away from the CAM line on the HUD
+    Shows: off: the sim is silent, and the CAM line on the HUD says sound off
   State: the help screen is shown | hidden
     Shows: shown: the help screen appears on the view
     Shows: hidden: the help screen goes away
+  State: the takeoff steps are shown | hidden
+    Shows: shown: the middle of the HUD shows the steps to take off, with pictures of what to press, and the next step has an amber frame
+    Shows: hidden: the steps go away from the middle of the HUD
   State: the sim is running | paused
     Shows: paused: everything stops, and the HUD says PAUSED (P)
     Shows: running: PAUSED (P) goes away, and the flight continues from the point where it stopped
   State: the battery is 0..100 %
     Shows: at least 99 %: the BAT reading on the HUD is approximately 100 % again
+  # The screen while the sim makes the scenery (domains/visualization/engine/src/loading.rs).
+  State: the plane on the loading screen is T1-S Ranger | T1-S VTOL | T2 Cruza | Seeker 3 | Air65 II
+    Shows: T1-S Ranger: the loading screen says HEEWING T1-S Ranger
+    Shows: Air65 II: the loading screen says BETAFPV Air65 II
+  State: the place on the loading screen is Alpine Valley | Alpine Winter | another place
+    Shows: Alpine Valley: under the name of the plane, the loading screen says Alpine Valley
+  State: the picture on the loading screen is the place | missing
+    Shows: the place: a picture of the place fills the loading screen
   # The games of the section Pylon race and tag. Without one, you fly freely.
   State: the game is free flight | a race | tag
     Shows: free flight: the game panel, the pylons and the other planes go away
@@ -65,10 +80,14 @@ Vocabulary:
     Shows: running: the game panel says GO, and its clock starts
     Shows: stopped: the clock on the game panel stops, and the game panel shows the results
 
+  Event: the scenery is ready
+    Say: wait until the sim makes the scenery
   Event: the pilot throws the plane
     Say: press Space to throw the plane
   Event: the pilot resets the plane
     Say: press R
+  Event: the reset countdown ends
+    Say: wait until the countdown on the HUD ends
   Event: the pilot rewinds
     Say: press Backspace
   Event: the pilot changes flight mode
@@ -81,6 +100,8 @@ Vocabulary:
     Say: press C
   Event: the pilot toggles auto-zoom
     Say: press Z
+  Event: the pilot toggles the sound
+    Say: press O
   Event: the pilot toggles the help
     Say: press H
   Event: the pilot closes the help
@@ -103,7 +124,9 @@ Vocabulary:
     And differential thrust is on
     And the view is line of sight
     And auto-zoom is on
+    And the sound is on
     And the help screen is hidden
+    And the takeoff steps are shown
     And the sim is running
     And the battery is at least 99 %
     And the game is free flight

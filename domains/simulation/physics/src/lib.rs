@@ -20,6 +20,8 @@ pub const DEG: f32 = PI / 180.0;
 /// a flow speed equal to its tip speed (the rotor's H-force).
 const ROTOR_H_FORCE: f32 = 0.25;
 
+pub mod tree;
+
 /// The ground the plane flies over.
 pub trait Terrain {
     /// Ground height (world Y) at a point.
@@ -70,6 +72,19 @@ pub struct Obstacle {
     pub top: f32,
     /// Bottom of the solid part (world Y).
     pub bottom: f32,
+    pub shape: Shape,
+}
+
+/// What an obstacle is like to fly into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// A cylinder of `radius`: a building, a pylon. Any touch is a crash.
+    #[default]
+    Solid,
+    /// A spruce: a cone of branches round a trunk. A gentle touch bounces off (see [`tree`]).
+    Conifer,
+    /// An aspen: a rounded crown on a bare trunk.
+    Broadleaf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,9 +400,12 @@ pub fn step(
     let soc = 1.0 - s.used_mah / p.battery_capacity_mah;
     let ocv = cell_ocv(soc, p.battery_hv) * p.battery_cells;
     let mut current = 0.25; // electronics, VTX, camera
-    for m in 0..p.motors.len() {
+    let mut spin_up = [0.0f32; MAX_MOTORS]; // how fast each spool changes (1/s)
+    for (m, spin_up) in spin_up.iter_mut().enumerate().take(p.motors.len()) {
+        let before = s.spool[m];
         let target = if soc > 0.0 { cmd.out[p.motors[m].channel].clamp(0.0, 1.0) } else { 0.0 };
         s.spool[m] += (target - s.spool[m]) * (dt / p.motors[m].spool_tau).min(1.0);
+        *spin_up = (s.spool[m] - before) / dt;
         current += p.motors[m].max_current * s.spool[m].powf(2.6);
     }
     let v_bat = (ocv - current * p.battery_resistance).max(0.0);
@@ -453,6 +471,11 @@ pub fn step(
         torque += spec.pos.cross(dir * t);
         // A rotor turning one way pushes the airframe round the other.
         torque += dir * (spec.reaction * t);
+        // And while it speeds up, by what it takes to turn the rotor.
+        if spec.rotor_inertia > 0.0 {
+            let full = 2.0 * PI * spec.full_rps;
+            torque += dir * (spec.reaction.signum() * spec.rotor_inertia * full * spin_up[m]);
+        }
         if t > 0.0 {
             let vi = 0.5 * (-va + (va * va + 2.0 * t / (RHO * spec.disk_area)).sqrt());
             slipstream[m] = 2.0 * vi;
@@ -514,6 +537,7 @@ pub fn step(
     // Ground contacts (computed in world frame).
     let mut world_force = s.rot * force;
     let mut world_torque_extra = Vec3::ZERO;
+    let mut tree_turn = Vec3::ZERO; // rad/s², world frame
     s.on_ground = false;
     if s.phase != Phase::Held {
         let ground_clearance = s.pos.y - ground.height(s.pos.x, s.pos.z);
@@ -556,7 +580,22 @@ pub fn step(
 
         // Trees and buildings.
         if ground_clearance < 40.0 {
+            // About half the airframe is in the twigs before they push back.
+            let reach = 0.5 * p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
             for o in obstacles {
+                if o.shape != Shape::Solid {
+                    match tree::push(o, s.pos, s.vel, reach) {
+                        Ok(push) => {
+                            world_force += push.accel * p.mass;
+                            tree_turn += push.turn;
+                        }
+                        Err(speed) => {
+                            crash(s, &format!("Hit a tree at {speed:.1} m/s"));
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 let dx = s.pos.x - o.pos.x;
                 let dz = s.pos.z - o.pos.z;
                 if s.pos.y < o.top && s.pos.y > o.bottom && dx * dx + dz * dz < o.radius * o.radius {
@@ -632,7 +671,7 @@ pub fn step(
     let i = p.inertia;
     let w = s.omega;
     let gyro = w.cross(w * i);
-    let alpha = (body_torque - gyro) / i;
+    let alpha = (body_torque - gyro) / i + inv_rot * tree_turn;
     s.omega += alpha * dt;
     s.omega = s.omega.clamp_length_max(40.0);
     s.rot = (s.rot * Quat::from_scaled_axis(s.omega * dt)).normalize();
@@ -745,6 +784,35 @@ mod tests {
 mod rotor_tests {
     use super::*;
     use simulation_aircraft::t1s_vtol;
+
+    /// Two motors that turn the same way speed up: at once the airframe turns the other way, by
+    /// what the rotors gained, long before the air on the props does as much.
+    #[test]
+    fn a_rotor_that_speeds_up_turns_the_airframe_the_other_way() {
+        let turn = |rotor_inertia: f32| {
+            let mut p = simulation_aircraft::seeker3::betaflight_params();
+            p.motors.iter_mut().for_each(|m| m.rotor_inertia = rotor_inertia);
+            let mut s = FlightState::new(&p, &Start { pos: Vec3::ZERO, heading: 0.0 });
+            (s.carry, s.phase, s.pos) = (None, Phase::Flying, Vec3::Y * 50.0);
+            s.spool.fill(0.35);
+            let mut cmd = ActuatorCommands::default();
+            for m in &p.motors {
+                // Those whose reaction turns the nose to the right (about -Y).
+                cmd.out[m.channel] = if m.reaction < 0.0 { 0.5 } else { 0.2 };
+            }
+            for _ in 0..10 {
+                step(&p, &mut s, &cmd, &Environment { wind: Vec3::ZERO }, &Flat, &[], 0.001);
+            }
+            (s.omega.y, s.spool.clone(), p)
+        };
+        let ((without, ..), (with, spool, p)) = (turn(0.0), turn(8.0e-7));
+        let full = 2.0 * PI * p.motors[0].full_rps;
+        let gained: f32 =
+            p.motors.iter().zip(&spool).map(|(m, f)| m.reaction.signum() * 8.0e-7 * full * (f - 0.35)).sum();
+        assert!(without < 0.0 && with < 5.0 * without, "{with:.2} against {without:.2} rad/s");
+        let kick = (with - without) * p.inertia.y;
+        assert!((kick / gained - 1.0).abs() < 0.05, "the airframe gets what the rotors gain: {kick:e} {gained:e}");
+    }
 
     /// The thrust of the first lift rotor after one step, with the lift motors at a steady
     /// throttle, the plane at `height` (m, the CG) moving at `vel`.

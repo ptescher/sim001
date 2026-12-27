@@ -24,12 +24,10 @@ fn cell(x: f32, z: f32) -> (i32, i32) {
     ((x / CELL).floor() as i32, (z / CELL).floor() as i32)
 }
 
-/// The obstacle a tree is to the flight model: a cylinder as wide as the trunk and crown the same
-/// way the 3D view grows them (`visualization_world::terrain::obstacles`), standing on the ground
-/// at `ground` m.
+/// The obstacle a tree is to the flight model, as in the 3D view's world
+/// (`visualization_world::terrain::obstacles`), standing on the ground at `ground` m.
 fn obstacle(t: &TreeSpot, ground: f32) -> Obstacle {
-    let pos = crate::world::to_world(t.at, ground);
-    Obstacle { pos, radius: t.crown(), top: ground + t.height * 0.95, bottom: ground - 1.0 }
+    simulation_physics::tree::obstacle(crate::world::to_world(t.at, ground), t.height, t.conifer)
 }
 
 impl Forest {
@@ -114,7 +112,8 @@ mod tests {
         let mut near = vec![];
         forest.near(crate::world::to_world(tree.at, ground + tree.height * 0.5), &mut near);
         let o = near.iter().find(|o| (o.pos.x - crate::world::to_world(tree.at, 0.0).x).abs() < 0.01).unwrap();
-        assert!((o.top - (ground + tree.height * 0.95)).abs() < 0.01, "top {} on ground {ground}", o.top);
+        let drawn = if tree.conifer { 0.95 } else { 0.8 };
+        assert!((o.top - (ground + tree.height * drawn)).abs() < 0.01, "top {} on ground {ground}", o.top);
         assert!((o.bottom - (ground - 1.0)).abs() < 0.01, "bottom {}", o.bottom);
         // Higher than any tree on its ground, a plane meets none.
         forest.near(crate::world::to_world(tree.at, ground + tree.height + 1.0), &mut near);

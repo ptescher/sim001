@@ -195,8 +195,8 @@ pub struct TreeSpot {
 }
 
 impl TreeSpot {
-    /// How far the tree's trunk and crown reach out from where it stands (m), as the 3D view grows
-    /// them (`visualization_world::terrain::obstacles`).
+    /// How far to stay from where the tree stands (m): past the widest crown the 3D view grows. (The
+    /// flight model's branches reach less far, `simulation_physics::tree`.)
     pub fn crown(&self) -> f32 {
         self.height * if self.conifer { 0.18 } else { 0.26 }
     }

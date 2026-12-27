@@ -1,7 +1,8 @@
 //! The DeepSpace Seeker 3: a 3 inch, deadcat quadcopter. A 139 mm wheelbase, four 1505 4000KV
 //! motors on 3 inch tri-blade props, 4S, and a flight controller (an F722); 175 g without the
-//! pack, under 250 g with a 650 to 1100 mAh one. It has no wing: ArduPilot flies it as a
-//! quadplane with a quad frame (`ardupilot/seeker3.parm`).
+//! pack. It has no wing: ArduPilot flies it as a quadplane with a quad frame
+//! (`ardupilot/seeker3.parm`), with a pack that lasts a game of Towers ([`params`]). As it is sold,
+//! on Betaflight, it is [`betaflight_params`].
 //!
 //! The retailer gives the weight, wheelbase, motors and props; the arm layout (the front arms
 //! shortened so the props stay out of the camera) and everything about the motors' thrust is an
@@ -10,7 +11,7 @@
 //! Outputs (SERVO1 to SERVO4): Motor 1 (front right), Motor 2 (rear left), Motor 3 (front left),
 //! Motor 4 (rear right), as ArduPilot's quad X has them.
 
-use crate::{AircraftParams, ContactPoint, MotorSpec, Output, OutputKind, StartStyle};
+use crate::{AircraftParams, Betaflight, ContactPoint, MotorSpec, Output, OutputKind, StartStyle};
 use glam::Vec3;
 use std::f32::consts::PI;
 
@@ -49,7 +50,11 @@ pub fn params() -> AircraftParams {
             lift: true,
             // A counter-clockwise prop (right-hand about up) pushes the airframe round clockwise.
             reaction: if ccw { -0.008 } else { 0.008 },
+            rotor_inertia: 0.0,
             tip_speed: 180.0,
+            // 4000 KV * 15.2 V * ~0.75 loaded.
+            full_rps: 760.0,
+            blades: 3,
         })
         .collect();
     // Feet under the motors: it sits level on a pad.
@@ -75,10 +80,66 @@ pub fn params() -> AircraftParams {
         battery_resistance: 0.04,
         start: StartStyle::Ground { rest_height: 0.022 },
         flight_controller: true,
+        whoop: false,
         betaflight: None,
         // The mode channel: climb-rate hover, position hold, guided, auto, the way home, land.
         rc_modes: vec!["QHOVER", "QLOITER", "GUIDED", "AUTO", "QRTL", "QLAND"],
     }
+}
+
+/// The same drone as it is sold: on Betaflight, with the pack that a pilot straps on.
+///
+/// From Oscar Liang's review: 178 g with a DJI O4 Pro and no pack, 6 to 7 A in a cruise, about 7
+/// minutes of that or 4 to 5 of freestyle on a 4S 850 mAh LiPo, and about 150 km/h. BETAFPV's pack
+/// of that size weighs 98 to 102 g. Nobody publishes a load chart of the Aether 1505 4000KV: the
+/// motor here is a little weaker than the bigger T-Motor F1507 3800KV on a 3 inch tri-blade
+/// (550 g at 16.4 A and 15.2 V, and the same shape: thrust with the square of the speed, current
+/// with its power of 2.5). The drag is set so that it flies as fast and as long as the review says.
+pub fn betaflight_params() -> AircraftParams {
+    let mut p = params();
+    p.mass = 0.278;
+    // The motors and props at the ends of the arms (56 g), the pack over the middle (100 g), and
+    // the frame, the stack and the camera along it.
+    p.inertia = Vec3::new(0.00034, 0.00046, 0.00023);
+    for (m, &(.., ardupilot, ccw)) in p.motors.iter_mut().zip(&LAYOUT) {
+        // ArduPilot's motors 1 to 4 are Betaflight's 2, 3, 4 and 1.
+        m.channel = [1, 2, 3, 0][ardupilot];
+        // The factory has the props turn out at the front (`yaw_motors_reversed = ON`), the other
+        // way round from ArduPilot's quad X.
+        m.reaction = if ccw { 0.0075 } else { -0.0075 };
+        // On a full pack at rest. The pack sags under the four of them: about 440 g each.
+        m.static_thrust = 5.6;
+        // 4000 KV * 16.8 V * ~0.75 loaded.
+        m.full_rps = 840.0;
+        m.max_current = 14.0;
+        // A 6 g bell 14 mm across, and a 1.6 g prop: an estimate from their sizes.
+        m.rotor_inertia = 8.0e-7;
+    }
+    // It lies on its pack when it is upside down, and the tips of the props are not guarded.
+    for (x, z) in [(0.015, 0.035), (0.015, -0.025), (-0.015, 0.035), (-0.015, -0.025)] {
+        p.contacts.push(ContactPoint { pos: Vec3::new(x, 0.037, z), prop: None });
+    }
+    for (i, &(x, z, ..)) in LAYOUT.iter().enumerate() {
+        let out = Vec3::new(x, 0.0, z).normalize() * PROP_RADIUS;
+        p.contacts.push(ContactPoint { pos: Vec3::new(x, MOTOR_Y, z) + out, prop: Some(i) });
+    }
+    p.fuselage_cda = Vec3::new(0.005, 0.0085, 0.003);
+    // Softer feet than the ArduPilot one's: it is easier to turn, and would shake itself over.
+    (p.contact_stiffness, p.contact_damping) = (2000.0, 11.0);
+    p.battery_capacity_mah = 850.0;
+    p.battery_resistance = 0.035;
+    p.flight_controller = false;
+    p.rc_modes = vec![];
+    p.betaflight = Some(Betaflight {
+        name: "seeker3",
+        angle_limit: 60f32.to_radians(),
+        rate_centre: 70f32.to_radians(),
+        // The factory's `roll_srate = 62`.
+        rate_max: 620f32.to_radians(),
+        idle: 0.055,
+        throttle_limit: 1.0,
+    });
+    p
 }
 
 #[cfg(test)]
@@ -94,5 +155,24 @@ mod tests {
         assert!(yaw(0) < 0.0 && yaw(1) < 0.0, "motors 1 and 2 turn counter-clockwise");
         assert!(yaw(2) > 0.0 && yaw(3) > 0.0, "motors 3 and 4 turn clockwise");
         assert_eq!(yaw(0) + yaw(2), 0.0, "level thrust leaves no steady yaw torque");
+    }
+
+    /// On Betaflight it is the drone as it is sold: 178 g, a 4S 850 mAh pack of 100 g, and the
+    /// motors in Betaflight's order with the props turning out at the front (the factory's
+    /// `yaw_motors_reversed = ON`).
+    #[test]
+    fn on_betaflight_it_is_the_drone_as_sold() {
+        let p = betaflight_params();
+        assert_eq!((p.mass, p.battery_cells, p.battery_hv, p.battery_capacity_mah), (0.278, 4.0, false, 850.0));
+        assert!(p.betaflight.is_some() && !p.flight_controller && !p.whoop && p.rc_modes.is_empty());
+        // Betaflight's order: 1 rear right, 2 front right, 3 rear left, 4 front left.
+        for (channel, right, rear, ccw) in
+            [(0, true, true, true), (1, true, false, false), (2, false, true, false), (3, false, false, true)]
+        {
+            let m = p.motors.iter().find(|m| m.channel == channel).unwrap();
+            assert_eq!((m.pos.x > 0.0, m.pos.z > 0.0, m.reaction < 0.0), (right, rear, ccw), "motor {}", channel + 1);
+        }
+        // The one that ArduPilot flies in Towers keeps its big pack.
+        assert_eq!((params().battery_capacity_mah, params().mass), (2500.0, 0.28));
     }
 }

@@ -85,7 +85,7 @@ mkdir -p "$RES/maps"
 for m in maps/*/; do
   n=$(basename "$m")
   mkdir -p "$RES/maps/$n"
-  cp "$m"map.txt "$RES/maps/$n/" 2>/dev/null || true
+  cp "$m"map.txt "$m"preview.jpg "$RES/maps/$n/" 2>/dev/null || true
   # The built pack, without the download cache.
   [ -d "$m/build" ] && rsync -a --exclude cache "$m/build" "$RES/maps/$n/"
 done
@@ -93,8 +93,7 @@ cp maps/README.md "$RES/maps/" 2>/dev/null || true
 mkdir -p "$RES/ardupilot"; find ardupilot -maxdepth 1 -type f -exec cp {} "$RES/ardupilot/" \;
 rsync -a --exclude results docs/ "$RES/docs/"
 mkdir -p "$RES/assets"
-# The real places' maps (mapbuild); the Alpine Valley's is exported below.
-[ ! -d domains/teleoperation/console/assets ] || rsync -a --exclude '/terrain_*' domains/teleoperation/console/assets/ "$RES/assets/"
+# (A real place's map for the console is in its pack; the Alpine Valley's is exported below.)
 # The maps drawn from the 3D world: the station's Alpine Valley, and the three places of Towers. They are
 # exported afresh, straight into the bundle: the checkout keeps the ones it has when the terrain
 # changes, and the installed app must not write into itself.

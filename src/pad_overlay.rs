@@ -1,8 +1,7 @@
 //! On-screen Switch Pro Controller diagram: what every button and stick does, with live
 //! button highlights, stick positions and current mode/rates/camera state.
 //!
-//! Shown automatically when a gamepad becomes the active controller, hidden on launch,
-//! toggled with HOME (or H / F1).
+//! Shown and hidden with HOME (or H / F1), and hidden on launch.
 
 use crate::SharedSim;
 use crate::camera::CamState;
@@ -32,11 +31,11 @@ pub struct PadHint;
 
 /// A diagram part that lights up while its button is held.
 #[derive(Component)]
-pub struct ButtonVis(GamepadButton);
+pub struct ButtonVis(pub GamepadButton);
 
-/// Stick knob that follows the stick (0 = left, 1 = right).
+/// Stick knob that follows the stick (0 = left, 1 = right), and the scale it is drawn at.
 #[derive(Component)]
-pub struct StickKnob(u8);
+pub struct StickKnob(u8, f32);
 
 #[derive(Component, Clone, Copy)]
 pub enum Label {
@@ -59,8 +58,7 @@ pub enum Label {
 #[derive(Resource, Default)]
 pub struct PadOverlayState {
     pub visible: bool,
-    was_gamepad: bool,
-    last_phase: Option<Phase>,
+    was_flown: bool,
 }
 
 fn abs_node(left: f32, top: f32, w: f32, h: f32) -> Node {
@@ -80,28 +78,13 @@ fn round(r: f32) -> BorderRadius {
     BorderRadius::all(px(r))
 }
 
-pub fn spawn_pad_overlay(commands: &mut Commands) {
-    let small = TextFont { font_size: FontSize::Px(13.0), ..default() };
-    let glyph = TextFont { font_size: FontSize::Px(12.0), ..default() };
-
-    let root = commands
-        .spawn((
-            PadOverlay,
-            Node {
-                position_type: PositionType::Absolute,
-                bottom: px(16.0),
-                left: percent(50.0),
-                margin: UiRect::left(px(-W / 2.0)),
-                width: px(W),
-                height: px(H),
-                border_radius: round(14.0),
-                ..default()
-            },
-            BackgroundColor(alpha(P.screen, 0.6)),
-            Visibility::Hidden,
-        ))
-        .id();
-
+/// The pad itself, without the labels: its left top corner is at (250, 46) of the diagram, and it is
+/// 400 x 334 large. `k` scales it, and `from` is the point of the diagram that goes to the corner of
+/// the parent. The buttons light up and the sticks move (see [`update_pad_overlay`]).
+pub fn pad_shapes(commands: &mut Commands, k: f32, from: Vec2) -> Vec<Entity> {
+    let glyph = TextFont { font_size: FontSize::Px(12.0 * k.max(0.8)), ..default() };
+    let abs_node = |x: f32, y: f32, w: f32, h: f32| abs_node((x - from.x) * k, (y - from.y) * k, w * k, h * k);
+    let round = |r: f32| round(r * k);
     let mut parts: Vec<Entity> = Vec::new();
     let part = |commands: &mut Commands,
                 node: Node,
@@ -168,8 +151,8 @@ pub fn spawn_pad_overlay(commands: &mut Commands) {
             .id();
         let knob = commands
             .spawn((
-                StickKnob(i as u8),
-                Node { border_radius: round(14.0), ..abs_node(20.0, 20.0, 28.0, 28.0) },
+                StickKnob(i as u8, k),
+                Node { border_radius: round(14.0), ..abs_node(from.x + 20.0, from.y + 20.0, 28.0, 28.0) },
                 BackgroundColor(color(P.muted)),
             ))
             .id();
@@ -208,6 +191,31 @@ pub fn spawn_pad_overlay(commands: &mut Commands) {
     parts.push(part(commands, abs_node(486.0, 126.0, 22.0, 22.0), PART, 11.0, Some(GamepadButton::Start), Some("+")));
     parts.push(part(commands, abs_node(464.0, 158.0, 22.0, 22.0), PART, 11.0, Some(GamepadButton::Mode), Some("H")));
     parts.push(part(commands, abs_node(414.0, 158.0, 20.0, 20.0), PART, 3.0, None, None));
+    parts
+}
+
+pub fn spawn_pad_overlay(commands: &mut Commands) {
+    let small = TextFont { font_size: FontSize::Px(13.0), ..default() };
+
+    let root = commands
+        .spawn((
+            PadOverlay,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(16.0),
+                left: percent(50.0),
+                margin: UiRect::left(px(-W / 2.0)),
+                width: px(W),
+                height: px(H),
+                border_radius: round(14.0),
+                ..default()
+            },
+            BackgroundColor(alpha(P.screen, 0.6)),
+            Visibility::Hidden,
+        ))
+        .id();
+
+    let mut parts = pad_shapes(commands, 1.0, Vec2::ZERO);
 
     // Callouts: (label, label y, element x, element y, right column?)
     let callouts: [(Label, f32, f32, f32, bool); 13] = [
@@ -275,6 +283,7 @@ pub fn spawn_pad_overlay(commands: &mut Commands) {
 pub fn update_pad_overlay(
     input: Res<PilotInput>,
     sim: Res<SharedSim>,
+    hud: Res<crate::hud::HudState>,
     cam: Res<CamState>,
     mut state: ResMut<PadOverlayState>,
     mut overlay: Single<&mut Visibility, (With<PadOverlay>, Without<PadHint>)>,
@@ -298,15 +307,11 @@ pub fn update_pad_overlay(
         )
     };
 
-    // Auto-show when a gamepad takes over; auto-hide when the plane is thrown.
-    if is_gamepad && !state.was_gamepad {
-        state.visible = true;
-    }
-    state.was_gamepad = is_gamepad;
-    if state.last_phase == Some(Phase::Held) && phase != Phase::Held {
+    // (Before the flight, the steps to take off have a picture of their own: see `takeoff_panel`.)
+    if hud.watch.flown && !state.was_flown {
         state.visible = false;
     }
-    state.last_phase = Some(phase);
+    state.was_flown = hud.watch.flown;
     if is_gamepad && input.has(Action::Help) {
         state.visible = !state.visible;
     }
@@ -314,20 +319,22 @@ pub fn update_pad_overlay(
         state.visible = false;
     }
 
+    // The pad is drawn here and beside the steps to take off: both show what is pressed.
+    if let Some(pad) = &input.pad_view {
+        for (b, mut bg) in &mut buttons {
+            bg.set_if_neq(BackgroundColor(if pad.pressed.contains(&b.0) { LIT } else { PART }));
+        }
+        for (k, mut node) in &mut knobs {
+            let v = if k.0 == 0 { pad.left } else { pad.right };
+            node.left = px((20.0 + v.x.clamp(-1.0, 1.0) * 18.0) * k.1);
+            node.top = px((20.0 - v.y.clamp(-1.0, 1.0) * 18.0) * k.1);
+        }
+    }
+
     **overlay = if is_gamepad && state.visible { Visibility::Visible } else { Visibility::Hidden };
     **hint = if is_gamepad && !state.visible { Visibility::Visible } else { Visibility::Hidden };
     if !(is_gamepad && state.visible) {
         return;
-    }
-    let pad = input.pad_view.as_ref().unwrap();
-
-    for (b, mut bg) in &mut buttons {
-        *bg = BackgroundColor(if pad.pressed.contains(&b.0) { LIT } else { PART });
-    }
-    for (k, mut node) in &mut knobs {
-        let v = if k.0 == 0 { pad.left } else { pad.right };
-        node.left = px(20.0 + v.x.clamp(-1.0, 1.0) * 18.0);
-        node.top = px(20.0 - v.y.clamp(-1.0, 1.0) * 18.0);
     }
 
     let mode1 = input.gamepad.stick_mode == 1;

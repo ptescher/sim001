@@ -13,7 +13,7 @@ Besides the procedural Alpine Valley, the sim can fly real places built from fre
 cd domains/teleoperation/console && cargo run --release -- --station --map cypress
 ```
 
-The station builds the map pack the first time, which takes a few minutes to download. It starts ArduPilot SITL with its home at the place's pilot box, then opens the sim, the sensor feed and the console on that map. The sim can also fly a map on its own: `cargo run --release -- --map berkeley`.
+In the launcher, pick the place and click LAUNCH: it downloads the map the first time, with a progress bar, then starts. The station also builds the map pack the first time, which takes a few minutes to download. It starts ArduPilot SITL with its home at the place's pilot box, then opens the sim, the sensor feed and the console on that map. The sim can also fly a map on its own: `cargo run --release -- --map berkeley`.
 
 ## Where the data comes from
 
@@ -54,7 +54,9 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
    cargo run --release -p visualization_mapbuild -- <name>
    ```
 
-   This writes `maps/<name>/build/` (git-ignored) and the ground station's map in `domains/teleoperation/console/assets/<name>/`. Downloads are cached in `build/cache/`, so re-runs take seconds and a flaky server can't lose data. NAIP and 3DEP cover the US only.
+   This writes `maps/<name>/build/` (git-ignored), with the ground station's map in `build/console/`. From the app bundle, the pack goes to `maps/<name>/build/` in the user's data folder. Downloads are cached in `build/cache/`, so re-runs take seconds and a flaky server can't lose data. NAIP and 3DEP cover the US only.
+
+   The USGS servers are often slow, and their gateway answers 504 to a picture that takes more than 40 s to draw. A tile that times out is fetched as four smaller ones (and those as four again). Any other failure is retried up to six times, with a longer wait each time. If it still stops, run it again: it goes on from what it has.
 
 3. Check `build/landcover_preview.png` against `build/ortho_wide.jpg`. Brown is ground, green trees, blue water, grey paved, red buildings. If trees or water are off for the region, `MAPBUILD_PROBE="lat,lon;lat,lon"` prints the vegetation statistics around known spots to tune the thresholds in `classify()`.
 
@@ -62,11 +64,14 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
 
 | File | Contents |
 | --- | --- |
-| `pack.txt` | Home (lat, lon, ground altitude), the raster squares, credits |
+| `pack.txt` | Home (lat, lon, ground altitude), the raster squares, credits. Written last: a pack with it is complete |
 | `height.f32` | Ground elevation, metres above mean sea level, north-up |
 | `ortho_wide.jpg`, `ortho_core.jpg` | The aerial photos (1 m and 0.4 m) |
 | `landcover.png` | One class per pixel: ground, tree, water, paved, building |
 | `trees.bin` | The trees grown from the canopy |
 | `buildings.txt`, `runway.txt` | OSM footprints as oriented boxes |
+| `console/` | The ground station's map: the photo, a height grid and the georeference |
+
+Beside `map.txt`, `preview.jpg` is a picture of the place from the air (16:9). The launcher shows it under Place, and the loading screen fills with it. It is tracked, unlike the pack. `domains/visualization/world/places/capture.sh` takes it; without one, the place has a plain tile and a plain loading screen.
 
 Positions are metres north and east of home, the same origin ArduPilot uses, so the sim, SITL and the ground station all agree. The pack format is in `domains/visualization/mappack/src/lib.rs`.

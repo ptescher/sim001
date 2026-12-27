@@ -34,6 +34,8 @@ pub fn params() -> AircraftParams {
         m.disk_area = PI * PROP_RADIUS * PROP_RADIUS;
         m.reaction = m.reaction.signum() * 0.02;
         m.tip_speed = 165.0;
+        // 680 KV * 22.2 V * ~0.8 loaded; the tail motor as much slower as its thrust is less.
+        m.full_rps = if i == t1s_vtol::REAR { 186.0 } else { 201.0 };
         if let Some(t) = &mut m.tilt {
             t.rate = 3.0;
         }

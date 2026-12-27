@@ -187,6 +187,11 @@ pub struct SimCore {
     pub ap: ArduPilotLink,
     pid: PidState,
     launch_hold: f32,
+    /// The plane came back by itself, perhaps with the throttle still open: it does not fly until
+    /// the throttle has been closed (and ArduPilot's arm switch has been off).
+    pub throttle_first: bool,
+    /// When (sim time) the plane came to lie where it cannot fly from.
+    down_since: Option<f64>,
     /// Times the aircraft has been reset (sent to the ground station with each video frame).
     pub resets: u16,
     /// With ArduPilot: fly with the sticks through the sim's own modes instead. Physics still
@@ -226,6 +231,7 @@ pub struct Snapshot {
     last_wind: Vec3,
     pid: PidState,
     launch_hold: f32,
+    throttle_first: bool,
     resets: u16,
     direct: bool,
     game: Option<Session>,
@@ -235,6 +241,9 @@ pub struct Snapshot {
 
 /// A function called with the sim and the time since its last call.
 pub type Hook = Box<dyn FnMut(&mut SimCore, f32) + Send>;
+
+/// The sim resets a plane that is down for good after this long (s).
+pub const RESET_AFTER: f32 = 20.0;
 
 /// How often a hook is called (s of sim time).
 const HOOK_DT: f32 = 1.0 / 60.0;
@@ -261,7 +270,7 @@ fn expo(x: f32, e: f32) -> f32 {
     e * x * x * x + (1.0 - e) * x
 }
 
-/// Where the aircraft starts: a plane beside the pilot, and a whoop on the ground nearly 3 m in
+/// Where the aircraft starts: a plane beside the pilot, and a quad on Betaflight on the ground nearly 3 m in
 /// front, where the pilot sees it without looking at their feet.
 fn start(params: &AircraftParams) -> simulation_physics::Start {
     let mut start = terrain::start();
@@ -270,6 +279,14 @@ fn start(params: &AircraftParams) -> simulation_physics::Start {
         start.pos.y = terrain::ground_height(start.pos.x, start.pos.z);
     }
     start
+}
+
+/// A plane higher than this over the ground (m) has taken off.
+pub fn takeoff_height(params: &AircraftParams) -> f32 {
+    0.3 + match params.start {
+        simulation_aircraft::StartStyle::Ground { rest_height } => rest_height,
+        simulation_aircraft::StartStyle::Hand => 0.2,
+    }
 }
 
 impl SimCore {
@@ -289,6 +306,7 @@ impl SimCore {
             last_wind: self.last_wind,
             pid: self.pid,
             launch_hold: self.launch_hold,
+            throttle_first: self.throttle_first,
             resets: self.resets,
             direct: self.direct,
             game: self.game.clone(),
@@ -314,6 +332,7 @@ impl SimCore {
         self.last_wind = s.last_wind;
         self.pid = s.pid;
         self.launch_hold = s.launch_hold;
+        self.throttle_first = s.throttle_first;
         self.resets = s.resets;
         self.direct = s.direct;
         self.game = s.game;
@@ -328,6 +347,7 @@ impl SimCore {
             Input::Sticks(s) => self.sticks = *s,
             Input::Throw => self.launch(),
             Input::Reset => self.reset(),
+            Input::AutoReset => self.reset_by_itself(),
             Input::Recharge => self.state.recharge(),
             Input::Game(k) => self.toggle_game(*k),
             Input::Mode(m) => match &mut self.whoop_link {
@@ -359,7 +379,7 @@ impl SimCore {
             high_rates: true,
             diff_thrust: true,
             // The breeze of the field would carry a 25 g whoop away: it starts in still air.
-            wind: if params.betaflight.is_some() {
+            wind: if params.whoop {
                 WindSettings { speed: 0.0, from_dir: 20.0f32.to_radians(), turbulence: 0.0 }
             } else {
                 WindSettings { speed: 3.0, from_dir: 20.0f32.to_radians(), turbulence: 0.3 }
@@ -395,6 +415,8 @@ impl SimCore {
             },
             pid: PidState::default(),
             launch_hold: 0.0,
+            throttle_first: false,
+            down_since: None,
             resets: 0,
             direct: false,
             game: None,
@@ -489,8 +511,13 @@ impl SimCore {
         self.resets = self.resets.wrapping_add(1);
         self.pid = PidState::default();
         self.launch_hold = 0.0;
+        self.throttle_first = false;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
         self.armed = false;
+        // The battery of a small quadcopter lasts minutes: each flight starts on a fresh one.
+        if self.params.betaflight.is_some() {
+            self.state.recharge();
+        }
         if let Some(link) = &mut self.whoop_link {
             // A radio's switch counts again once it has been off; the B key's goes off by itself.
             let radio = link.aux.is_some() || self.uart_rc.is_some();
@@ -499,6 +526,35 @@ impl SimCore {
             // Betaflight feels every move: it is not carried through the air.
             self.state.snap_to_hand();
         }
+    }
+
+    /// The plane lies where it cannot fly from: crashed, or upside down on the ground.
+    fn is_down(&self) -> bool {
+        let s = &self.state;
+        let upside_down = s.on_ground && (s.rot * Vec3::Y).y < -0.3 && s.vel.length() < 0.5;
+        s.phase == Phase::Crashed || s.phase == Phase::Flying && upside_down
+    }
+
+    /// While the plane is down for good: the time (s) until the sim resets it.
+    pub fn reset_countdown(&mut self) -> Option<f32> {
+        if !self.is_down() {
+            self.down_since = None;
+            return None;
+        }
+        let now = self.state.time;
+        // (A rewind takes the clock back.)
+        let since = self.down_since.map_or(now, |t| t.min(now));
+        self.down_since = Some(since);
+        Some((RESET_AFTER - (now - since) as f32).max(0.0))
+    }
+
+    /// The reset at the end of the countdown. The pilot may have left the throttle open: the plane
+    /// must not go again by itself.
+    fn reset_by_itself(&mut self) {
+        self.reset();
+        self.throttle_first = true;
+        // (The key's switch goes off by itself, a radio's stays where it is.)
+        self.ap.arm_switch = false;
     }
 
     /// Wind at a point: mean wind with a boundary-layer profile plus turbulence.
@@ -567,7 +623,7 @@ impl SimCore {
 
     /// Hand-launch automatically once throttle is held up, like a real throw.
     fn auto_launch(&mut self, throttle: f32, dt: f32) {
-        if self.state.phase == Phase::Held && self.may_launch() && self.is_thrown() {
+        if self.state.phase == Phase::Held && self.may_launch() && self.is_thrown() && !self.throttle_first {
             if throttle > 0.55 {
                 self.launch_hold += dt;
                 if self.launch_hold > 0.6 {
@@ -672,6 +728,8 @@ impl SimCore {
     }
 
     fn step_physics(&mut self, cmd: &ActuatorCommands, dt: f32) {
+        let ardupilot_may_arm = self.ap.enabled && !self.direct && self.arm_switch_is_on();
+        self.throttle_first &= self.sticks.throttle >= betaflight::CLOSED || ardupilot_may_arm;
         let wind = self.wind_at(self.state.pos, self.state.time);
         self.last_wind = wind;
         let env = Environment { wind };
@@ -728,7 +786,8 @@ impl SimCore {
             None => self.pilot_channels(),
         };
         // In a game with ArduPilot nobody arms before GO, whatever is carrying the radio.
-        if self.ap.enabled && !self.may_launch() {
+        // And after a crash, not until the switch has been off.
+        if self.ap.enabled && (!self.may_launch() || self.throttle_first) {
             rc[4] = rc[4].min(1100);
         }
         rc
@@ -1300,6 +1359,193 @@ mod tests {
         assert!(roll.abs() < 5.0 && pitch.abs() < 5.0, "{roll:.0} {pitch:.0}");
     }
 
+    /// BETAFPV lists 4:30 to 5:00 for the Air65 II on 320 mAh, and reviewers get about 4 minutes on
+    /// 300 mAh: some hovering, mostly brisk flying, and a full-throttle climb now and then.
+    #[test]
+    fn a_whoop_battery_lasts_four_to_five_minutes() {
+        let mut c = whoop_in_the_air();
+        c.state.pos.y += 50.0;
+        let (height, dt) = (c.state.pos.y, 1.0 / 600.0);
+        let mut t = 0.0f32;
+        while t < 900.0 && c.state.used_mah < c.params.battery_capacity_mah {
+            let hold = (0.45 + 0.08 * (height - c.state.pos.y) - 0.12 * c.state.vel.y).clamp(0.0, 1.0);
+            // Every 20 s: hover 5 s, cruise 10 s, go fast 4 s, climb 1 s.
+            (c.sticks.pitch, c.sticks.throttle) = match t % 20.0 {
+                0.0..5.0 => (0.0, hold),
+                5.0..15.0 => (-0.5, hold),
+                15.0..19.0 => (-0.75, hold),
+                _ => (0.0, 1.0),
+            };
+            // Round and round, so that it stays near.
+            c.sticks.yaw = 0.3;
+            c.step_standalone(dt);
+            t += dt;
+            assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
+        }
+        assert!((4.0..5.0).contains(&(t / 60.0)), "the battery lasts {:.1} minutes", t / 60.0);
+    }
+
+    /// The Seeker 3 on Betaflight in level flight, 100 m up.
+    fn seeker_in_the_air() -> SimCore {
+        let params = (simulation_aircraft::find("seeker3-betaflight").expect("the Seeker 3 is a plane").params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        c.wind = WindSettings { speed: 0.0, from_dir: 0.0, turbulence: 0.0 };
+        c.set_arm_switch(true);
+        run(&mut c, 0.1);
+        c.state.pos.y += 100.0;
+        c.sticks.throttle = 0.32;
+        run(&mut c, 0.5);
+        c
+    }
+
+    /// Flies the Seeker 3 until its battery is empty: the minutes, and the average current (A).
+    /// `flight` gives the pitch stick, and whether the throttle is full, at a time.
+    fn seeker_battery(flight: impl Fn(f32) -> (f32, bool)) -> (f32, f32) {
+        let mut c = seeker_in_the_air();
+        let (height, dt) = (c.state.pos.y, 1.0 / 600.0);
+        let (mut t, mut trim) = (0.0f32, 0.35f32);
+        while t < 1800.0 && c.state.used_mah < c.params.battery_capacity_mah {
+            let (pitch, full) = flight(t);
+            let climb = (0.5 * (height - c.state.pos.y)).clamp(-4.0, 4.0) - c.state.vel.y;
+            if !full {
+                trim = (trim + 0.1 * climb * dt).clamp(0.1, 0.9);
+            }
+            c.sticks.pitch = pitch;
+            c.sticks.throttle = if full { 1.0 } else { (trim + 0.08 * climb).clamp(0.0, 1.0) };
+            c.sticks.yaw = 0.3;
+            c.step_standalone(dt);
+            t += dt;
+            assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
+        }
+        (t / 60.0, c.state.used_mah * 3.6 / t)
+    }
+
+    /// Oscar Liang's review, on a 4S 850 mAh LiPo: 6 to 7 A and about 7 minutes in a gentle cruise,
+    /// and 4 to 5 minutes of aggressive freestyle.
+    #[test]
+    fn a_seeker_battery_lasts_as_long_as_the_real_one() {
+        let (cruise, amps) = seeker_battery(|_| (-0.5, false));
+        println!("cruise: {cruise:.1} min at {amps:.1} A");
+        assert!((6.0..7.0).contains(&amps) && (6.8..8.5).contains(&cruise), "cruise {cruise:.1} min at {amps:.1} A");
+        // Every 10 s: hover 2 s, cruise 4 s, go fast 3 s, and a punch-out of 1 s.
+        let (freestyle, amps) = seeker_battery(|t| match t % 10.0 {
+            0.0..2.0 => (0.0, false),
+            2.0..6.0 => (-0.5, false),
+            6.0..9.0 => (-0.85, false),
+            _ => (0.0, true),
+        });
+        println!("freestyle: {freestyle:.1} min at {amps:.1} A");
+        assert!((4.0..5.0).contains(&freestyle), "freestyle {freestyle:.1} min at {amps:.1} A");
+    }
+
+    /// The same review: about 150 km/h in calm air. In ACRO at full throttle, leaned as far as
+    /// holds the height.
+    #[test]
+    fn the_seeker_tops_out_at_about_150_km_per_hour() {
+        let mut c = seeker_in_the_air();
+        c.apply(&crate::replay::Input::Mode(FlightMode::Acro));
+        let (height, mut trim, mut best) = (c.state.pos.y, 65.0f32, 0.0f32);
+        let dt = 1.0 / 600.0;
+        for _ in 0..(15.0 / dt) as usize {
+            let climb = (0.5 * (height - c.state.pos.y)).clamp(-5.0, 5.0) - c.state.vel.y;
+            trim = (trim - 2.0 * climb * dt).clamp(40.0, 85.0);
+            let want = (trim - 2.0 * climb).clamp(30.0, 88.0);
+            let nose = c.state.rot * Vec3::NEG_Z;
+            let lean = -nose.y.asin().to_degrees();
+            c.sticks.pitch = (0.05 * (lean - want)).clamp(-1.0, 1.0);
+            c.sticks.throttle = 1.0;
+            c.step_standalone(dt);
+            if (c.state.vel.y).abs() < 1.0 {
+                best = best.max(c.state.vel.length() * 3.6);
+            }
+        }
+        println!("top speed {best:.0} km/h, lean {trim:.0}");
+        assert!((140.0..160.0).contains(&best), "top speed {best:.0} km/h");
+    }
+
+    /// It hovers at about a third of the throttle, stands on its feet in the field's breeze, and
+    /// lies on its battery upside down, where it cannot fly from.
+    #[test]
+    fn the_seeker_stands_in_the_breeze_and_hovers_at_a_third() {
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        assert!(c.wind.speed > 0.0, "the whoop's still air is not for it");
+        let from = c.state.pos;
+        run(&mut c, 3.0);
+        let (moved, up) = (c.state.pos - from, c.state.rot * Vec3::Y);
+        assert!(moved.length() < 0.005 && up.y > 0.999 && c.state.on_ground, "it stays where it is put: {moved}, {up}");
+        let mut c = seeker_in_the_air();
+        c.sticks.throttle = 0.32;
+        run(&mut c, 2.0);
+        assert!(c.state.vel.y.abs() < 3.0, "{:.1} m/s", c.state.vel.y);
+        c.set_arm_switch(false);
+        c.state.pos.y = terrain::ground_height(c.state.pos.x, c.state.pos.z) + 0.06;
+        (c.state.vel, c.state.omega) = (Vec3::ZERO, Vec3::ZERO);
+        c.state.rot = bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+        run(&mut c, 2.0);
+        let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
+        assert!(above > 0.02 && c.is_down(), "it lies on its battery: {above:.3} m");
+    }
+
+    /// The manual's first flight, in the field's breeze: off its feet at 60 % throttle, a lean, level
+    /// again, down to a gentle landing on its feet, and off.
+    #[test]
+    fn the_seeker_flies_the_first_flight_of_the_manual() {
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let mut c = SimCore::new(params, vec![], false, 9002);
+        c.set_arm_switch(true);
+        run(&mut c, 0.5);
+        assert!(c.armed && c.state.on_ground, "it idles on its feet");
+        c.sticks.throttle = 0.6;
+        run(&mut c, 1.0);
+        assert!(c.state.phase == Phase::Flying && c.state.vel.y > 3.0, "it climbs: {:.1} m/s", c.state.vel.y);
+        c.sticks.roll = -0.5;
+        run(&mut c, 0.6);
+        assert!(attitude(&c).0 < -20.0, "it leans to the left: {:.0}", attitude(&c).0);
+        c.sticks.roll = 0.0;
+        run(&mut c, 0.6);
+        assert!(attitude(&c).0.abs() < 3.0, "it is level again: {:.0}", attitude(&c).0);
+        for _ in 0..60 * 600 {
+            let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
+            let sink = -(0.5 * above).clamp(0.4, 4.0);
+            c.sticks.throttle = (0.31 + 0.1 * (sink - c.state.vel.y)).clamp(0.0, 1.0);
+            // Against the breeze, as a pilot does: it touches down without going sideways.
+            let (v, heading) = (c.state.vel, attitude(&c).2);
+            let (sin, cos) = heading.sin_cos();
+            c.sticks.roll = (-0.15 * (v.x * cos + v.z * sin)).clamp(-0.5, 0.5);
+            c.sticks.pitch = (0.15 * (v.x * sin - v.z * cos)).clamp(-0.5, 0.5);
+            c.step_standalone(1.0 / 600.0);
+            if c.state.on_ground {
+                break;
+            }
+        }
+        c.sticks = Sticks::default();
+        run(&mut c, 1.0);
+        c.set_arm_switch(false);
+        run(&mut c, 1.0);
+        let up = c.state.rot * Vec3::Y;
+        assert!(c.state.phase == Phase::Flying && c.state.on_ground && up.y > 0.95, "{} {up}", c.state.crash_reason);
+    }
+
+    /// The yaw stick turns the nose the way it points, with the props turning out too.
+    #[test]
+    fn the_seeker_turns_with_the_yaw_stick() {
+        let mut c = seeker_in_the_air();
+        c.sticks.yaw = 0.5;
+        run(&mut c, 0.5);
+        assert!(c.state.omega.y < -1.0, "nose to the right: {:.1} rad/s", c.state.omega.y);
+    }
+
+    /// Every flight of a whoop starts on a fresh battery. A T1-S keeps its battery: V changes it.
+    #[test]
+    fn a_reset_fits_a_fresh_battery_in_the_whoop_only() {
+        for (mut c, used) in [(whoop(), 0.0), (plain(), 200.0)] {
+            c.state.used_mah = 200.0;
+            c.reset();
+            assert_eq!(c.state.used_mah, used);
+        }
+    }
+
     /// Full stick is the motors' full power: nothing limits the throttle.
     #[test]
     fn the_whoops_throttle_goes_to_all_the_power_it_has() {
@@ -1362,6 +1608,21 @@ mod tests {
         assert!(roll.abs() < 8.0 && pitch.abs() < 8.0, "{roll:.0} {pitch:.0}");
     }
 
+    /// The sim's own Betaflight stops the nose too, from a full turn, without a wag.
+    #[test]
+    fn the_whoop_stops_turning_without_a_wag() {
+        let mut c = whoop_in_the_air();
+        c.sticks.yaw = 1.0;
+        run(&mut c, 0.6);
+        assert!(c.state.omega.y < -9.0, "it turns fast: {:.1} rad/s", c.state.omega.y);
+        c.sticks.yaw = 0.0;
+        run(&mut c, 0.4);
+        for _ in 0..50 {
+            run(&mut c, 0.01);
+            assert!(c.state.omega.y.abs() < 0.5, "the nose still wags: {:.2} rad/s", c.state.omega.y);
+        }
+    }
+
     /// Nobody throws a whoop: not with Space, and not with the throttle up as it is carried back.
     #[test]
     fn the_whoop_is_not_thrown() {
@@ -1417,5 +1678,71 @@ mod tests {
         c.restore(&snap);
         run(&mut c, 1.0);
         assert_eq!((c.state.pos, c.state.rot), first);
+    }
+
+    /// Runs the sim for `secs`, with the reset that `sim_update` gives it.
+    fn run_on(c: &mut SimCore, secs: f32) {
+        for _ in 0..(secs * 1000.0) as u32 {
+            if c.reset_countdown() == Some(0.0) {
+                c.apply(&crate::replay::Input::AutoReset);
+            }
+            c.step_standalone(1.0 / 1000.0);
+        }
+    }
+
+    /// Crashed, the plane comes back by itself after 20 s, and does not go again until the
+    /// throttle has been closed. The time stops with the sim.
+    #[test]
+    fn a_crashed_plane_comes_back_after_20_seconds() {
+        let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 0);
+        assert_eq!(c.reset_countdown(), None);
+        c.sticks.throttle = 1.0;
+        c.state.phase = Phase::Crashed;
+        run_on(&mut c, 19.0);
+        assert_eq!(c.state.phase, Phase::Crashed);
+        let left = c.reset_countdown().unwrap();
+        assert!((0.9..1.1).contains(&left), "{left}");
+        run_on(&mut c, 5.0);
+        assert_eq!(c.state.phase, Phase::Held, "back, and waiting with the throttle open");
+        c.sticks.throttle = 0.0;
+        run_on(&mut c, 0.1);
+        c.sticks.throttle = 1.0;
+        run_on(&mut c, 2.0);
+        assert_eq!(c.state.phase, Phase::Flying);
+    }
+
+    /// A whoop on its back cannot arm or lift off: it comes back too.
+    #[test]
+    fn a_whoop_on_its_back_comes_back() {
+        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 0);
+        run_on(&mut c, 1.0);
+        assert_eq!(c.reset_countdown(), None, "on its feet");
+        c.state.rot *= bevy::math::Quat::from_rotation_z(PI);
+        c.state.pos.y += 0.1;
+        run_on(&mut c, 10.0);
+        assert!(c.reset_countdown().is_some_and(|t| t < 12.0));
+        run_on(&mut c, 14.0);
+        assert_eq!(c.reset_countdown(), None);
+        assert!((c.state.rot * Vec3::Y).y > 0.9, "{:?}", c.state.rot);
+    }
+
+    /// With ArduPilot, the arm switch of a radio counts again after a crash once it has been off.
+    #[test]
+    fn after_a_crash_ardupilot_does_not_arm_by_itself() {
+        let mut c = vtol();
+        (c.radio_arm, c.sticks.throttle) = (Some(true), 0.8);
+        assert_eq!(c.rc_channels()[4], 1900);
+        c.apply(&crate::replay::Input::AutoReset);
+        let step = |c: &mut SimCore| c.step_ardupilot(&[1000; 16], 0.001);
+        step(&mut c);
+        assert_eq!(c.rc_channels()[4], 1100);
+        c.sticks.throttle = 0.0;
+        step(&mut c);
+        assert_eq!(c.rc_channels()[4], 1100, "the switch is still on");
+        c.radio_arm = Some(false);
+        step(&mut c);
+        c.radio_arm = Some(true);
+        step(&mut c);
+        assert_eq!(c.rc_channels()[4], 1900);
     }
 }
