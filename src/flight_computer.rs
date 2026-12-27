@@ -75,8 +75,7 @@ pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
     let s = &c.state;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let p = home.moved(-s.pos.z, s.pos.x, s.pos.y);
-    let whoop = c.params.betaflight.is_some();
-    let (armed, mode) = if whoop {
+    let (armed, mode) = if c.params.betaflight.is_some() {
         (c.armed, betaflight::telemetry_name(c.mode).to_string())
     } else if !c.ap.enabled {
         // Nothing arms the plane without an autopilot: its motors are always live.
@@ -103,7 +102,7 @@ pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
         climb: s.vel.y,
         heading: heading.to_degrees().rem_euclid(360.0),
         // The whoop has no GPS.
-        sats: if whoop { 0 } else { 12 },
+        sats: if c.params.whoop { 0 } else { 12 },
     }
 }
 
@@ -388,6 +387,10 @@ mod tests {
         assert_eq!(report(FlightMode::Angle, false), ("ANGL".into(), false, 0));
         assert_eq!(report(FlightMode::Horizon, true), ("HOR".into(), true, 0));
         assert_eq!(report(FlightMode::Acro, true), ("AIR".into(), true, 0));
+        // The Seeker 3 has a GPS.
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let v = vehicle(&SimCore::new(params, vec![], false, 9002), &home);
+        assert_eq!((v.mode.as_str(), v.sats), ("ANGL", 12));
     }
 
     #[test]

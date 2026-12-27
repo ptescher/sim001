@@ -14,6 +14,7 @@
 /MODELS/*
 !/MODELS/air65.yml
 !/MODELS/seeker3.yml
+!/MODELS/seeker3-betaflight.yml
 !/MODELS/t1s-ranger.yml
 !/MODELS/t1s-vtol.yml
 !/MODELS/t2-cruza.yml

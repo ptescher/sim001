@@ -135,8 +135,11 @@ pub const PLANES: [(&str, &str, &str); 3] = [
 ];
 
 /// The planes that the sim flies without ArduPilot, by `--aircraft` id, name and button.
-pub const HAND_FLOWN: [(&str, &str, &str); 2] =
-    [("t1s-ranger", "T1-S RANGER", "plane-t1s-ranger"), ("air65", "AIR65 II (WHOOP)", "plane-air65")];
+pub const HAND_FLOWN: [(&str, &str, &str); 3] = [
+    ("t1s-ranger", "T1-S RANGER", "plane-t1s-ranger"),
+    ("air65", "AIR65 II (WHOOP)", "plane-air65"),
+    ("seeker3-betaflight", "SEEKER 3 (BETAFLIGHT)", "plane-seeker3-betaflight"),
+];
 
 impl Default for Choices {
     /// What the launcher opens on: the station with ArduPilot, in the Alpine Valley.
@@ -247,8 +250,8 @@ impl Choices {
 
     /// The autopilot that will fly, and whether it is built.
     fn flight_software(&self, arduplane: bool, betaflight: bool) -> (bool, &'static str) {
-        let whoop = self.target == Target::Sim && !self.flight_controller && self.hand_flown == "air65";
-        match (whoop, betaflight, arduplane) {
+        let quad = self.target == Target::Sim && !self.flight_controller && self.hand_flown != "t1s-ranger";
+        match (quad, betaflight, arduplane) {
             (true, true, _) => (true, "Betaflight built"),
             (true, false, _) => {
                 (false, "Betaflight not built (betaflight/build_native.sh): the sim uses a small one of its own")
@@ -286,6 +289,7 @@ impl Choices {
             },
             (Target::Sim, false) => match self.hand_flown {
                 "air65" => "Simulator, BETAFPV Air65 II",
+                "seeker3-betaflight" => "Simulator, Seeker 3 with Betaflight",
                 _ => "Simulator, T1-S Ranger",
             },
             (Target::Station, true) => "Ground station with ArduPilot",
@@ -880,6 +884,9 @@ impl Launcher {
             (Target::Sim, false) if self.choices.hand_flown == "air65" => {
                 "The BETAFPV Air65 II, a 65 mm tiny whoop, in still air and through its FPV camera. Fly it with your radio as a USB joystick, or on its serial line to get telemetry on the radio. The arm switch and the flight modes are the real one's."
             }
+            (Target::Sim, false) if self.choices.hand_flown == "seeker3-betaflight" => {
+                "The DeepSpace Seeker 3, a 3 inch freestyle quadcopter on a 4S 850 mAh battery, with Betaflight. A battery lasts about 7 minutes of cruise, or 4 to 5 of freestyle. It has the switches of the Air65 II."
+            }
             (Target::Sim, false) => "The plain T1-S Ranger: no flight controller, MANUAL only. Throw it and fly.",
             (Target::Station, true) => {
                 "The sim, ArduPilot SITL and the ground control console, tiled over your displays. Uses the native ArduPlane when there is one (ardupilot/build_native.sh, or the bundle), else Docker."
@@ -1296,6 +1303,10 @@ mod tests {
         let commander = Choices { seat: TowersSeat::Commander, ..pilot };
         assert!(!commander.towers_args().contains(&"--tx15-serial".to_string()));
         assert_eq!(whoop.title(), "Simulator, BETAFPV Air65 II");
+        let seeker = Choices { hand_flown: "seeker3-betaflight", ..whoop.clone() };
+        assert_eq!(seeker.sim_args(), ["--aircraft", "seeker3-betaflight"]);
+        assert_eq!(seeker.title(), "Simulator, Seeker 3 with Betaflight");
+        assert_eq!(seeker.flight_software(false, true), (true, "Betaflight built"));
         let station = Choices { target: Target::Station, ..whoop.clone() };
         assert_eq!(station.station_args(false), ["--station", "--direct"], "the station flies the VTOL");
         let vtol = Choices { flight_controller: true, ..whoop };

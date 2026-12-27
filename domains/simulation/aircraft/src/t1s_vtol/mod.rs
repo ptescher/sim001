@@ -58,6 +58,7 @@ pub fn params() -> AircraftParams {
         lift: true,
         // The two props turn opposite ways.
         reaction: -side * 0.012,
+        rotor_inertia: 0.0,
         tip_speed: 90.0,
         // An estimate: what a 5 inch prop with a thrust coefficient of 0.15 needs for this thrust.
         full_rps: 409.0,
@@ -76,6 +77,7 @@ pub fn params() -> AircraftParams {
         tilt: None,
         lift: true,
         reaction: -0.012,
+        rotor_inertia: 0.0,
         tip_speed: 85.0,
         full_rps: 369.0,
         blades: 2,

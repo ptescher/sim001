@@ -13,7 +13,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | Space | Throw the plane |
 | R | Pick the plane up again |
 | V | Fit a fresh battery |
-| M | Flight mode: MANUAL, ANGLE (self-levelling), ACRO (rate). On the Air65 II without a radio: ANGLE, HORIZON, ACRO |
+| M | Flight mode: MANUAL, ANGLE (self-levelling), ACRO (rate). On the Air65 II and the Seeker 3 on Betaflight, without a radio: ANGLE, HORIZON, ACRO |
 | L | Low and high rates |
 | X | Differential thrust on and off |
 | C | Camera: line of sight, chase, FPV |
@@ -28,7 +28,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | F4 | Radio and gamepad profile |
 | F11 | Full screen |
 | G / T | Start a pylon race or a game of tag. The same key stops it. |
-| B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II without a radio, B arms and disarms. |
+| B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II and the Seeker 3 on Betaflight, without a radio, B arms and disarms. |
 | J | Station: change between ArduPilot and Direct control |
 | Esc | Close help, the controller overlay or the calibration wizard |
 | Cmd+Q | Quit |
@@ -127,6 +127,14 @@ The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the m
 
 **Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
 
+### The Seeker 3 and Betaflight
+
+The Seeker 3 uses the same build of Betaflight. In the launcher, choose *SEEKER 3 (BETAFLIGHT)*. Its settings are the tune and the rates of the factory, with the switches of the Air65 II. Thus one radio setup flies the two.
+
+- For the settings of your own Seeker 3, save its `diff all` as `betaflight-seeker3.txt`, in the same folder as `betaflight-air65.txt`. If your drone has other switches, the sim then uses them.
+- The sim ignores `yaw_motors_reversed`. The propellers of the simulated Seeker 3 turn out at the front, as from the factory.
+- The radio gets the position from the GPS, but Betaflight does not. GPS Rescue does not work in the sim.
+
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
 
 ### The models on the radio
@@ -140,14 +148,15 @@ There is one model for each aircraft, in `domains/teleoperation/edgetx/MODELS`:
 | Seeker 3 | `seeker3.yml` | SE | QHOVER, QLOITER, GUIDED, AUTO, QRTL, QLAND |
 | T1S Ranger | `t1s-ranger.yml` | SE | MANUAL, FBWA, CRUISE, AUTO, RTL, LOITER |
 | Air65 II | `air65.yml` | SA | None. CH6 is the mode. |
+| Seeker 3 BF | `seeker3-betaflight.yml` | SA | None. SB (CH6) is the mode. |
 
 Each model has these screens and alerts:
 
-- The first view shows the battery and the time armed. The Air65 II also shows the flight mode. The top bar shows the link quality (RQly).
+- The first view shows the battery and the time armed. The Air65 II and the Seeker 3 BF also show the flight mode. The top bar shows the link quality (RQly).
 - The last view is the *SIM001FC* widget, which connects the radio to the sim on the serial line. The planes have a view of the channels before it.
 - While the aircraft is armed, the radio says *low battery* below 3.5 V a cell, and *critical low battery* below 3.3 V. It warns when the link quality is below 70 %.
 
-In the *Air65 II* model, SB is the mode: up is ANGLE, the middle is HORIZON and down is ACRO. ACRO does not make the whoop level. The radio warns you when you choose the model and SA, SB or SC is not up, so you start disarmed and in ANGLE.
+In the *Air65 II* and *Seeker 3 BF* models, SB is the mode: up is ANGLE, the middle is HORIZON and down is ACRO. ACRO does not make the aircraft level. The radio warns you when you choose the model and SA, SB or SC is not up, so you start disarmed and in ANGLE.
 
 If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. To get all of our model, first delete or rename the one on the radio. If your model has another name, add `--as "Air65 II=My whoop"`.
 
