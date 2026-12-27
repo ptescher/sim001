@@ -365,25 +365,30 @@ mod tests {
         false
     }
 
-    /// A battlefield renders while an app asks for it: when the app leaves, its request goes, and
-    /// the battlefield stops rendering for nobody.
-    #[test]
-    fn when_the_app_leaves_its_request_goes() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let links = serve(port - 20, 1);
-        let shared = links.0[0].clone();
-        let began = Instant::now();
-        let mut app = loop {
-            match TcpStream::connect(("127.0.0.1", port)) {
-                Ok(s) => break s,
-                Err(e) if began.elapsed() > Duration::from_secs(3) => panic!("no battlefield to connect to: {e}"),
-                Err(_) => std::thread::sleep(Duration::from_millis(20)),
-            }
-        };
-        let r = Request { eye: Eye::default(), width: 64, height: 36, seq: 1 };
-        app.write_all(&r.encode()).unwrap();
-        assert!(until(3.0, || shared.request.lock().unwrap().is_some()), "the request came");
-        drop(app);
-        assert!(until(3.0, || shared.request.lock().unwrap().is_none()), "the request stayed after the app left");
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        /// A battlefield renders while an app asks for it: when the app leaves, its request goes, and
+        /// the battlefield stops rendering for nobody.
+        #[test]
+        fn when_the_app_leaves_its_request_goes() {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let links = serve(port - 20, 1);
+            let shared = links.0[0].clone();
+            let began = Instant::now();
+            let mut app = loop {
+                match TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(s) => break s,
+                    Err(e) if began.elapsed() > Duration::from_secs(3) => panic!("no battlefield to connect to: {e}"),
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            };
+            let r = Request { eye: Eye::default(), width: 64, height: 36, seq: 1 };
+            app.write_all(&r.encode()).unwrap();
+            assert!(until(3.0, || shared.request.lock().unwrap().is_some()), "the request came");
+            drop(app);
+            assert!(until(3.0, || shared.request.lock().unwrap().is_none()), "the request stayed after the app left");
+        }
     }
 }

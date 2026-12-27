@@ -49,9 +49,9 @@ Vocabulary:
   State: the last plan item is none | TAKEOFF | WAYPOINT | LOITER_UNLIM | LOITER_TURNS | LAND | RTL
     Set: change the last item's command to {value}
     Shows: the last item of the dashed plan is {value}
-  State: the takeoff is planned | not planned
+  State: the takeoff is planned | unplanned
     Shows: planned: the first item of the plan is a takeoff at home
-    Shows: not planned: the plan has no takeoff
+    Shows: unplanned: the plan has no takeoff
   State: the newest waypoint is at the plan altitude | at another altitude
     Shows: at the plan altitude: the new waypoint goes at the altitude between ALT- and ALT+
     Shows: at another altitude: the waypoints that are already in the plan keep their altitude
@@ -59,7 +59,7 @@ Vocabulary:
     Shows: up to date: the solid line of the mission on the vehicle is the same as the dashed plan
     Shows: out of date: the dashed plan and the solid line of the mission on the vehicle are different
     Shows: stays the same: the solid line of the mission on the vehicle does not change
-  State: the home position is set | not set
+  State: the home position is set | unset
     Shows: set: the map marks home where the plane was armed
     Shows[iOS]: set: the HOME badge turns green
   State: the waypoints are unchecked | clear of the terrain | too low somewhere
@@ -157,7 +157,7 @@ Vocabulary:
     And the plan has 0 items
     And the plan altitude is 40 m
     And the last plan item is none
-    And the takeoff is not planned
+    And the takeoff is unplanned
     And the vehicle mission is empty
     And the home position is set
     And the waypoints are unchecked
@@ -186,9 +186,9 @@ Vocabulary:
 
 
   # A radio (see Flying with a radio)
-  State: the radio is calibrated | not calibrated
+  State: the radio is calibrated | uncalibrated
     Shows: calibrated: the sim says Radio calibrated and saved to controls.cfg, and the sticks and switches of the radio work
-    Shows: not calibrated: the sim has not seen this radio's sticks, and its switches do nothing
+    Shows: uncalibrated: the sim has not seen this radio's sticks, and its switches do nothing
   Event: the pilot calibrates the radio
     Say: press F2 in the sim window, and follow the prompts on the screen. Do each step in order: put the sticks in the middle with the throttle all the way down, and press Enter. Push the aileron stick right, the elevator stick up and the rudder stick right, one at a time, and hold each one until the prompt changes. Push the throttle stick all the way up. Then the sim asks for buttons for its other functions, one at a time: press Enter to skip all of them, because the arm switch, the mode buttons and the camera knobs are channels, and [[Setting up the TX15]] shows how the sim reads them
   State: the throttle stick is low | middle | high

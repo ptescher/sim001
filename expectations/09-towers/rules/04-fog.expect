@@ -30,7 +30,7 @@ Feature: What a team sees
     Given the Red scout is far from anything Blue
     When the game runs for 10 seconds
     Then the Red scout on the Blue map is unknown
-    And the Red scout on the Red map is not spotted
+    And the Red scout on the Red map is hidden
 
   Expectation: An enemy drone that goes into the fog stays where the team last saw it
     Given the Red scout is near a Blue drone

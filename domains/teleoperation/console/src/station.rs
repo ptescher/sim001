@@ -774,116 +774,6 @@ mod tests {
         assert_eq!(text.matches("--- started ").count(), 2, "{text}");
     }
 
-    /// An autopilot that dies (ArduPlane panics now and then as it comes up) is started again,
-    /// and the log says so; one that is running is left alone, and so is the next of another instance.
-    #[test]
-    fn an_autopilot_that_died_is_started_again_and_one_that_runs_is_left_alone() {
-        let dir = std::env::temp_dir().join(format!("sim001-supervise-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut children: Vec<(usize, Child)> =
-            vec![(0, Command::new("true").spawn().unwrap()), (1, Command::new("sleep").arg("30").spawn().unwrap())];
-        let running_pid = children[1].1.id();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let mut respawned = vec![];
-        let said = restart_dead(
-            &mut children,
-            &mut Tries::default(),
-            |_| dir.clone(),
-            |instance| {
-                respawned.push(instance);
-                Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
-            },
-        );
-        assert_eq!(respawned, vec![0]);
-        assert_eq!(said.len(), 1);
-        assert!(said[0].contains("ArduPlane 0") && said[0].contains("exited") && said[0].contains("again"), "{said:?}");
-        assert_eq!(children[1].1.id(), running_pid, "the one that was running is the same one");
-        assert!(children[0].1.try_wait().unwrap().is_none(), "the new one runs");
-        // The log has a line that says it died.
-        let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap_or_default();
-        assert!(log.contains("--- exited"), "{log}");
-        // Nothing dead, nothing done.
-        assert!(
-            restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("nothing is dead"))
-                .is_empty()
-        );
-        for (_, c) in &mut children {
-            let _ = c.kill();
-        }
-    }
-
-    /// ArduPlane that panics does not always exit: it can hang with its panic on screen, and a station
-    /// that waits for its heartbeat waits for ever. A panic in the output since the last start is as
-    /// good as an exit: the autopilot is stopped and started again.
-    #[test]
-    fn an_autopilot_that_panicked_and_hung_is_stopped_and_started_again() {
-        let dir = std::env::temp_dir().join(format!("sim001-panic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("arduplane.log"), "--- started 1 ---\nSetting SIM_SPEEDUP=1.0\nPANIC: Should not be called on invalid location\nRunning: sh dumpstack.sh 1\n").unwrap();
-        let hung = Command::new("sleep").arg("30").spawn().unwrap();
-        let hung_pid = hung.id();
-        let mut children = vec![(0, hung)];
-        let said = restart_dead(
-            &mut children,
-            &mut Tries::default(),
-            |_| dir.clone(),
-            |_| Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string()),
-        );
-        assert_eq!(said.len(), 1);
-        assert!(said[0].contains("panicked") && said[0].contains("again"), "{said:?}");
-        assert_ne!(children[0].1.id(), hung_pid);
-        let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap();
-        assert!(log.contains("--- exited (panicked"), "{log}");
-        // A panic of an earlier start, with a start since, is history.
-        std::fs::write(
-            dir.join("arduplane.log"),
-            "--- started 1 ---\nPANIC: old\n--- exited (killed) ---\n--- started 2 ---\nStarting SITL\n",
-        )
-        .unwrap();
-        assert!(
-            restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("it is fine")).is_empty()
-        );
-        for (_, c) in &mut children {
-            let _ = c.kill();
-        }
-    }
-
-    /// An autopilot that panics at every start is not started for ever: after a few in a row the
-    /// station gives up, says why, and the run can fail at once instead of waiting out its budgets.
-    #[test]
-    fn an_autopilot_that_keeps_panicking_is_given_up_on() {
-        let dir = std::env::temp_dir().join(format!("sim001-giveup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let panics = "--- started 1 ---\nPANIC: Should not be called on invalid location\n";
-        std::fs::write(dir.join("arduplane.log"), panics).unwrap();
-        let mut children = vec![(0, Command::new("sleep").arg("30").spawn().unwrap())];
-        let mut tries = Tries::default();
-        let mut starts = 0;
-        for _ in 0..10 {
-            restart_dead(
-                &mut children,
-                &mut tries,
-                |_| dir.clone(),
-                |_| {
-                    starts += 1;
-                    // The new start panics at once, as the last did.
-                    std::fs::write(dir.join("arduplane.log"), panics).unwrap();
-                    Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
-                },
-            );
-        }
-        assert_eq!(starts, MAX_PANIC_RESTARTS, "started again only so many times");
-        assert!(children.is_empty(), "and then left alone");
-        let why = tries.gave_up();
-        assert!(
-            why.as_deref().is_some_and(|w| w.contains("ArduPlane 0") && w.contains("PANIC") && w.contains("giving up")),
-            "{why:?}"
-        );
-    }
-
     #[test]
     fn each_autopilot_is_a_container_of_its_own() {
         let logs = std::path::Path::new("/logs");
@@ -896,5 +786,125 @@ mod tests {
         assert!(!kestrel.contains(&"-p".to_string()), "nobody connects to it");
         assert!(kestrel.contains(&"INSTANCE=1".to_string()) && kestrel.contains(&"HOME_LOC=1,2,3,4".to_string()));
         assert!(kestrel.contains(&"AIRCRAFT=t1s-vtol".to_string()), "a plane like yours");
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        /// An autopilot that dies (ArduPlane panics now and then as it comes up) is started again,
+        /// and the log says so; one that is running is left alone, and so is the next of another instance.
+        #[test]
+        fn an_autopilot_that_died_is_started_again_and_one_that_runs_is_left_alone() {
+            let dir = std::env::temp_dir().join(format!("sim001-supervise-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut children: Vec<(usize, Child)> =
+                vec![(0, Command::new("true").spawn().unwrap()), (1, Command::new("sleep").arg("30").spawn().unwrap())];
+            let running_pid = children[1].1.id();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut respawned = vec![];
+            let said = restart_dead(
+                &mut children,
+                &mut Tries::default(),
+                |_| dir.clone(),
+                |instance| {
+                    respawned.push(instance);
+                    Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
+                },
+            );
+            assert_eq!(respawned, vec![0]);
+            assert_eq!(said.len(), 1);
+            assert!(
+                said[0].contains("ArduPlane 0") && said[0].contains("exited") && said[0].contains("again"),
+                "{said:?}"
+            );
+            assert_eq!(children[1].1.id(), running_pid, "the one that was running is the same one");
+            assert!(children[0].1.try_wait().unwrap().is_none(), "the new one runs");
+            // The log has a line that says it died.
+            let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap_or_default();
+            assert!(log.contains("--- exited"), "{log}");
+            // Nothing dead, nothing done.
+            assert!(
+                restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("nothing is dead"))
+                    .is_empty()
+            );
+            for (_, c) in &mut children {
+                let _ = c.kill();
+            }
+        }
+
+        /// ArduPlane that panics does not always exit: it can hang with its panic on screen, and a station
+        /// that waits for its heartbeat waits for ever. A panic in the output since the last start is as
+        /// good as an exit: the autopilot is stopped and started again.
+        #[test]
+        fn an_autopilot_that_panicked_and_hung_is_stopped_and_started_again() {
+            let dir = std::env::temp_dir().join(format!("sim001-panic-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("arduplane.log"), "--- started 1 ---\nSetting SIM_SPEEDUP=1.0\nPANIC: Should not be called on invalid location\nRunning: sh dumpstack.sh 1\n").unwrap();
+            let hung = Command::new("sleep").arg("30").spawn().unwrap();
+            let hung_pid = hung.id();
+            let mut children = vec![(0, hung)];
+            let said = restart_dead(
+                &mut children,
+                &mut Tries::default(),
+                |_| dir.clone(),
+                |_| Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string()),
+            );
+            assert_eq!(said.len(), 1);
+            assert!(said[0].contains("panicked") && said[0].contains("again"), "{said:?}");
+            assert_ne!(children[0].1.id(), hung_pid);
+            let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap();
+            assert!(log.contains("--- exited (panicked"), "{log}");
+            // A panic of an earlier start, with a start since, is history.
+            std::fs::write(
+                dir.join("arduplane.log"),
+                "--- started 1 ---\nPANIC: old\n--- exited (killed) ---\n--- started 2 ---\nStarting SITL\n",
+            )
+            .unwrap();
+            assert!(
+                restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("it is fine"))
+                    .is_empty()
+            );
+            for (_, c) in &mut children {
+                let _ = c.kill();
+            }
+        }
+
+        /// An autopilot that panics at every start is not started for ever: after a few in a row the
+        /// station gives up, says why, and the run can fail at once instead of waiting out its budgets.
+        #[test]
+        fn an_autopilot_that_keeps_panicking_is_given_up_on() {
+            let dir = std::env::temp_dir().join(format!("sim001-giveup-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let panics = "--- started 1 ---\nPANIC: Should not be called on invalid location\n";
+            std::fs::write(dir.join("arduplane.log"), panics).unwrap();
+            let mut children = vec![(0, Command::new("sleep").arg("30").spawn().unwrap())];
+            let mut tries = Tries::default();
+            let mut starts = 0;
+            for _ in 0..10 {
+                restart_dead(
+                    &mut children,
+                    &mut tries,
+                    |_| dir.clone(),
+                    |_| {
+                        starts += 1;
+                        // The new start panics at once, as the last did.
+                        std::fs::write(dir.join("arduplane.log"), panics).unwrap();
+                        Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
+                    },
+                );
+            }
+            assert_eq!(starts, MAX_PANIC_RESTARTS, "started again only so many times");
+            assert!(children.is_empty(), "and then left alone");
+            let why = tries.gave_up();
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("ArduPlane 0") && w.contains("PANIC") && w.contains("giving up")),
+                "{why:?}"
+            );
+        }
     }
 }

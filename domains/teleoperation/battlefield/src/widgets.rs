@@ -96,7 +96,7 @@ pub fn camera_tile(
                     fill_rect(window, x, y, w, h, c(0x000000));
                     match &image {
                         Some(img) => {
-                            let _ = window.paint_image(b, Corners::default(), img.clone(), 0, false);
+                            let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
                         }
                         None => {
                             let message = if no_link { "NO LINK" } else { "NO SIGNAL" };

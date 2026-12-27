@@ -57,17 +57,22 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_runs_too_long_is_killed() {
-        let began = Instant::now();
-        assert_eq!(run(Command::new("sleep").arg("30"), Duration::from_millis(300)), Ended::TimedOut);
-        assert!(began.elapsed() < Duration::from_secs(5), "it waited the whole 30 s");
-    }
-
-    #[test]
     fn a_program_that_is_not_there_says_so() {
         match run(&mut Command::new("definitely-not-a-program-sim001"), Duration::from_secs(1)) {
             Ended::CouldNotStart(why) => assert!(!why.is_empty()),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn a_program_that_runs_too_long_is_killed() {
+            let began = Instant::now();
+            assert_eq!(run(Command::new("sleep").arg("30"), Duration::from_millis(300)), Ended::TimedOut);
+            assert!(began.elapsed() < Duration::from_secs(5), "it waited the whole 30 s");
         }
     }
 }

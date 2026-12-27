@@ -6,8 +6,9 @@ description = "Ground control station for SIM001 + ArduPlane SITL, built on GPUI
 
 [dependencies]
 sim001_cli.workspace = true
-gpui = "0.2.2"
-mavlink = { version = "0.19", default-features = false, features = ["std", "transport-tcp", "transport-udp", "dialect-ardupilotmega", "dialect-common", "mav2-message-extensions"] }
+gpui.workspace = true
+gpui_platform.workspace = true
+mavlink = { version = "0.21", default-features = false, features = ["std", "transport-tcp", "transport-udp", "dialect-ardupilotmega", "dialect-common", "mav2-message-extensions"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 teleoperation_shared = { path = "../shared" }
 aviation_line = { path = "../../aviation/line" }
@@ -41,3 +42,6 @@ objc2-app-kit = { version = "0.3.2", features = ["NSScreen", "NSWindow", "NSResp
 [[bin]]
 name = "sim001_gcs"
 path = "src/main.rs"
+
+[dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }

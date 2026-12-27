@@ -4,7 +4,7 @@
 
 use aviation_computer::{FlightComputer, Handset, Vehicle};
 use communication_telemetry::{MavMessage, Parser, frame};
-use expectation_harness::{Acceptance, Bindings, RunOptions};
+use expectation_harness::{Bindings, RunOptions};
 use expectation_story::Status;
 use mavlink::dialects::common::*;
 use std::path::Path;
@@ -187,7 +187,7 @@ fn stick(pct: f64) -> u16 {
 
 fn driver() -> Bindings<World> {
     Bindings::new(World::new())
-        .observe("the TX15", |w| if w.handset.connected() { "connected" } else { "not connected" })
+        .observe("the TX15", |w| if w.handset.connected() { "connected" } else { "unplugged" })
         .observe("the TX15 roll stick", |w| (w.handset.channels[0] as f64 - 1500.0) / 5.0)
         .observe("the TX15 pitch stick", |w| (w.handset.channels[1] as f64 - 1500.0) / 5.0)
         .observe("the TX15 throttle stick", |w| (w.handset.channels[2] as f64 - 1000.0) / 10.0)
@@ -238,7 +238,7 @@ fn driver() -> Bindings<World> {
             if w.warm { w.north as f64 } else { w.station_lat.map_or(0.0, |l| ((l - HOME_LAT) * 111_320.0).round()) }
         })
         .observe("the ground station telemetry rate", |w| w.station_bytes as f64 / (w.t - w.started).max(1.0))
-        .observe("the autopilot command", |w| if w.command_received { "received" } else { "not received" })
+        .observe("the autopilot command", |w| if w.command_received { "received" } else { "awaited" })
         .set("the TX15", |w, v| w.handset.set_connected(v.as_str() == Some("connected")))
         .set("the TX15 roll stick", |w, v| w.handset.channels[0] = stick(v.as_f64().unwrap()))
         .set("the TX15 pitch stick", |w, v| w.handset.channels[1] = stick(v.as_f64().unwrap()))
@@ -291,13 +291,16 @@ fn driver() -> Bindings<World> {
         .on_screenshot(|w| expectation_harness::Screenshot::svg(w.handset.screen.to_svg()))
 }
 
+/// With pictures of the TX15's screen. With SIM001_DOCS=DIR the results and pictures go into the
+/// project's docs, beside the other runners'.
 #[test]
-fn every_test_of_the_section_passes() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+fn every_test_of_the_section_passes_with_pictures_of_the_screen() {
+    let (a, published) = section_suite::load_for_docs("aviation", None);
+    let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("aviation_docs"));
     let section = a.suite.sections.iter().find(|s| s.slug == "aviation").expect("an aviation section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut driver(), &RunOptions::default());
+    let report =
+        a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), share_starts: false, ..Default::default() });
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {} {:?}", r.status, p.title, r.start.error);
@@ -310,17 +313,7 @@ fn every_test_of_the_section_passes() {
         .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
         .collect();
     assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
-}
 
-/// The same, with pictures of the TX15's screen. With SIM001_DOCS=DIR the results and pictures go
-/// into the project's docs, beside the other runners'.
-#[test]
-fn the_section_documents_itself_with_pictures_of_the_screen() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
-    let published = std::env::var("SIM001_DOCS").ok().map(std::path::PathBuf::from);
-    let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("aviation_docs"));
-    let report = a.run(&mut driver(), &RunOptions { docs_dir: Some(out.clone()), ..Default::default() });
     if published.is_some() {
         a.publish(&out, "aviation", &report).unwrap();
     } else {

@@ -40,6 +40,6 @@ Feature: Setting up the TX15
   Expectation: F2 calibrates the radio
     The calibration needs the radio. If you do not have a radio, the sim tells you to connect
     one. The sim saves the calibration when it ends, and you can do it again at any time.
-    Given the radio is not calibrated
+    Given the radio is uncalibrated
     When the pilot calibrates the radio
     Then the radio is calibrated

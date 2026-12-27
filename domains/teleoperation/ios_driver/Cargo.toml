@@ -13,3 +13,6 @@ expectation_story.workspace = true
 [[bin]]
 name = "sim001_ios_expect"
 path = "src/main.rs"
+
+[dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }

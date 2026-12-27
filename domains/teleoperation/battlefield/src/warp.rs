@@ -100,6 +100,7 @@ pub fn paint(window: &mut Window, image: &Arc<RenderImage>, from: Eye, lens: Len
                 window.with_content_mask(Some(mask), |window| {
                     let _ = window.paint_image(
                         rect(s.at.0, s.at.1, s.at.2, s.at.3),
+                        rect(s.at.0, s.at.1, s.at.2, s.at.3),
                         Corners::default(),
                         image.clone(),
                         0,
@@ -109,7 +110,7 @@ pub fn paint(window: &mut Window, image: &Arc<RenderImage>, from: Eye, lens: Len
             }
         }
         None => {
-            let _ = window.paint_image(rect(x, y, w, h), Corners::default(), image.clone(), 0, false);
+            let _ = window.paint_image(rect(x, y, w, h), rect(x, y, w, h), Corners::default(), image.clone(), 0, false);
         }
     }
 }

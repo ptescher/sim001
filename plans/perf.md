@@ -12,7 +12,7 @@ biggest first.
   target dir); the GPU by Instruments' Metal System Trace (GPU busy time and each encoder's time).
   A/B runs pin the render scale with `SIM001_SCALE=0.5` (1600×900) so that each run draws as many
   pixels.
-- **The tests:** CI's nextest log (each test's time), and macOS `sample` on the slowest suite.
+- **The tests:** `RUSTC_BOOTSTRAP=1 cargo test -- -Zunstable-options --report-time` (each test's time), and macOS `sample` on the slowest suite.
 
 ## The sim: 28 fps in flight, bound by the GPU and by the CPU
 
@@ -92,6 +92,13 @@ runs each test in a process of its own), and several tests in a crate run the sa
 6. **In the expectation framework** (its own repository): make the planner cheaper (no clones of the
    constraint maps in `implies`; memoize what a condition implies), and cache a plan on disk by the
    hash of the specs, so that the second test of a suite does not plan again.
+
+**Done here (2026-12-26, branch fast-tests)**, without the framework: each suite plans only its own
+section (`tools/section_suite`; the tests are the same, which its ignored tests compare), a suite runs
+once for its results and its pictures, and CI runs `cargo test`, not nextest, so the tests of a crate
+share one Alpine Valley. Left: the Towers section still takes ~30 s of CPU to plan. `coverage_plans`
+searches 5000 states from the start of each page, and could stop when it has a route to each of the
+page's own expectations.
 
 ## Not measured yet
 

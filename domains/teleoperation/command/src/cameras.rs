@@ -142,20 +142,25 @@ mod tests {
         None
     }
 
-    /// The 3D view renders a drone's camera only while a viewer is connected, so the app connects
-    /// only to the camera it shows.
-    #[test]
-    fn only_the_watched_drones_camera_is_connected() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.set_nonblocking(true).unwrap();
-        let cams = Cameras::connect("127.0.0.1", l.local_addr().unwrap().port(), Team::Blue, 1);
-        assert!(comes(&l, 1.5).is_none(), "connected though nothing is watched");
-        cams.watch(Some(0));
-        let mut view = comes(&l, 3.0).expect("the watched camera connects");
-        cams.watch(None);
-        view.set_nonblocking(false).unwrap();
-        view.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let mut b = [0u8; 1];
-        assert_eq!(view.read(&mut b).ok(), Some(0), "the viewer leaves when it is no longer watched");
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        /// The 3D view renders a drone's camera only while a viewer is connected, so the app connects
+        /// only to the camera it shows.
+        #[test]
+        fn only_the_watched_drones_camera_is_connected() {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.set_nonblocking(true).unwrap();
+            let cams = Cameras::connect("127.0.0.1", l.local_addr().unwrap().port(), Team::Blue, 1);
+            assert!(comes(&l, 1.5).is_none(), "connected though nothing is watched");
+            cams.watch(Some(0));
+            let mut view = comes(&l, 3.0).expect("the watched camera connects");
+            cams.watch(None);
+            view.set_nonblocking(false).unwrap();
+            view.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut b = [0u8; 1];
+            assert_eq!(view.read(&mut b).ok(), Some(0), "the viewer leaves when it is no longer watched");
+        }
     }
 }

@@ -23,6 +23,7 @@ cognition_plan = { path = "../../cognition/plan" }
 glam.workspace = true
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 # The acceptance tests (tests/acceptance.rs): the section "Towers" with real ArduPlane SITL.
 expectation_harness.workspace = true
 expectation_model.workspace = true

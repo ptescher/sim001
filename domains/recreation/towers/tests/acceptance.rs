@@ -861,7 +861,7 @@ fn bindings() -> Bindings<World> {
         .observe("the Red scout on the Blue map", |w| w.scout_seen())
         .observe("the Red scout on the Red map", |w| {
             let k = w.scout() % w.game.rules.drones;
-            if w.game.view(Team::Red).drones[k].spotted { "spotted" } else { "not spotted" }
+            if w.game.view(Team::Red).drones[k].spotted { "spotted" } else { "hidden" }
         })
         .observe("the age of the Red scout on the Blue map", |w| {
             w.game.maps[Team::Blue.index()].drones[w.scout()].map_or(0.0, |s| tenth(w.game.time - s.time))
@@ -1715,17 +1715,17 @@ fn fault_name(f: Option<recreation_towers::FaultKind>) -> &'static str {
     }
 }
 
-fn suite() -> Acceptance {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage()
-}
-
+/// The section's tests, played once, with pictures of Blue's map; then what every one of them must
+/// say, what the rules must have, and what the map must show. With SIM001_DOCS=DIR the results and
+/// pictures go into the project's docs, beside the other runners'.
 #[test]
-fn every_test_of_the_section_passes_with_no_window() {
-    let a = suite();
+fn every_test_of_the_section_passes_with_pictures_of_the_map() {
+    let (a, published) = section_suite::load_for_docs("towers", None);
+    let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("towers_docs"));
     let section = a.suite.sections.iter().find(|s| s.slug == "towers").expect("a towers section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut bindings(), &RunOptions::default());
+    let report =
+        a.run(&mut bindings(), &RunOptions { docs_dir: Some(out.clone()), share_starts: false, ..Default::default() });
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {} {:?}", r.status, p.title, r.start.error);
@@ -1746,12 +1746,22 @@ fn every_test_of_the_section_passes_with_no_window() {
         .map(|(p, r)| format!("{:?} {}", r.status, p.title))
         .collect();
     assert!(not_passed.is_empty(), "{passed} passed; these did not:\n{}", not_passed.join("\n"));
+    every_expectation_of_the_v4_rules_is_tested(&a, &report);
+
+    if published.is_some() {
+        a.publish(&out, "towers", &report).unwrap();
+    } else {
+        a.docs(Some(&report)).write(&out).unwrap();
+    }
+    // After 20 s with each team holding its home tower, the map shows 20 points each.
+    let shot = out.join("screenshots/towers--rules--coverage--one-drone-takes-a-neutral-tower-in-20-seconds/01.svg");
+    let svg = std::fs::read_to_string(&shot).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
+    assert!(svg.contains("BLUE 20") && svg.contains("RED 20"), "the score after 20 s with a home tower each: {svg}");
 }
 
 /// Every expectation of the v4 rules is tested: the coverage planner skips one that it cannot
 /// make a clean plan for, and a skipped rule would not show as a failure.
-#[test]
-fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
+fn every_expectation_of_the_v4_rules_is_tested(a: &Acceptance, report: &expectation_story::Report) {
     const V4: &[&str] = &[
         "19-logistics.expect",
         "20-canopy.expect",
@@ -1772,8 +1782,6 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
         "alpine/05-search.expect",
         "alpine/06-scale.expect",
     ];
-    let a = suite();
-    let report = a.run(&mut bindings(), &RunOptions::default());
     let by = expectation_story::coverage(&a.suite, &a.plans);
     let mut untested = vec![];
     for e in a.suite.expectations.iter().filter(|e| V4.iter().any(|f| e.span.file.ends_with(f))) {
@@ -1784,27 +1792,7 @@ fn every_expectation_of_the_v4_rules_is_tested_and_passes() {
             untested.push(format!("{} (plans: {})", e.name, tried.join(", ")));
         }
     }
-    println!("{}", report.failures(&a.suite, &a.plans));
     assert!(untested.is_empty(), "not tested, or not passed:\n{}", untested.join("\n"));
-}
-
-/// The same, with pictures of Blue's map. With SIM001_DOCS=DIR the results and pictures go into
-/// the project's docs, beside the other runners'.
-#[test]
-fn the_section_documents_itself_with_pictures_of_the_map() {
-    let a = suite();
-    let published = std::env::var("SIM001_DOCS").ok().map(std::path::PathBuf::from);
-    let out = published.clone().unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("towers_docs"));
-    let report = a.run(&mut bindings(), &RunOptions { docs_dir: Some(out.clone()), ..Default::default() });
-    if published.is_some() {
-        a.publish(&out, "towers", &report).unwrap();
-    } else {
-        a.docs(Some(&report)).write(&out).unwrap();
-    }
-    // After 20 s with each team holding its home tower, the map shows 20 points each.
-    let shot = out.join("screenshots/towers--rules--coverage--one-drone-takes-a-neutral-tower-in-20-seconds/01.svg");
-    let svg = std::fs::read_to_string(&shot).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
-    assert!(svg.contains("BLUE 20") && svg.contains("RED 20"), "the score after 20 s with a home tower each: {svg}");
 }
 
 /// The queue's expectations (`17-queue.expect`) played by hand: the suite's coverage runs only a

@@ -19,6 +19,7 @@ visualization_world = { path = "../../visualization/world", optional = true }
 place = ["dep:visualization_world"]
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 # The acceptance tests (tests/acceptance.rs): the section "Towers" with no window.
 expectation_harness.workspace = true
 expectation_model.workspace = true

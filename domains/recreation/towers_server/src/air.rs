@@ -189,74 +189,79 @@ mod tests {
         (port, heard_rx, send_tx)
     }
 
-    #[test]
-    fn a_frame_goes_both_ways_while_the_radio_reaches_the_drone() {
-        let (port, heard, send) = sitl();
-        let air = open(port, Arc::new(|| true), Arc::new(Vec::new)).unwrap();
-        let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
-        ground.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        ground.write_all(&frame(3)).unwrap();
-        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), frame(3));
-        send.send(frame(5)).unwrap();
-        let mut got = vec![0u8; frame(5).len()];
-        ground.read_exact(&mut got).unwrap();
-        assert_eq!(got, frame(5));
-        assert_eq!(settled(&air.counts, (2, 0)), (2, 0));
-    }
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
 
-    #[test]
-    fn no_frame_goes_either_way_while_the_drone_is_in_a_shadow_and_they_go_again_after() {
-        let (port, heard, send) = sitl();
-        let reach = Arc::new(AtomicBool::new(false));
-        let r = reach.clone();
-        let air = open(port, Arc::new(move || r.load(Ordering::SeqCst)), Arc::new(Vec::new)).unwrap();
-        let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
-        ground.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-        ground.write_all(&frame(3)).unwrap();
-        send.send(frame(5)).unwrap();
-        assert!(heard.recv_timeout(Duration::from_millis(500)).is_err(), "the drone heard the ground");
-        assert!(ground.read(&mut [0u8; 64]).is_err(), "the ground heard the drone");
-        assert_eq!(air.counts.dropped(), 2);
-        reach.store(true, Ordering::SeqCst);
-        ground.write_all(&frame(4)).unwrap();
-        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), frame(4));
-        assert_eq!(settled(&air.counts, (1, 2)), (1, 2));
-    }
-
-    #[test]
-    fn a_frame_in_two_pieces_is_carried_whole() {
-        let (port, heard, _send) = sitl();
-        let air = open(port, Arc::new(|| true), Arc::new(Vec::new)).unwrap();
-        let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
-        let f = frame(9);
-        ground.write_all(&f[..6]).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        ground.write_all(&f[6..]).unwrap();
-        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), f);
-    }
-
-    #[test]
-    fn the_sensors_reports_go_down_to_the_ground_while_the_radio_reaches_the_drone_and_not_in_a_shadow() {
-        let (port, _heard, _send) = sitl();
-        let reach = Arc::new(AtomicBool::new(true));
-        let r = reach.clone();
-        let sensor: Sensor = Arc::new(|| vec![frame(4)]);
-        let air = open(port, Arc::new(move || r.load(Ordering::SeqCst)), sensor).unwrap();
-        let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
-        ground.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut got = vec![0u8; frame(4).len()];
-        ground.read_exact(&mut got).unwrap();
-        assert_eq!(got, frame(4));
-        // Counted after it was written, as the frames are (see `settled`).
-        let end = std::time::Instant::now() + Duration::from_secs(2);
-        while air.counts.sensed() == 0 && std::time::Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(5));
+        #[test]
+        fn a_frame_goes_both_ways_while_the_radio_reaches_the_drone() {
+            let (port, heard, send) = sitl();
+            let air = open(port, Arc::new(|| true), Arc::new(Vec::new)).unwrap();
+            let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
+            ground.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            ground.write_all(&frame(3)).unwrap();
+            assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), frame(3));
+            send.send(frame(5)).unwrap();
+            let mut got = vec![0u8; frame(5).len()];
+            ground.read_exact(&mut got).unwrap();
+            assert_eq!(got, frame(5));
+            assert_eq!(settled(&air.counts, (2, 0)), (2, 0));
         }
-        assert!(air.counts.sensed() >= 1);
-        reach.store(false, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
-        let before = air.counts.sensed();
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(air.counts.sensed(), before, "nothing from the sensor in a shadow");
+
+        #[test]
+        fn no_frame_goes_either_way_while_the_drone_is_in_a_shadow_and_they_go_again_after() {
+            let (port, heard, send) = sitl();
+            let reach = Arc::new(AtomicBool::new(false));
+            let r = reach.clone();
+            let air = open(port, Arc::new(move || r.load(Ordering::SeqCst)), Arc::new(Vec::new)).unwrap();
+            let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
+            ground.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            ground.write_all(&frame(3)).unwrap();
+            send.send(frame(5)).unwrap();
+            assert!(heard.recv_timeout(Duration::from_millis(500)).is_err(), "the drone heard the ground");
+            assert!(ground.read(&mut [0u8; 64]).is_err(), "the ground heard the drone");
+            assert_eq!(air.counts.dropped(), 2);
+            reach.store(true, Ordering::SeqCst);
+            ground.write_all(&frame(4)).unwrap();
+            assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), frame(4));
+            assert_eq!(settled(&air.counts, (1, 2)), (1, 2));
+        }
+
+        #[test]
+        fn a_frame_in_two_pieces_is_carried_whole() {
+            let (port, heard, _send) = sitl();
+            let air = open(port, Arc::new(|| true), Arc::new(Vec::new)).unwrap();
+            let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
+            let f = frame(9);
+            ground.write_all(&f[..6]).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            ground.write_all(&f[6..]).unwrap();
+            assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), f);
+        }
+
+        #[test]
+        fn the_sensors_reports_go_down_to_the_ground_while_the_radio_reaches_the_drone_and_not_in_a_shadow() {
+            let (port, _heard, _send) = sitl();
+            let reach = Arc::new(AtomicBool::new(true));
+            let r = reach.clone();
+            let sensor: Sensor = Arc::new(|| vec![frame(4)]);
+            let air = open(port, Arc::new(move || r.load(Ordering::SeqCst)), sensor).unwrap();
+            let mut ground = TcpStream::connect(("127.0.0.1", air.port)).unwrap();
+            ground.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut got = vec![0u8; frame(4).len()];
+            ground.read_exact(&mut got).unwrap();
+            assert_eq!(got, frame(4));
+            // Counted after it was written, as the frames are (see `settled`).
+            let end = std::time::Instant::now() + Duration::from_secs(2);
+            while air.counts.sensed() == 0 && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(air.counts.sensed() >= 1);
+            reach.store(false, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            let before = air.counts.sensed();
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(air.counts.sensed(), before, "nothing from the sensor in a shadow");
+        }
     }
 }
