@@ -81,4 +81,6 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
         timeout-minutes: 15
-        run: cargo test --workspace --tests --locked --no-fail-fast -- --skip real_time:: --skip long::
+        # A block: a plain value cannot have the colons in it.
+        run: |
+          cargo test --workspace --tests --locked --no-fail-fast -- --skip real_time:: --skip long::
