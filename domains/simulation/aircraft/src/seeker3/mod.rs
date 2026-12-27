@@ -109,6 +109,8 @@ pub fn betaflight_params() -> AircraftParams {
         m.reaction = if ccw { 0.0075 } else { -0.0075 };
         // On a full pack at rest. The pack sags under the four of them: about 440 g each.
         m.static_thrust = 5.6;
+        // 4000 KV * 16.8 V * ~0.75 loaded.
+        m.full_rps = 840.0;
         m.max_current = 14.0;
         // A 6 g bell 14 mm across, and a 1.6 g prop: an estimate from their sizes.
         m.rotor_inertia = 8.0e-7;

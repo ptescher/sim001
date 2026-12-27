@@ -473,7 +473,7 @@ pub fn step(
         torque += dir * (spec.reaction * t);
         // And while it speeds up, by what it takes to turn the rotor.
         if spec.rotor_inertia > 0.0 {
-            let full = spec.tip_speed / (spec.disk_area / PI).sqrt();
+            let full = 2.0 * PI * spec.full_rps;
             torque += dir * (spec.reaction.signum() * spec.rotor_inertia * full * spin_up[m]);
         }
         if t > 0.0 {
@@ -806,7 +806,7 @@ mod rotor_tests {
             (s.omega.y, s.spool.clone(), p)
         };
         let ((without, ..), (with, spool, p)) = (turn(0.0), turn(8.0e-7));
-        let full = p.motors[0].tip_speed / simulation_aircraft::seeker3::PROP_RADIUS;
+        let full = 2.0 * PI * p.motors[0].full_rps;
         let gained: f32 =
             p.motors.iter().zip(&spool).map(|(m, f)| m.reaction.signum() * 8.0e-7 * full * (f - 0.35)).sum();
         assert!(without < 0.0 && with < 5.0 * without, "{with:.2} against {without:.2} rad/s");
