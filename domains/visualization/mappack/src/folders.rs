@@ -62,7 +62,7 @@ pub fn pack_dir(name: &str) -> PathBuf {
 
 /// The console's map of a real place (the photo and the heights), in its pack.
 pub fn console_dir(name: &str) -> PathBuf {
-    pack_dir(name).join("console")
+    pack_dir(name).join(crate::CONSOLE_DIR)
 }
 
 /// What the servers answered, for `mapbuild` to use again.

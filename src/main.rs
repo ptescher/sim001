@@ -111,7 +111,9 @@ fn main() {
     if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
         let maps = sitl::resource_root().join("maps");
         if let Err(e) = terrain::load_site(&maps, name) {
-            eprintln!("--map {name}: {e}\nBuild it with: cargo run --release -p visualization_mapbuild -- {name}");
+            eprintln!(
+                "--map {name}: {e}\nThe launcher downloads it when you pick the place, or: cargo run --release -p visualization_mapbuild -- {name}"
+            );
             std::process::exit(1);
         }
         let r = terrain::real().unwrap();
@@ -209,19 +211,18 @@ fn main() {
     // The whoop flies on the real Betaflight, if it is built. The tests and `--direct` keep the sim's
     // own small one, which runs in the sim's time.
     let betaflight_build = betaflight_sitl::binary(root);
-    if params.betaflight.is_some() && !direct && !flag("--expect") {
+    if let Some(bf) = params.betaflight.filter(|_| !direct && !flag("--expect")) {
         let data = sitl::data_dir(root);
-        let base = std::fs::read_to_string(root.join("betaflight/air65.txt")).unwrap_or_default();
-        let pilot = std::fs::read_to_string(data.join(betaflight_sitl::PILOT_SETTINGS)).ok();
-        let settings = betaflight_sitl::settings(&base, pilot.as_deref());
+        let settings = betaflight_sitl::settings_of(bf.name, root, &data);
+        let title = aircraft.title;
         if !betaflight_build.exists() {
             println!(
-                "the whoop flies on the sim's own small Betaflight; betaflight/build_native.sh builds the real one"
+                "the {title} flies on the sim's own small Betaflight; betaflight/build_native.sh builds the real one"
             );
         } else {
-            match betaflight_sitl::start(&betaflight_build, &data.join("logs/betaflight"), &settings) {
+            match betaflight_sitl::start(&betaflight_build, &betaflight_sitl::folder(bf.name, &data), &settings) {
                 Ok(running) => betaflight_sitl::fly(core.clone(), running),
-                Err(why) => eprintln!("{why}. The whoop flies on the sim's own small Betaflight."),
+                Err(why) => eprintln!("{why}. The {title} flies on the sim's own small Betaflight."),
             }
         }
     }
@@ -460,7 +461,7 @@ fn publish_scene(sim: Res<SharedSim>, input: Res<PilotInput>, mut scene: ResMut<
     let c = sim.0.lock().unwrap();
     for (i, slot) in scene.vehicles.iter_mut().enumerate() {
         *slot = match i {
-            0 => Some(pose(&c.state, c.params.betaflight.is_some())),
+            0 => Some(pose(&c.state, c.params.whoop)),
             // With ArduPilot their planes are on the field between games too.
             i => match &c.game {
                 Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state, false)),
@@ -593,7 +594,7 @@ fn sim_update(
                 put(&mut c, replay::Input::Mode(next));
             }
             Action::ApArm | Action::Mode if whoop => {
-                input.notice = "The switches of the radio arm the whoop and pick the mode".into();
+                input.notice = "The switches of the radio arm it and pick the mode".into();
             }
             // Self-levelling and rate hold are a flight controller's: a plane without one stays in MANUAL.
             Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => {

@@ -6,13 +6,14 @@
 //! and near-infrared) and OpenStreetMap runways/buildings, and writes the pack in the
 //! user's data folder (`visualization_mappack::folders`):
 //! `height.f32`, `ortho_wide.jpg`, `ortho_core.jpg`, `landcover.png`, `trees.bin`,
-//! `buildings.txt`, `runway.txt`, `pack.txt`, plus the ground station's map in
-//! `console/`. Trees are grown where the photo shows canopy. What it downloads is kept in the user's
-//! cache folder. With `--if-changed` it leaves a pack that is up to date as it is.
+//! `buildings.txt`, `runway.txt`, the ground station's map in `console/`, and `pack.txt`. Trees are
+//! grown where the photo shows canopy. The launcher runs it in the background for each place that is
+//! missing or out of date. What it downloads is kept in the user's cache folder, so a run that stopped
+//! goes on from there. With `--if-changed` it leaves a pack that is up to date as it is.
 
 mod fetch;
 
-use fetch::{Mosaic, Request};
+use fetch::{Downloader, Mosaic, Progress, Request};
 use image::{GrayImage, RgbImage};
 use std::path::{Path, PathBuf};
 use visualization_mappack::{
@@ -39,7 +40,6 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."))
         .join("maps");
-    fetch::set_cache(folders::cache_dir());
     let mut failed = false;
     for name in names {
         if args.iter().any(|a| a == "--if-changed")
@@ -54,6 +54,7 @@ fn main() {
         }
     }
     if failed {
+        eprintln!("What is downloaded is kept: start it again to go on from there.");
         std::process::exit(1);
     }
 }
@@ -118,16 +119,19 @@ fn build(maps: &Path, name: &str) -> Result<(), String> {
         Request { lat0, lat1, lon0, lon1, m_per_px: m as f64 }
     };
 
-    println!("downloading");
-    let dem = fetch::dem(&bbox(&height_sq, HEIGHT_M))?;
-    let wide_rgb = fetch::naip(&bbox(&wide_sq, WIDE_M), false)?;
-    let wide_nir = fetch::naip(&bbox(&wide_sq, WIDE_M), true)?;
-    let core_rgb = fetch::naip(&bbox(&core_sq, CORE_M), false)?;
+    let (dem_box, wide_box, core_box) = (bbox(&height_sq, HEIGHT_M), bbox(&wide_sq, WIDE_M), bbox(&core_sq, CORE_M));
+    // The wide photo twice (colour and near-infrared), and OpenStreetMap.
+    let tiles = fetch::tiles(&dem_box, true) + 2 * fetch::tiles(&wide_box, false) + fetch::tiles(&core_box, false) + 1;
+    let net = Downloader::new(folders::cache_dir(), Progress::new(tiles));
+    let dem = net.dem(&dem_box)?;
+    let wide_rgb = net.naip(&wide_box, false)?;
+    let wide_nir = net.naip(&wide_box, true)?;
+    let core_rgb = net.naip(&core_box, false)?;
     let (lat0, lon0) =
         geo.to_ll((wide_sq.centre_n - wide_sq.size_m * 0.5) as f64, (wide_sq.centre_e - wide_sq.size_m * 0.5) as f64);
     let (lat1, lon1) =
         geo.to_ll((wide_sq.centre_n + wide_sq.size_m * 0.5) as f64, (wide_sq.centre_e + wide_sq.size_m * 0.5) as f64);
-    let osm = match fetch::osm(lat0, lon0, lat1, lon1) {
+    let osm = match net.osm(lat0, lon0, lat1, lon1) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("  OpenStreetMap unavailable ({e}); continuing without runway/buildings");
@@ -137,7 +141,7 @@ fn build(maps: &Path, name: &str) -> Result<(), String> {
     };
     println!("  OpenStreetMap: {} features", osm.len());
 
-    println!("processing");
+    net.progress.processing();
     let out = part_dir(&pack)?;
     // Elevation onto the metric grid.
     let heights = resample(&height_sq, |n, e| {
@@ -274,8 +278,8 @@ fn build(maps: &Path, name: &str) -> Result<(), String> {
                 .into(),
         source,
     };
+    write_gcs_assets(&out.join(mappack::CONSOLE_DIR), &meta, &wide, &height_at, runways.first())?;
     meta.write(&out).map_err(|e| e.to_string())?;
-    write_gcs_assets(&out.join("console"), &meta, &wide, &height_at, runways.first())?;
     swap_in(&out, &pack)?;
     println!("done in {:.0} s: {}", t0.elapsed().as_secs_f32(), pack.display());
     Ok(())

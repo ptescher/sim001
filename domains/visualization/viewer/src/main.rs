@@ -52,11 +52,7 @@ fn main() {
         visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
     }
     if let Some(name) = arg("--map") {
-        // In an app bundle the launcher says where the resources are (SIM001_HOME).
-        let root = std::env::var_os("SIM001_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."));
-        let maps = root.join("maps");
+        let maps = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../maps");
         if let Err(e) = terrain::load_site(&maps, &name) {
             eprintln!("--map {name}: {e}");
             std::process::exit(1);

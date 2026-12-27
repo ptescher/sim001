@@ -26,8 +26,19 @@ const RC_STEPS: u32 = 4;
 const MOST_BEHIND: Duration = Duration::from_millis(50);
 /// After this long without motor outputs Betaflight has stopped.
 const SILENT: Duration = Duration::from_millis(200);
-/// The pilot's own settings, in the data folder: what Betaflight Configurator's CLI prints for `diff all`.
-pub const PILOT_SETTINGS: &str = "betaflight-air65.txt";
+/// The settings of the quadcopter called `name` (in `root`), then the pilot's own (in the `data`
+/// folder): what Betaflight Configurator's CLI prints for `diff all`.
+pub fn settings_of(name: &str, root: &Path, data: &Path) -> String {
+    let base = std::fs::read_to_string(root.join(format!("betaflight/{name}.txt"))).unwrap_or_default();
+    let pilot = std::fs::read_to_string(data.join(format!("betaflight-{name}.txt"))).ok();
+    settings(&base, pilot.as_deref())
+}
+
+/// Where the Betaflight of the quadcopter called `name` keeps what it saves.
+pub fn folder(name: &str, data: &Path) -> PathBuf {
+    data.join(if name == "air65" { "logs/betaflight".into() } else { format!("logs/betaflight-{name}") })
+}
+
 const LOG: &str = "betaflight.log";
 
 /// What Betaflight says of itself.
@@ -72,7 +83,7 @@ pub fn settings(base: &str, pilot: Option<&str>) -> String {
     const KEEP: [&str; 9] =
         ["aux", "adjrange", "feature", "set", "profile", "rateprofile", "simplified_tuning", "map", "rxrange"];
     // The sim's own way in, and the hardware that is not there.
-    const NOT: [&str; 14] = [
+    const NOT: [&str; 15] = [
         "_uart",
         "_hardware",
         "motor_pwm_protocol",
@@ -87,6 +98,8 @@ pub fn settings(base: &str, pilot: Option<&str>) -> String {
         "battery_meter",
         "current_meter",
         "blackbox",
+        // Which way the props turn is the simulated airframe's.
+        "yaw_motors_reversed",
     ];
     let mut out = String::from(base);
     for line in pilot.unwrap_or_default().lines().map(str::trim) {
@@ -325,7 +338,7 @@ pub fn fly(core: Arc<Mutex<SimCore>>, running: Running) {
     let ports = process.ports;
     *KEPT.lock().unwrap() = Some(process);
     core.lock().unwrap().whoop_link = Some(Link { configurator: ports.tcp + 1, ..Default::default() });
-    println!("Betaflight flies the whoop. Betaflight Configurator connects to tcp://127.0.0.1:{}", ports.tcp + 1);
+    println!("Betaflight flies it. Betaflight Configurator connects to tcp://127.0.0.1:{}", ports.tcp + 1);
     let watched = core.clone();
     std::thread::Builder::new()
         .name("betaflight-msp".into())
@@ -466,6 +479,9 @@ impl SimCore {
 mod tests {
     use super::*;
 
+    /// There is one [`KEPT`]: the tests with a real Betaflight take turns.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_pilots_settings_leave_the_real_boards_hardware_out() {
         let pilot = "batch start\nboard_name BETAFPVG473\ndefaults nosave\nresource MOTOR 1 B01\nfeature -GPS\n\
@@ -476,6 +492,8 @@ mod tests {
                     set roll_srate = 60\nsave\n";
         assert_eq!(settings("base\n", Some(pilot)), kept);
         assert_eq!(settings("base\n", None), "base\nsave\n");
+        // Which way the props turn is the simulated airframe's: the other way round it spins.
+        assert_eq!(settings("base\n", Some("set yaw_motors_reversed = ON")), "base\nsave\n");
     }
 
     /// With the keys, B arms after a crash: the switch goes back to off with the whoop. A radio's
@@ -530,11 +548,100 @@ mod tests {
         assert_eq!((msp::take(&mut line), line.len()), (None, 1));
     }
 
+    /// The real Betaflight, with the factory's tune, holds the Seeker 3 steady: it hovers without a
+    /// shake, turns the way the yaw stick points (its props turn out), rolls over in ACRO and stops.
+    /// `cargo test --release --bin sim001 real_betaflight -- --ignored`.
+    #[test]
+    #[ignore = "needs betaflight/build_native.sh"]
+    fn the_real_betaflight_flies_the_seeker() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = std::env::temp_dir().join(format!("sim001_betaflight_seeker_{}", std::process::id()));
+        let running = start(&binary(root), &dir, &settings_of("seeker3", root, &dir)).unwrap();
+        let log = std::fs::read_to_string(dir.join("settings.log")).unwrap();
+        assert!(!log.contains("ERROR"), "it takes every setting: {log}");
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let core = Arc::new(Mutex::new(SimCore::new(params, vec![], false, 9002)));
+        fly(core.clone(), running);
+        let lean = |c: &SimCore| (c.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+        let until = |what: &str, secs: u64, ok: &dyn Fn(&SimCore) -> bool| {
+            let end = Instant::now() + Duration::from_secs(secs);
+            loop {
+                let c = core.lock().unwrap();
+                if ok(&c) {
+                    println!("{what}: height {:.2} lean {:.1} omega {:.1}", c.state.pos.y, lean(&c), c.state.omega);
+                    return;
+                }
+                let report = c.whoop_link.as_ref().unwrap().report();
+                let why = format!(
+                    "{what}: {report:?} at {} lean {:.1} omega {:.1} motors {:?}",
+                    c.state.pos,
+                    lean(&c),
+                    c.state.omega,
+                    &c.last_cmd.out[..4]
+                );
+                drop(c);
+                if Instant::now() > end {
+                    stop();
+                    panic!("{why}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let sticks = |set: &dyn Fn(&mut crate::sim::Sticks)| set(&mut core.lock().unwrap().sticks);
+        until("ready", 15, &|c| {
+            c.whoop_link.as_ref().unwrap().report().is_some_and(|r| r.refuses == 0 && r.mode == FlightMode::Angle)
+        });
+        let ground = core.lock().unwrap().state.pos.y;
+        core.lock().unwrap().set_arm_switch(true);
+        until("armed", 2, &|c| c.armed);
+        sticks(&|s| s.throttle = 0.42);
+        until("up", 6, &|c| c.state.pos.y > ground + 3.0);
+        core.lock().unwrap().state.pos.y += 40.0;
+        sticks(&|s| s.throttle = 0.32);
+        std::thread::sleep(Duration::from_millis(700));
+        // A second in the hover: no shake and no spin.
+        let (mut worst, mut most) = (0.0f32, 0.0f32);
+        for _ in 0..200 {
+            let c = core.lock().unwrap();
+            (worst, most) = (worst.max(c.state.omega.length()), most.max(lean(&c)));
+            drop(c);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let climb = core.lock().unwrap().state.vel.y;
+        println!("hover: turns at most {worst:.2} rad/s, leans at most {most:.1}, climbs {climb:.1} m/s");
+        assert!(worst < 0.6 && most < 5.0, "it is steady: {worst:.2} rad/s, {most:.1} degrees");
+        assert!(climb.abs() < 4.0, "a third of the throttle hovers: {climb:.1} m/s");
+        sticks(&|s| s.yaw = 0.5);
+        until("turns right", 2, &|c| c.state.omega.y < -1.5);
+        // All the way, and let go: it stays armed, and stops without hunting.
+        sticks(&|s| s.yaw = 1.0);
+        until("turns fast", 2, &|c| c.state.omega.y < -8.0);
+        sticks(&|s| s.yaw = 0.0);
+        std::thread::sleep(Duration::from_millis(500));
+        let mut worst = 0.0f32;
+        for _ in 0..100 {
+            worst = worst.max(core.lock().unwrap().state.omega.length());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("after a turn: at most {worst:.2} rad/s");
+        assert!(core.lock().unwrap().armed && worst < 0.5, "it stops turning: {worst:.2} rad/s");
+        core.lock().unwrap().apply(&crate::replay::Input::Mode(FlightMode::Acro));
+        until("acro", 2, &|c| c.mode == FlightMode::Acro);
+        sticks(&|s| s.roll = 1.0);
+        until("as fast as the factory's rates", 2, &|c| c.state.omega.length().to_degrees() > 560.0);
+        sticks(&|s| s.roll = 0.0);
+        until("stops rolling", 1, &|c| c.state.omega.length() < 0.5);
+        stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The real Betaflight arms, lifts off, leans and levels, and flips in ACRO. It needs the build
     /// (betaflight/build_native.sh): `cargo test --release --bin sim001 real_betaflight -- --ignored`.
     #[test]
     #[ignore = "needs betaflight/build_native.sh"]
     fn the_real_betaflight_flies_the_whoop() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let dir = std::env::temp_dir().join(format!("sim001_betaflight_{}", std::process::id()));
         let base = std::fs::read_to_string(root.join("betaflight/air65.txt")).unwrap();
@@ -573,6 +680,18 @@ mod tests {
         until("up", 4, &|c| c.state.pos.y > ground + 2.0);
         core.lock().unwrap().sticks.throttle = 0.42;
         until("level", 2, &|c| lean(c) < 4.0);
+        // All the way round, and let go: the nose stops without a wag.
+        core.lock().unwrap().sticks.yaw = 1.0;
+        until("turns fast", 2, &|c| c.state.omega.y < -9.0);
+        core.lock().unwrap().sticks.yaw = 0.0;
+        hold(400);
+        let mut wag = 0.0f32;
+        for _ in 0..100 {
+            wag = wag.max(core.lock().unwrap().state.omega.y.abs());
+            hold(5);
+        }
+        println!("after a turn: at most {wag:.2} rad/s");
+        assert!(core.lock().unwrap().armed && wag < 0.5, "it stops turning: {wag:.2} rad/s");
         core.lock().unwrap().sticks.pitch = -0.4;
         // Betaflight leans by the rates' curve (70 at the centre, 670 at the end) and not in proportion:
         // 60° * (0.4 * 70 + 0.4² * 600) / 670 = 11°.

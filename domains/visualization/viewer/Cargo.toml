@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 sim001_cli.workspace = true
 visualization_engine = { path = "../engine" }
+visualization_mappack = { path = "../mappack" }
 # The ground station's battlefield (--battlefield).
 visualization_battlefield = { path = "../battlefield" }
 teleoperation_shared = { path = "../../teleoperation/shared" }

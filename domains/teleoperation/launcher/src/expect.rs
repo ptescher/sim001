@@ -66,7 +66,8 @@ const STATES: &[&str] = &[
     "the seat of the started game",
     "the place of the started game",
     "the controls file",
-    "the real places",
+    "the Berkeley map",
+    "the progress bar",
 ];
 
 /// The choices that only TOWERS shows.
@@ -90,7 +91,8 @@ const ARRANGED: &[&str] = &[
     "the program in the log",
     "the program",
     "the controls file",
-    "the real places",
+    "the Berkeley map",
+    "the progress bar",
 ];
 
 /// The choices a step can set.
@@ -115,6 +117,8 @@ const EVENTS: &[&str] = &[
     "the pilot renders the docs",
     "the pilot closes the log",
     "the pilot opens the log",
+    "the map download finishes",
+    "the map server stops for good",
 ];
 
 fn is(v: &str, subject: &str) -> bool {
@@ -162,8 +166,9 @@ struct Seen {
     /// The job's title, command line and whether it still runs.
     job: Option<(String, String, bool)>,
     mapped: bool,
-    /// Each real place, and whether it can be flown.
-    packs: Vec<(String, Pack)>,
+    /// Whether Berkeley can be flown.
+    berkeley: Pack,
+    progress: bool,
 }
 
 impl Seen {
@@ -182,7 +187,8 @@ impl Seen {
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
-            packs: l.packs(),
+            berkeley: l.pack("berkeley"),
+            progress: l.job.as_ref().is_some_and(|j| j.progress().is_some()),
             log_open: l.log_open,
             places: l.place_tiles().into_iter().map(|t| t.name).collect(),
         }
@@ -266,6 +272,7 @@ impl Seen {
                 Some(t) if t.starts_with("Towers") => "the Towers game",
                 Some("Controller setup") => "the radio wizard",
                 Some("Render the docs") => "the manual build",
+                Some(t) if t.starts_with("Map of") => "the map download",
                 Some(t) => return Err(format!("the log names {t}")),
             }),
             "the program" => s(match &self.job {
@@ -279,6 +286,8 @@ impl Seen {
                 "the T1-S Ranger"
             } else if self.has("--aircraft air65") {
                 "the Air65 II"
+            } else if self.has("--aircraft seeker3-betaflight") {
+                "the Seeker 3 on Betaflight"
             } else {
                 "none"
             }),
@@ -305,17 +314,13 @@ impl Seen {
             }
             "the drone cameras of the started game" => s(if self.has("--no-cameras") { "off" } else { "on" }),
             "the ray tracing of the started program" => s(if self.has("--raytrace") { "on" } else { "off" }),
-            "the real places" => {
-                let all = |p: Pack| !self.packs.is_empty() && self.packs.iter().all(|(_, q)| *q == p);
-                match [(Pack::Missing, "missing"), (Pack::Downloading, "downloading"), (Pack::Ready, "ready")]
-                    .into_iter()
-                    .find(|(p, _)| all(*p))
-                {
-                    Some((_, name)) => s(name),
-                    None => Err(format!("the real places differ: {:?}", self.packs)),
-                }
-            }
             "the controls file" => s(if self.mapped { "mapped" } else { "missing" }),
+            "the berkeley map" => s(match self.berkeley {
+                Pack::Missing => "missing",
+                Pack::Downloading => "downloading",
+                Pack::Ready => "downloaded",
+            }),
+            "the progress bar" => s(if self.progress { "shown" } else { "hidden" }),
             other => Err(format!("can't observe {other}")),
         }
     }
@@ -373,6 +378,14 @@ impl LauncherDriver {
         Ok(())
     }
 
+    /// Lets the log slide up. The slide starts when it is first drawn, and a window that is covered gets
+    /// no frames: without a draw here the log would still be at the bottom at the next click.
+    fn slide(&self) -> Result<(), String> {
+        self.with_window(|w, cx| w.draw(cx).clear())?;
+        std::thread::sleep(SLIDE);
+        self.with_window(|w, cx| w.draw(cx).clear())
+    }
+
     /// Waits until `done` holds of what the launcher shows.
     fn until(&self, what: &str, done: impl Fn(&Seen) -> bool) -> Result<(), String> {
         let end = Instant::now() + Duration::from_secs(10);
@@ -391,33 +404,49 @@ impl LauncherDriver {
         layout().data.join("controls.cfg")
     }
 
-    /// Has the real places downloaded, as far as the launcher looks (the stamp of each pack), or not.
-    /// A download that runs is ended.
-    fn put_places(&self, there: bool) -> Result<(), String> {
-        self.call(move |l, _, cx| {
-            l.stop_fetch();
-            let maps = layout().home.join("maps");
-            for (name, _) in l.packs() {
-                let pack = folders::pack_dir(&name);
-                let _ = std::fs::remove_dir_all(&pack);
-                if there {
-                    let stamp = visualization_mappack::source_stamp(&maps, &name).map_err(|e| e.to_string())?;
-                    std::fs::create_dir_all(&pack)
-                        .and_then(|()| std::fs::write(pack.join("pack.txt"), format!("source={stamp}\n")))
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            l.look_for_places();
-            cx.notify();
-            Ok(())
-        })?
-    }
-
     /// The radio wizard's controls.cfg: the example's mapping, a TX15 in joystick mode.
     fn write_controls() -> Result<(), String> {
         std::fs::copy(layout().home.join("controls.cfg.example"), Self::controls_cfg())
             .map(|_| ())
             .map_err(|e| format!("couldn't write controls.cfg: {e}"))
+    }
+
+    /// The pack of `name` there or not, with nothing downloading.
+    fn put_map(&self, name: &'static str, there: bool) -> Result<(), String> {
+        self.call(move |l, _, cx| {
+            l.stop_fetch();
+            let put = Self::write_map(name, there);
+            l.look_for_places();
+            cx.notify();
+            put
+        })?
+    }
+
+    /// The pack of `name` as `mapbuild` leaves it (only what says that it is there), or no pack.
+    fn write_map(name: &str, there: bool) -> Result<(), String> {
+        let pack = folders::pack_dir(name);
+        let _ = std::fs::remove_dir_all(&pack);
+        if !there {
+            return Ok(());
+        }
+        let stamp =
+            visualization_mappack::source_stamp(&layout().home.join("maps"), name).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&pack)
+            .and_then(|()| {
+                std::fs::write(pack.join(visualization_mappack::PackMeta::FILE), format!("source={stamp}\n"))
+            })
+            .map_err(|e| format!("couldn't write the map of {name}: {e}"))
+    }
+
+    /// Ends the program that runs, as when it ends by itself with an error.
+    fn end_program(&self) -> Result<(), String> {
+        let pid = self.call(|l, _, _| l.job.as_ref().filter(|j| j.running()).map(|j| j.pid()))?;
+        let pid = pid.ok_or("no program runs")?;
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        self.until("the program to end", |s| s.job.as_ref().is_some_and(|(_, _, running)| !running))
     }
 
     fn choose(&mut self, var: &Variable, value: &Value) -> Result<(), String> {
@@ -492,7 +521,8 @@ impl Driver for LauncherDriver {
             l.reset();
             cx.notify();
         })?;
-        self.put_places(true)?;
+        self.put_map("berkeley", false)?;
+        self.put_map("cypress", true)?;
         std::thread::sleep(SETTLE);
         Ok(())
     }
@@ -529,32 +559,38 @@ impl Driver for LauncherDriver {
                     cx.notify();
                 })
             }
-            "the real places" => {
-                self.put_places(want == "ready")?;
+            "the berkeley map" => {
+                self.put_map("berkeley", want == "downloaded")?;
                 if want == "downloading" {
                     self.call(|l, _, _| l.fetch_places())?;
                 }
-                self.until(&format!("the real places to be {want}"), |s| {
-                    s.read("the real places").is_ok_and(|v| text(&v) == want)
+                self.until(&format!("the Berkeley map to be {want}"), |s| {
+                    s.read("the Berkeley map").is_ok_and(|v| text(&v) == want)
                 })
             }
             // What runs: a fresh launcher runs nothing; a program is started as a person would.
-            "the program" | "the program in the log" | "the launch button" => {
+            "the program" | "the program in the log" | "the launch button" | "the progress bar" => {
                 let now = self.seen()?;
                 if now.read(&subject).is_ok_and(|v| text(&v) == want) {
                     return Ok(());
                 }
                 let button = match (subject.as_str(), want.as_str()) {
                     ("the program", "running") | ("the launch button", "STOP") => "launch",
+                    ("the program in the log", "the map download") | ("the progress bar", "shown") => "launch",
                     ("the program in the log", "the radio wizard") => "calibrate",
                     ("the program in the log", "the manual build") => "render",
                     _ => return Err(format!("the launcher can't arrange that {subject} is {want}")),
                 };
+                // LAUNCH downloads the map of the place that is picked.
+                let download = want == "the map download" || (subject == "the progress bar" && want == "shown");
+                if download && now.map.as_deref() != Some("berkeley") {
+                    self.click_button("map-berkeley".into())?;
+                }
                 if now.busy {
                     return Err(format!("a program already runs, so {button} can't start another"));
                 }
                 self.click_button(button.into())?;
-                std::thread::sleep(SLIDE);
+                self.slide()?;
                 self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))
             }
             s => Err(format!("the launcher can't arrange {s}")),
@@ -570,7 +606,7 @@ impl Driver for LauncherDriver {
             // What the launcher does as it opens its window (`Launcher::new`).
             "the launcher starts" => self.call(|l, _, _| l.fetch_places()),
             // The log slides up as the program starts: let it, before the screenshot.
-            "the pilot launches" => self.click_button("launch".into()).map(|()| std::thread::sleep(SLIDE)),
+            "the pilot launches" => self.click_button("launch".into()).and_then(|()| self.slide()),
             // A program that does not leave on Ctrl-C is ended after 3 s (`Job::poll`).
             "the pilot stops the program" => {
                 self.click_button("stop".into())?;
@@ -579,18 +615,20 @@ impl Driver for LauncherDriver {
             "the pilot sets up the controller" => self.click_button("calibrate".into()),
             "the pilot renders the docs" => self.click_button("render".into()),
             "the pilot closes the log" => self.click_button("log-close".into()),
-            "the pilot opens the log" => self.click_button("log-open".into()).map(|()| std::thread::sleep(SLIDE)),
+            "the pilot opens the log" => self.click_button("log-open".into()).and_then(|()| self.slide()),
             "the radio wizard saves controls.cfg and closes" => {
                 Self::write_controls()?;
                 // The sim closes: the stand-in ends as the sim does when its window is closed.
-                let pid = self.call(|l, _, _| l.job.as_ref().filter(|j| j.running()).map(|j| j.pid()))?;
-                let pid = pid.ok_or("no program runs: the wizard isn't open")?;
-                #[cfg(unix)]
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGTERM);
-                }
-                self.until("the wizard to close", |s| s.job.as_ref().is_some_and(|(_, _, running)| !running))
+                self.end_program()
             }
+            // The stand-in ends when the pack is there, as `mapbuild` does (see `job::stand_in`).
+            "the map download finishes" => {
+                Self::write_map("berkeley", true)?;
+                self.until("the program after the download", |s| {
+                    s.busy && s.job.as_ref().is_some_and(|(title, ..)| !title.starts_with("Map of"))
+                })
+            }
+            "the map server stops for good" => self.end_program(),
             e => Err(format!("the launcher can't make {e} happen")),
         }
     }

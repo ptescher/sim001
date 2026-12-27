@@ -13,7 +13,7 @@ Besides the procedural Alpine Valley, the sim can fly real places built from fre
 cd domains/teleoperation/console && cargo run --release -- --station --map cypress
 ```
 
-The launcher downloads the map packs in the background when it starts, and the station does it if the launcher has not. The first time takes a few minutes. It starts ArduPilot SITL with its home at the place's pilot box, then opens the sim, the sensor feed and the console on that map. The sim can also fly a map on its own: `cargo run --release -- --map berkeley`.
+The launcher downloads the map packs in the background when it starts, which takes a few minutes the first time. If you click LAUNCH before the place is there, it downloads that place first, with a progress bar, then starts. The station also downloads the place if the launcher has not. It starts ArduPilot SITL with its home at the place's pilot box, then opens the sim, the sensor feed and the console on that map. The sim can also fly a map on its own: `cargo run --release -- --map berkeley`.
 
 ## Where the data comes from
 
@@ -56,6 +56,8 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
 
    This writes the pack in your data folder, with the ground station's map in its `console/`. Downloads are cached in your cache folder, so re-runs take seconds and a flaky server can't lose data. `--if-changed` leaves a pack that is up to date as it is. NAIP and 3DEP cover the US only.
 
+   The USGS servers are often slow, and their gateway answers 504 to a picture that takes more than 40 s to draw. A tile that times out is fetched as four smaller ones (and those as four again). Any other failure is retried up to six times, with a longer wait each time. If it still stops, run it again: it goes on from what it has.
+
    | | Packs | Downloads |
    | --- | --- | --- |
    | macOS | `~/Library/Application Support/SIM001/maps/<name>/` | `~/Library/Caches/SIM001/maps/` |
@@ -70,12 +72,13 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
 
 | File | Contents |
 | --- | --- |
-| `pack.txt` | Home (lat, lon, ground altitude), the raster squares, credits |
+| `pack.txt` | Home (lat, lon, ground altitude), the raster squares, credits. Written last: a pack with it is complete |
 | `height.f32` | Ground elevation, metres above mean sea level, north-up |
 | `ortho_wide.jpg`, `ortho_core.jpg` | The aerial photos (1 m and 0.4 m) |
 | `landcover.png` | One class per pixel: ground, tree, water, paved, building |
 | `trees.bin` | The trees grown from the canopy |
 | `buildings.txt`, `runway.txt` | OSM footprints as oriented boxes |
+| `console/` | The ground station's map: the photo, a height grid and the georeference |
 
 Beside `map.txt`, `preview.jpg` is a picture of the place from the air (16:9). The launcher shows it under Place, and the loading screen fills with it. It is tracked, unlike the pack. `domains/visualization/world/places/capture.sh` takes it; without one, the place has a plain tile and a plain loading screen.
 

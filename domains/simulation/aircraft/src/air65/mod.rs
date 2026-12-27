@@ -3,8 +3,8 @@
 //! Betaflight of its own (the root crate's `betaflight`), so it needs no ArduPilot.
 //!
 //! BETAFPV gives the wheelbase, the 0702 motors and the 31 mm props, and up to about 28 to 37 g of
-//! thrust a motor, depending on its KV and prop. The inertia, the drag, the current and the prop's
-//! torque are estimates.
+//! thrust a motor, depending on its KV and prop. Its load chart gives the current: 4.19 A at 32 g
+//! for the 0702SE II 23000KV. The inertia, the drag and the prop's torque are estimates.
 //!
 //! Outputs, in Betaflight's motor order: 1 rear right, 2 front right, 3 rear left, 4 front left.
 
@@ -35,7 +35,7 @@ pub fn params() -> AircraftParams {
             // 32 g.
             static_thrust: 0.314,
             pitch_speed: 30.0,
-            max_current: 5.5,
+            max_current: 4.19,
             spool_tau: 0.02,
             disk_area: PI * PROP_RADIUS * PROP_RADIUS,
             channel,
@@ -43,6 +43,8 @@ pub fn params() -> AircraftParams {
             tilt: None,
             lift: true,
             reaction: if ccw { -0.0035 } else { 0.0035 },
+            // A 0.7 g bell 7 mm across, and a 0.2 g prop: an estimate from their sizes.
+            rotor_inertia: 2.0e-8,
             tip_speed: 88.0,
             // An estimate: what the prop needs for this thrust with a thrust coefficient of 0.18,
             // and about 27000 KV * 4 V * 0.7 loaded.
@@ -78,7 +80,9 @@ pub fn params() -> AircraftParams {
         battery_resistance: 0.03,
         start: StartStyle::Ground { rest_height: -BOTTOM },
         flight_controller: false,
+        whoop: true,
         betaflight: Some(Betaflight {
+            name: "air65",
             angle_limit: 60f32.to_radians(),
             rate_centre: 70f32.to_radians(),
             rate_max: 670f32.to_radians(),

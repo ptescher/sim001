@@ -1,0 +1,69 @@
+Feature: Downloading the map of a real place
+  CYPRESS and BERKELEY are real places, made from public maps and aerial photos. They are not in
+  the app: the launcher downloads them when it starts, about 150 MB the first time. You can fly in
+  the Alpine Valley, or play a game of Towers, while they download. Until you can fly at a place,
+  its picture says DOWNLOADING. If a download failed, the picture says NOT DOWNLOADED.
+
+  You do not have to wait: pick the place and click LAUNCH. The launcher downloads that place first,
+  starts the program that you picked, and then downloads the other places.
+
+  The maps come from free public servers, which are often slow. A download takes from one minute to
+  more than ten minutes. If a server is too slow for a part of the map, the launcher asks for that
+  part in smaller parts. If a server does not answer, the launcher waits and tries again, up to six
+  times. The line under the bar tells you what it does.
+
+  The launcher downloads a place once, and again only when a new version of SIM001 changes it. On
+  macOS the places are in `~/Library/Application Support/SIM001/maps`, and what was downloaded to
+  make them is in `~/Library/Caches/SIM001/maps`. You can delete both folders: the launcher
+  downloads the places again.
+
+  Expectation: The launcher downloads the real places when it starts
+    Given the Berkeley map is missing
+    When the launcher starts
+    Then the Berkeley map is downloading
+
+  Expectation: LAUNCH downloads a map that is missing first
+    LAUNCH also does this while the launcher still downloads the places. What you have already is
+    not downloaded again.
+
+    Overrides: LAUNCH starts the station with ArduPilot
+    Overrides: Without ArduPilot, the station gives the sticks to the sim
+    Overrides: The sim alone with ArduPilot flies the T1-S VTOL
+    Overrides: The sim alone without ArduPilot flies the T1-S Ranger
+    Overrides: AIR65 II (WHOOP) flies the whoop
+    Overrides: SEEKER 3 (BETAFLIGHT) flies the Seeker 3 on Betaflight
+    Given the launch target is not TOWERS
+    And the place choice is BERKELEY
+    And the Berkeley map is not downloaded
+    When the pilot launches
+    Then the program in the log is the map download
+    And the Berkeley map is downloading
+    And the progress bar is shown
+
+  Expectation: The program starts when the map is there
+    Given the launch target is FLY
+    And the place choice is BERKELEY
+    And the program in the log is the map download
+    And the progress bar is shown
+    When the map download finishes
+    Then the Berkeley map is downloaded
+    And the program in the log is the simulator
+    And the place of the started program is Berkeley
+    And the progress bar is hidden
+
+  Expectation: A download that fails starts nothing
+    The log stays up and says why. The parts that you have are kept: click LAUNCH to continue the
+    download from there.
+
+    Given the launch target is FLY
+    And the place choice is BERKELEY
+    And the program in the log is the map download
+    And the progress bar is shown
+    And the program is running
+    And the launch button is STOP
+    And the log is open
+    When the map server stops for good
+    Then the program is stopped
+    And the program in the log is the map download
+    And the launch button is LAUNCH
+    And the Berkeley map is missing

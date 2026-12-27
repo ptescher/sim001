@@ -8884,6 +8884,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_pads",
  "visualization_sound",
 ]
@@ -10438,6 +10439,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_telemetry",
 ]
 

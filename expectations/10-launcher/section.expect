@@ -43,12 +43,17 @@ Vocabulary:
   State: the flight controller choice is WITH ARDUPILOT | WITHOUT ARDUPILOT
     Set: click {value}
     Shows: the {value} button is lit green
-  State: the hand-flown plane choice is T1-S RANGER | AIR65 II (WHOOP)
+  State: the hand-flown plane choice is T1-S RANGER | AIR65 II (WHOOP) | SEEKER 3 (BETAFLIGHT)
     Set: click {value}, with FLY and WITHOUT ARDUPILOT picked
     Shows: the {value} button is lit green
   State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
     Set: click the picture of {value} under Place
     Shows: the picture of {value} has a green frame
+  # The map pack of a real place (the tests have the pack of Cypress from the start).
+  State: the Berkeley map is missing | downloading | downloaded
+    Shows: missing: the picture of BERKELEY says NOT DOWNLOADED
+    Shows: downloading: the picture of BERKELEY says DOWNLOADING
+    Shows: downloaded: the picture of BERKELEY has only its name
   # FLY and GROUND STATION offer a picture of each place; TOWERS offers the places a game of
   # Towers is played in: its own valley and the Alpine Valley, in summer or in winter.
   State: the place pictures are the places | the places of Towers
@@ -67,27 +72,26 @@ Vocabulary:
     Shows: open: the log has slid up over the lower part of the LAUNCH screen
     Shows: closed: the log is one line at the bottom of the window, LOG ▴ and the state of the program
 
-  # The packs of CYPRESS and BERKELEY, which the launcher downloads.
-  State: the real places are missing | downloading | ready
-    Shows: missing: under the pictures of CYPRESS and BERKELEY it says NOT DOWNLOADED
-    Shows: downloading: under the pictures of CYPRESS and BERKELEY it says DOWNLOADING
-    Shows: ready: under the pictures of CYPRESS and BERKELEY there is only the name
-
   # The program that the launcher started, as the log shows it: its name, its state, and its
   # command line in the first line of the log.
-  State: the program in the log is nothing | the simulator | the ground station | the Towers game | the radio wizard | the manual build
+  State: the program in the log is nothing | the simulator | the ground station | the Towers game | the radio wizard | the manual build | the map download
     Shows: nothing: the log says "Nothing running"
     Shows: the simulator: the name of the program in the log starts with "Simulator"
     Shows: the ground station: the name of the program in the log starts with "Ground station"
     Shows: the Towers game: the name of the program in the log starts with "Towers"
     Shows: the radio wizard: the log says "Controller setup"
     Shows: the manual build: the log says "Render the docs"
+    Shows: the map download: the name of the program in the log starts with "Map of"
+  State: the progress bar is shown | hidden
+    Shows: shown: under the name of the program, a green bar shows how much of the map you have, and the line under it says which part comes now
+    Shows: hidden: the bar is gone from the log
   State: the program is idle | running | stopped
     Shows: idle: no program runs
     Shows: running: the log says running, in green, beside the name of the program
     Shows: stopped: the log says ended, in red, beside the name of the program
-  State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger | the Air65 II
+  State: the plane of the started sim is none | the T1-S VTOL | the T1-S Ranger | the Air65 II | the Seeker 3 on Betaflight
     Shows: the Air65 II: the command in the first line of the log has `--aircraft air65`
+    Shows: the Seeker 3 on Betaflight: the command in the first line of the log has `--aircraft seeker3-betaflight`
     Shows: the T1-S VTOL: the command in the first line of the log has `--aircraft t1s-vtol`
     Shows: the T1-S Ranger: the command in the first line of the log has `--aircraft t1s-ranger`
   State: the sticks of the started station are through ArduPilot | direct
@@ -134,6 +138,10 @@ Vocabulary:
     Say: move each stick and switch when the wizard asks. The wizard saves `controls.cfg`. Then close the sim
   Event: the pilot renders the docs
     Say: click RENDER DOCS, at the bottom right
+  Event: the map download finishes
+    Say: wait until the map is on your computer
+  Event: the map server stops for good
+    Say: wait while the launcher tries again, until it stops
   Event: the pilot closes the log
     Say: click ▾ at the top of the log
   Event: the pilot opens the log
@@ -148,12 +156,13 @@ Vocabulary:
     And the place choice is ALPINE VALLEY
     And the place pictures are the places
     And the ray tracing choice is off
+    And the Berkeley map is downloading
+    And the progress bar is hidden
     And the program in the log is nothing
     And the program is idle
     And the launch button is LAUNCH
     And the log is closed
     And the controls file is missing
-    And the real places are ready
 
 Background:
   Given the launcher has just opened

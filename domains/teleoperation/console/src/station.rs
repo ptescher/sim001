@@ -401,7 +401,7 @@ pub fn prepare(opts: &Options, assets: &Path) -> Result<(), String> {
         // Downloads USGS lidar + NAIP photos + OSM the first time (a few minutes), unless the
         // launcher has.
         let mut build = match std::env::var_os("SIM001_BIN") {
-            Some(bin) => Command::new(PathBuf::from(bin).join(if cfg!(windows) { "mapbuild.exe" } else { "mapbuild" })),
+            Some(bin) => Command::new(PathBuf::from(bin).join(format!("mapbuild{}", std::env::consts::EXE_SUFFIX))),
             None => {
                 let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
                 c.args(["run", "--release", "-p", "visualization_mapbuild", "--"]);

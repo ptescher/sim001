@@ -277,16 +277,19 @@ mod tests {
     }
 
     /// Betaflight reads SA to SD on channels 5 to 8, and the radio warns if one is not up at the start:
-    /// disarmed, in ANGLE.
+    /// disarmed, in ANGLE. The whoop and the Seeker 3 have the same switches.
     #[test]
-    fn the_whoops_switches_are_the_ones_betaflight_reads() {
-        let m = model("air65");
-        for (channel, switch) in [(5, "SA"), (6, "SB"), (7, "SC"), (8, "SD")] {
-            let [(source, weight, _)] = &mixes(&m, channel)[..] else { panic!("channel {channel}") };
-            assert_eq!((source.as_str(), *weight), (switch, 100), "channel {channel}");
-        }
-        for switch in ["SA", "SB", "SC"] {
-            assert!(section(&m, "switchWarning").contains(&format!("{switch}:\n      pos: up")), "{switch}");
+    fn the_switches_are_the_ones_betaflight_reads() {
+        for id in ["air65", "seeker3-betaflight"] {
+            let m = model(id);
+            for (channel, switch) in [(5, "SA"), (6, "SB"), (7, "SC"), (8, "SD")] {
+                let [(source, weight, _)] = &mixes(&m, channel)[..] else { panic!("{id}: channel {channel}") };
+                assert_eq!((source.as_str(), *weight), (switch, 100), "{id}: channel {channel}");
+            }
+            for switch in ["SA", "SB", "SC"] {
+                let up = format!("{switch}:\n      pos: up");
+                assert!(section(&m, "switchWarning").contains(&up), "{id}: {switch}");
+            }
         }
     }
 
@@ -325,7 +328,7 @@ mod tests {
         // The others took the free numbers, and a second time changes nothing.
         let files = || self::models(&card.join("MODELS")).unwrap();
         let first = files();
-        assert_eq!(first.len(), 5);
+        assert_eq!(first.len(), 6);
         assert!(first.iter().all(|(p, _)| number(p).is_some()));
         install(&edgetx(), &card, &names).unwrap();
         assert_eq!(files(), first);

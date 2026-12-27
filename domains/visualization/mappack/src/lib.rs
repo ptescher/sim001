@@ -29,6 +29,9 @@ fn get<T: std::str::FromStr>(kv: &HashMap<String, String>, key: &str, file: &Pat
         .map_err(|_| format!("{}: bad value for {key}", file.display()))
 }
 
+/// The ground station's map of the place, in the pack.
+pub const CONSOLE_DIR: &str = "console";
+
 /// The hand-edited site description.
 #[derive(Clone, Debug)]
 pub struct MapConfig {

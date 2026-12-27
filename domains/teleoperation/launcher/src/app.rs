@@ -136,8 +136,11 @@ pub const PLANES: [(&str, &str, &str); 3] = [
 ];
 
 /// The planes that the sim flies without ArduPilot, by `--aircraft` id, name and button.
-pub const HAND_FLOWN: [(&str, &str, &str); 2] =
-    [("t1s-ranger", "T1-S RANGER", "plane-t1s-ranger"), ("air65", "AIR65 II (WHOOP)", "plane-air65")];
+pub const HAND_FLOWN: [(&str, &str, &str); 3] = [
+    ("t1s-ranger", "T1-S RANGER", "plane-t1s-ranger"),
+    ("air65", "AIR65 II (WHOOP)", "plane-air65"),
+    ("seeker3-betaflight", "SEEKER 3 (BETAFLIGHT)", "plane-seeker3-betaflight"),
+];
 
 impl Default for Choices {
     /// What the launcher opens on: the station with ArduPilot, in the Alpine Valley.
@@ -170,6 +173,11 @@ impl Choices {
             None if self.scene != "valley" => vec!["--scene".into(), self.scene.into()],
             None => vec![],
         }
+    }
+
+    /// The real place whose map the program needs. Towers has places of its own.
+    pub fn map_needed(&self) -> Option<&str> {
+        self.map.as_deref().filter(|_| self.target != Target::Towers)
     }
 
     /// The sim's own arguments.
@@ -243,8 +251,8 @@ impl Choices {
 
     /// The autopilot that will fly, and whether it is built.
     fn flight_software(&self, arduplane: bool, betaflight: bool) -> (bool, &'static str) {
-        let whoop = self.target == Target::Sim && !self.flight_controller && self.hand_flown == "air65";
-        match (whoop, betaflight, arduplane) {
+        let quad = self.target == Target::Sim && !self.flight_controller && self.hand_flown != "t1s-ranger";
+        match (quad, betaflight, arduplane) {
             (true, true, _) => (true, "Betaflight built"),
             (true, false, _) => {
                 (false, "Betaflight not built (betaflight/build_native.sh): the sim uses a small one of its own")
@@ -282,6 +290,7 @@ impl Choices {
             },
             (Target::Sim, false) => match self.hand_flown {
                 "air65" => "Simulator, BETAFPV Air65 II",
+                "seeker3-betaflight" => "Simulator, Seeker 3 with Betaflight",
                 _ => "Simulator, T1-S Ranger",
             },
             (Target::Station, true) => "Ground station with ArduPilot",
@@ -296,6 +305,8 @@ pub struct Launcher {
     devices: Vec<Device>,
     pub mapping: Mapping,
     pub job: Option<Job>,
+    /// What LAUNCH was set to when it had to download a map first: it starts when the map is there.
+    after_map: Option<Choices>,
     notice: String,
     /// The log pane shows the program's output (`None`) or one of the log files of a run: the
     /// console's debug log, what each ArduPlane printed.
@@ -443,8 +454,10 @@ fn tile(id: &str, name: &str, caption: Option<&'static str>, on: bool) -> Statef
                 .text_size(px(12.0))
                 .bg(c(if on { ACTIVE_FILL } else { CONTROL }))
                 .text_color(c(if on { GREEN } else { WHITE }))
+                .flex()
+                .justify_between()
                 .child(name.to_string())
-                .children(caption.map(|t| div().text_size(px(11.0)).text_color(c(AMBER)).child(t))),
+                .children(caption.map(|t| div().text_size(px(10.0)).text_color(c(AMBER)).child(t))),
         )
         .child(recorded(id))
 }
@@ -535,6 +548,12 @@ impl Launcher {
             }
         })
         .detach();
+        let mut launcher = Launcher::with_nothing_running();
+        launcher.fetch_places();
+        launcher
+    }
+
+    fn with_nothing_running() -> Self {
         let mut maps: Vec<String> = std::fs::read_dir(layout().home.join("maps"))
             .into_iter()
             .flatten()
@@ -543,12 +562,13 @@ impl Launcher {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         maps.sort();
-        let mut launcher = Launcher {
+        Launcher {
             choices: Choices { serial: controllers::serial_radios(), ..Choices::default() },
             maps,
             devices: controllers::connected(),
             mapping: controllers::mapping(),
             job: None,
+            after_map: None,
             notice: String::new(),
             log_tab: None,
             logs: vec![],
@@ -558,9 +578,7 @@ impl Launcher {
             log_slides: 0,
             fetch: None,
             ready: vec![],
-        };
-        launcher.fetch_places();
-        launcher
+        }
     }
 
     /// Notes which real places can be flown.
@@ -577,9 +595,7 @@ impl Launcher {
         {
             return;
         }
-        let mut flags = self.maps.clone();
-        flags.push("--if-changed".into());
-        let (program, args, dir) = self.program("mapbuild", "domains/visualization/mapbuild", flags);
+        let (program, args, dir) = self.mapbuild(&self.maps);
         match Job::start("Real places", &program, &args, &dir) {
             Ok(j) => self.fetch = Some(j),
             Err(e) => self.notice = format!("The real places were not downloaded: {e}"),
@@ -593,16 +609,13 @@ impl Launcher {
         }
     }
 
-    /// Each real place, and whether it can be flown.
-    pub fn packs(&self) -> Vec<(String, Pack)> {
-        self.maps.iter().map(|m| (m.clone(), self.pack(m))).collect()
-    }
-
     /// Whether the real place `name` can be flown.
     pub fn pack(&self, name: &str) -> Pack {
         if self.ready.iter().any(|m| m == name) {
             Pack::Ready
-        } else if self.fetch.as_ref().is_some_and(Job::running) {
+        } else if self.fetch.as_ref().is_some_and(Job::running)
+            || self.busy() && self.after_map.as_ref().and_then(Choices::map_needed) == Some(name)
+        {
             Pack::Downloading
         } else {
             Pack::Missing
@@ -620,8 +633,14 @@ impl Launcher {
                 Some(l) => self.file_lines = debug::tail_lines(&l.path, 60),
                 None => self.file_lines.clear(),
             }
-            cx.notify();
         }
+        // Repaint also for the rows that read last frame's measure (see `fit`).
+        cx.notify();
+        self.watch_programs();
+    }
+
+    /// Notes how far the download and the program are, and what comes after them.
+    fn watch_programs(&mut self) {
         if let Some(j) = self.fetch.as_mut().filter(|j| j.running()) {
             j.poll();
             if j.exit.is_some_and(|s| !s.success()) {
@@ -629,20 +648,38 @@ impl Launcher {
             }
             self.look_for_places();
         }
-        // Repaint for the rows that read last frame's measure (see `fit`).
-        cx.notify();
         if let Some(j) = &mut self.job {
             let was = j.running();
             j.poll();
             if was && !j.running() {
                 // The wizard writes controls.cfg; a build may have changed the docs.
                 self.mapping = controllers::mapping();
+                self.map_ended();
             }
-            cx.notify();
+        }
+    }
+
+    /// After the download of a map, the program that LAUNCH was clicked for.
+    fn map_ended(&mut self) {
+        let Some(choices) = self.after_map.take() else { return };
+        match &self.job {
+            // STOP means the program too.
+            Some(j) if j.stopping => {}
+            Some(j) if j.exit.is_some_and(|s| s.success()) => {
+                // The other places, if they are still to come.
+                self.fetch_places();
+                self.start(&choices);
+            }
+            Some(_) => {
+                self.notice =
+                    "The map is not complete. The parts that came are kept: click LAUNCH to go on from there.".into();
+            }
+            None => {}
         }
     }
 
     pub fn shutdown(&mut self) {
+        self.after_map = None;
         self.stop_fetch();
         if let Some(j) = &mut self.job {
             j.stop();
@@ -719,30 +756,45 @@ impl Launcher {
         }
     }
 
+    /// LAUNCH: the map of the place first, if it is missing, then the program.
     fn launch(&mut self) {
-        if let Some(name) = self.choices.map.clone().filter(|_| self.choices.target != Target::Towers)
-            && self.pack(&name) != Pack::Ready
-        {
-            self.fetch_places();
-            if self.pack(&name) == Pack::Downloading {
-                self.notice = format!("{} is still downloading. LAUNCH when it is there.", name.to_uppercase());
+        self.look_for_places();
+        let choices = self.choices.clone();
+        match choices.map_needed().filter(|m| self.pack(m) != Pack::Ready) {
+            Some(name) => {
+                // The place that was picked comes first: the background goes on when it is there.
+                self.stop_fetch();
+                let (program, args, dir) = self.mapbuild(&[name.to_string()]);
+                self.run(&format!("Map of {}", name.to_uppercase()), &program, args, dir);
+                self.after_map = self.busy().then_some(choices);
             }
-            if self.pack(&name) != Pack::Ready {
-                // The log slides up with why nothing starts, and how far the download is.
-                self.job = None;
-                self.slide_log_up();
-                return;
-            }
+            None => self.start(&choices),
         }
-        let title = self.choices.title();
-        let (program, args, dir) = match self.choices.target {
-            Target::Sim => self.program("sim001", "", self.choices.sim_args()),
-            Target::Station => self.program(
-                "sim001_gcs",
-                "domains/teleoperation/console",
-                self.choices.station_args(layout().bundled()),
-            ),
-            Target::Towers => self.program("towers_app", "domains/teleoperation/command", self.choices.towers_args()),
+    }
+
+    /// `mapbuild` for the real places `names`: what it has downloaded already is used again.
+    fn mapbuild(&self, names: &[String]) -> (String, Vec<String>, std::path::PathBuf) {
+        let l = layout();
+        let (program, mut args, dir) = match l.program("mapbuild") {
+            Some(p) => (p, vec![], &l.data),
+            None => {
+                let args = ["run", "--release", "-p", "visualization_mapbuild", "--"].map(String::from);
+                ("cargo".to_string(), args.to_vec(), &l.home)
+            }
+        };
+        args.push("--if-changed".into());
+        args.extend_from_slice(names);
+        (program, args, dir.clone())
+    }
+
+    fn start(&mut self, choices: &Choices) {
+        let title = choices.title();
+        let (program, args, dir) = match choices.target {
+            Target::Sim => self.program("sim001", "", choices.sim_args()),
+            Target::Station => {
+                self.program("sim001_gcs", "domains/teleoperation/console", choices.station_args(layout().bundled()))
+            }
+            Target::Towers => self.program("towers_app", "domains/teleoperation/command", choices.towers_args()),
         };
         self.run(title, &program, args, dir);
     }
@@ -914,7 +966,13 @@ impl Launcher {
                 cx.notify();
             })));
         }
-        div().flex().flex_col().gap_1().child(note("Place")).child(tiles)
+        let missing = self.choices.map_needed().filter(|m| !self.busy() && self.pack(m) != Pack::Ready).map(|m| {
+            note(format!(
+                "The map of {} is not on this computer yet (about 70 MB, some minutes). LAUNCH downloads it before the others, then starts.",
+                m.to_uppercase()
+            ))
+        });
+        div().flex().flex_col().gap_1().child(note("Place")).child(tiles).children(missing)
     }
 
     fn launch_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -930,6 +988,9 @@ impl Launcher {
             }
             (Target::Sim, false) if self.choices.hand_flown == "air65" => {
                 "The BETAFPV Air65 II, a 65 mm tiny whoop, in still air and through its FPV camera. Fly it with your radio as a USB joystick, or on its serial line to get telemetry on the radio. The arm switch and the flight modes are the real one's."
+            }
+            (Target::Sim, false) if self.choices.hand_flown == "seeker3-betaflight" => {
+                "The DeepSpace Seeker 3, a 3 inch freestyle quadcopter on a 4S 850 mAh battery, with Betaflight. A battery lasts about 7 minutes of cruise, or 4 to 5 of freestyle. It has the switches of the Air65 II."
             }
             (Target::Sim, false) => "The plain T1-S Ranger: no flight controller, MANUAL only. Throw it and fly.",
             (Target::Station, true) => {
@@ -1097,6 +1158,27 @@ impl Launcher {
         screen("DEBUG LOG", div().flex().flex_col().gap_1().child(tabs).child(note(path)).child(out))
     }
 
+    /// How far a download is: a bar, and what it does now.
+    fn progress_bar(&self) -> Option<Div> {
+        let j = self.job.as_ref()?;
+        let (done, what) = j.progress()?;
+        let colour = if j.running() { GREEN } else { AMBER };
+        let bar = div()
+            .h(px(10.0))
+            .w_full()
+            .bg(c(CONTROL))
+            .border_1()
+            .border_color(c(BEZEL_EDGE))
+            .rounded(px(CONTROL_RADIUS))
+            .overflow_hidden()
+            .child(div().h_full().w(relative(done)).bg(c(colour)));
+        let line = row()
+            .text_size(px(12.0))
+            .child(div().text_color(c(colour)).child(format!("{:.0} %", done * 100.0)))
+            .child(div().text_color(c(WHITE)).child(what));
+        Some(div().flex().flex_col().gap_1().py_1().child(bar).child(line))
+    }
+
     fn output_panel(&self, tabs: Div) -> Div {
         let (title, status, color, lines) = match &self.job {
             None => {
@@ -1133,6 +1215,7 @@ impl Launcher {
                         .child(div().text_color(c(WHITE)).child(title))
                         .child(div().text_color(c(color)).child(status)),
                 )
+                .children(self.progress_bar())
                 .children((!self.notice.is_empty()).then(|| div().text_color(c(AMBER)).child(self.notice.clone())))
                 .child(out),
         )
@@ -1146,7 +1229,10 @@ impl Launcher {
             None => ("Nothing running".to_string(), GREY),
             Some(j) => match j.exit {
                 None if j.stopping => (format!("{}: stopping", j.title), AMBER),
-                None => (format!("{}: running", j.title), GREEN),
+                None => match j.progress() {
+                    Some((done, _)) => (format!("{}: {:.0} %", j.title, done * 100.0), GREEN),
+                    None => (format!("{}: running", j.title), GREEN),
+                },
                 Some(st) if st.success() => (format!("{}: finished", j.title), GREEN),
                 Some(st) => (format!("{}: ended ({st})", j.title), RED),
             },
@@ -1324,6 +1410,10 @@ mod tests {
         let commander = Choices { seat: TowersSeat::Commander, ..pilot };
         assert!(!commander.towers_args().contains(&"--tx15-serial".to_string()));
         assert_eq!(whoop.title(), "Simulator, BETAFPV Air65 II");
+        let seeker = Choices { hand_flown: "seeker3-betaflight", ..whoop.clone() };
+        assert_eq!(seeker.sim_args(), ["--aircraft", "seeker3-betaflight"]);
+        assert_eq!(seeker.title(), "Simulator, Seeker 3 with Betaflight");
+        assert_eq!(seeker.flight_software(false, true), (true, "Betaflight built"));
         let station = Choices { target: Target::Station, ..whoop.clone() };
         assert_eq!(station.station_args(false), ["--station", "--direct"], "the station flies the VTOL");
         let vtol = Choices { flight_controller: true, ..whoop };
@@ -1407,6 +1497,15 @@ mod tests {
     }
 
     #[test]
+    fn towers_needs_no_map_of_a_real_place() {
+        let c = Choices { map: Some("cypress".into()), ..Choices::default() };
+        assert_eq!(c.map_needed(), Some("cypress"));
+        assert_eq!(Choices { target: Target::Sim, ..c.clone() }.map_needed(), Some("cypress"));
+        assert_eq!(Choices { target: Target::Towers, ..c }.map_needed(), None);
+        assert_eq!(Choices::default().map_needed(), None);
+    }
+
+    #[test]
     fn the_place_ray_tracing_and_full_screen_go_to_the_sim() {
         let c = Choices { map: Some("cypress".into()), raytrace: true, fullscreen: true, ..Choices::default() };
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--map", "cypress", "--raytrace", "--fullscreen"]);
@@ -1449,5 +1548,121 @@ mod tests {
         let c = Choices { serial: vec![other], ..Choices::default() };
         assert!(c.serial_radio().is_none());
         assert_eq!(c.station_args(false), ["--station"]);
+    }
+
+    /// Runs this test again in a process of its own, with a folder of its own for the real places and a
+    /// script in place of each program: `mapbuild` ends when the pack of Berkeley is there, or fails
+    /// when there is a file `down`; the others wait. True in that process.
+    #[cfg(unix)]
+    fn in_a_process_of_its_own(test: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(exe) = std::env::var_os("LAUNCHER_TEST_STAND_IN") {
+            crate::job::use_stand_in(exe.into());
+            return true;
+        }
+        let dir = std::env::temp_dir().join(format!("sim001_{test}_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        let exe = dir.join("stand-in");
+        let script = r#"#!/bin/sh
+case "$*" in *mapbuild*)
+  echo "[ 42%] elevation: tile 3 of 6"
+  while [ ! -f "$SIM001_MAPS/berkeley/pack.txt" ]; do
+    [ -f "$SIM001_MAPS/down" ] && exit 1
+    sleep 0.05
+  done
+  exit 0;;
+esac
+exec sleep 60
+"#;
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("app::tests::{test}"), "--exact", "--nocapture"])
+            .env("LAUNCHER_TEST_STAND_IN", &exe)
+            .env("SIM001_MAPS", dir.join("maps"))
+            .env("SIM001_DATA", &dir)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        false
+    }
+
+    #[cfg(unix)]
+    fn write_pack(name: &str) {
+        let stamp = visualization_mappack::source_stamp(&layout().home.join("maps"), name).unwrap();
+        std::fs::create_dir_all(folders::pack_dir(name)).unwrap();
+        std::fs::write(folders::pack_dir(name).join("pack.txt"), format!("source={stamp}\n")).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn until(l: &mut Launcher, what: &str, done: impl Fn(&Launcher) -> bool) {
+        for _ in 0..400 {
+            l.watch_programs();
+            if done(l) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let job = l.job.as_ref().map(|j| (j.title.clone(), j.running(), j.log.lock().unwrap().clone()));
+        l.shutdown();
+        panic!("not in 10 s: {what}. The job: {job:?}; the notice: {}", l.notice);
+    }
+
+    /// The launcher as it opens the first time, and Berkeley picked to FLY.
+    #[cfg(unix)]
+    fn first_start() -> Launcher {
+        let mut l = Launcher::with_nothing_running();
+        assert_eq!(l.pack("berkeley"), Pack::Missing);
+        l.fetch_places();
+        assert!(l.fetch.as_ref().is_some_and(Job::running) && l.pack("cypress") == Pack::Downloading);
+        l.choices = Choices { target: Target::Sim, map: Some("berkeley".into()), ..Choices::default() };
+        l
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_downloads_the_picked_place_before_the_others_and_then_starts() {
+        if !in_a_process_of_its_own("launch_downloads_the_picked_place_before_the_others_and_then_starts") {
+            return;
+        }
+        let mut l = first_start();
+        l.launch();
+        // Berkeley alone, in the log and with its bar; the download of all the places made way.
+        assert!(l.fetch.is_none() && l.busy() && l.log_open);
+        assert!(l.job.as_ref().unwrap().command().ends_with("-- --if-changed berkeley"));
+        assert_eq!((l.pack("berkeley"), l.pack("cypress")), (Pack::Downloading, Pack::Missing));
+        until(&mut l, "the progress bar", |l| l.job.as_ref().unwrap().progress().is_some_and(|(p, _)| p == 0.42));
+        write_pack("berkeley");
+        until(&mut l, "the simulator", |l| l.busy() && l.job.as_ref().unwrap().title.starts_with("Simulator"));
+        assert!(l.job.as_ref().unwrap().command().contains("--map berkeley"));
+        assert_eq!(l.pack("berkeley"), Pack::Ready);
+        assert!(l.fetch.is_some(), "the other places go on in the background");
+        // The next time it starts at once.
+        l.stop();
+        until(&mut l, "the end of the simulator", |l| !l.busy());
+        l.launch();
+        assert!(l.job.as_ref().unwrap().title.starts_with("Simulator"));
+        l.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_that_fails_or_is_stopped_starts_nothing() {
+        if !in_a_process_of_its_own("a_download_that_fails_or_is_stopped_starts_nothing") {
+            return;
+        }
+        let mut l = first_start();
+        l.launch();
+        l.stop();
+        until(&mut l, "the end of the download", |l| !l.busy());
+        assert!(l.job.as_ref().unwrap().title.starts_with("Map of") && l.after_map.is_none());
+        std::fs::write(folders::pack_dir("down"), "").unwrap();
+        l.launch();
+        until(&mut l, "the end of the download that fails", |l| !l.busy());
+        assert!(l.job.as_ref().unwrap().title.starts_with("Map of") && l.notice.contains("click LAUNCH"));
+        assert_eq!(l.pack("berkeley"), Pack::Missing);
+        l.shutdown();
     }
 }
