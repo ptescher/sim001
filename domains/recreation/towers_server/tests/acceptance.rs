@@ -12,7 +12,7 @@
 //! runner's.
 
 use expectation_harness::service::{Present, Services};
-use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
+use expectation_harness::{Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
 use expectation_story::Status;
 use recreation_towers::seat::{self, Join, ToSeat, ToServer, Truth};
@@ -510,64 +510,69 @@ impl Driver for Server {
     }
 }
 
-#[test]
-fn the_server_plays_a_game_with_arduplane() {
-    let dir = root().join("expectations");
-    let mut a = Acceptance::load_for(&dir, "sim").unwrap_or_else(|e| panic!("{e}")).with_coverage();
-    // SIM001_EXPECT_ONLY=TEXT runs only the tests whose title has TEXT in it (any case): a game
-    // takes minutes.
-    let only = std::env::var("SIM001_EXPECT_ONLY").ok();
-    if let Some(only) = &only {
-        a.plans.retain(|p| p.title.to_lowercase().contains(&only.to_lowercase()));
-    }
-    let section = a.suite.sections.iter().find(|s| s.slug == "towers").expect("a towers section").id;
-    let ours = a.suite.subtree(section);
-    let mut driver = Server { bin: agent_dir(), played: None, piloted: None };
-    let mut services = Services::new().with(agent_service());
-    let missing = services.missing(&["ardupilot-agent"]);
-    if let Some(why) = missing.first() {
-        println!("not supported yet: {why}");
-    }
-    // With SIM001_DOCS=DIR the results and pictures of the map go into the project's docs.
-    let docs = std::env::var("SIM001_DOCS").ok().map(PathBuf::from);
-    let opts = RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() };
-    let suite_time = suite_budget::Budget::from_env();
-    let report = expectation_story::Report {
-        results: a
-            .plans
-            .iter()
-            .map(|plan| {
-                if suite_time.spent() {
-                    suite_time.ran_out(&a.suite, plan, &driver)
-                } else {
-                    expectation_harness::run::run_with(
-                        &a.suite,
-                        std::slice::from_ref(plan),
-                        &mut driver,
-                        &opts,
-                        &mut services,
-                    )
-                    .results
-                    .remove(0)
-                }
-            })
-            .collect(),
-    };
-    if let Some(dir) = &docs {
-        a.publish(dir, "towers-server", &report).unwrap();
-    }
-    let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
-    for (p, r) in &ran {
-        println!("{:?} {} {:?}", r.status, p.title, r.start.error);
-    }
-    println!("{}", report.failures(&a.suite, &a.plans));
-    if !missing.is_empty() {
-        return;
-    }
-    let passed: Vec<_> = ran.iter().filter(|(_, r)| r.status == Status::Passed).map(|(p, _)| p.title.clone()).collect();
-    let failed: Vec<_> = ran.iter().filter(|(_, r)| r.status == Status::Failed).map(|(p, _)| p.title.clone()).collect();
-    assert!(failed.is_empty(), "failed: {failed:?}\n{}", report.failures(&a.suite, &a.plans));
-    if only.is_none() {
-        assert!(passed.iter().any(|t| t.contains("Watching two computer teams play")), "passed: {passed:?}");
+/// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+mod real_time {
+    use super::*;
+
+    #[test]
+    fn the_server_plays_a_game_with_arduplane() {
+        // With SIM001_DOCS=DIR the results and pictures of the map go into the project's docs.
+        let (mut a, docs) = section_suite::load_for_docs("towers", Some("sim"));
+        // SIM001_EXPECT_ONLY=TEXT runs only the tests whose title has TEXT in it (any case): a game
+        // takes minutes.
+        let only = std::env::var("SIM001_EXPECT_ONLY").ok();
+        if let Some(only) = &only {
+            a.plans.retain(|p| p.title.to_lowercase().contains(&only.to_lowercase()));
+        }
+        let section = a.suite.sections.iter().find(|s| s.slug == "towers").expect("a towers section").id;
+        let ours = a.suite.subtree(section);
+        let mut driver = Server { bin: agent_dir(), played: None, piloted: None };
+        let mut services = Services::new().with(agent_service());
+        let missing = services.missing(&["ardupilot-agent"]);
+        if let Some(why) = missing.first() {
+            println!("not supported yet: {why}");
+        }
+        let opts = RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() };
+        let suite_time = suite_budget::Budget::from_env();
+        let report = expectation_story::Report {
+            results: a
+                .plans
+                .iter()
+                .map(|plan| {
+                    if suite_time.spent() {
+                        suite_time.ran_out(&a.suite, plan, &driver)
+                    } else {
+                        expectation_harness::run::run_with(
+                            &a.suite,
+                            std::slice::from_ref(plan),
+                            &mut driver,
+                            &opts,
+                            &mut services,
+                        )
+                        .results
+                        .remove(0)
+                    }
+                })
+                .collect(),
+        };
+        if let Some(dir) = &docs {
+            a.publish(dir, "towers-server", &report).unwrap();
+        }
+        let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
+        for (p, r) in &ran {
+            println!("{:?} {} {:?}", r.status, p.title, r.start.error);
+        }
+        println!("{}", report.failures(&a.suite, &a.plans));
+        if !missing.is_empty() {
+            return;
+        }
+        let passed: Vec<_> =
+            ran.iter().filter(|(_, r)| r.status == Status::Passed).map(|(p, _)| p.title.clone()).collect();
+        let failed: Vec<_> =
+            ran.iter().filter(|(_, r)| r.status == Status::Failed).map(|(p, _)| p.title.clone()).collect();
+        assert!(failed.is_empty(), "failed: {failed:?}\n{}", report.failures(&a.suite, &a.plans));
+        if only.is_none() {
+            assert!(passed.iter().any(|t| t.contains("Watching two computer teams play")), "passed: {passed:?}");
+        }
     }
 }

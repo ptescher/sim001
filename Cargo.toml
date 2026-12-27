@@ -3,7 +3,7 @@
 # See domains/README.md. The sim (this package) predates the layout. Everything builds from this
 # one workspace: one Cargo.lock, one target/.
 [workspace]
-members = ["domains/*/*", "tools/tasks", "tools/expectation", "tools/suite_budget", "tools/cli"]
+members = ["domains/*/*", "tools/tasks", "tools/expectation", "tools/suite_budget", "tools/section_suite", "tools/cli"]
 exclude = ["domains/teleoperation/edgetx"]
 
 # The third-party crates more than one module uses, at one version (`name.workspace = true` in a
@@ -28,7 +28,9 @@ serde_json = "1"
 sim001_cli = { path = "tools/cli" }
 # Acceptance tests (`--expect`): see github.com/ptescher/expectation and expectations/.
 expectation_cli = { git = "https://github.com/ptescher/expectation" }
+expectation_graph = { git = "https://github.com/ptescher/expectation" }
 expectation_harness = { git = "https://github.com/ptescher/expectation" }
+expectation_language = { git = "https://github.com/ptescher/expectation" }
 expectation_model = { git = "https://github.com/ptescher/expectation" }
 expectation_service = { git = "https://github.com/ptescher/expectation" }
 expectation_story = { git = "https://github.com/ptescher/expectation" }
@@ -91,6 +93,9 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
 objc2-foundation = "0.3"
 objc2-game-controller = { version = "0.3.2", features = ["GCController", "GCExtendedGamepad", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCPhysicalInputProfile", "GCDevice"] }
+
+[dev-dependencies]
+section_suite = { path = "tools/section_suite" }
 
 # Keep `cargo run` (debug) playable: optimize dependencies, light opts for our code.
 [profile.dev]

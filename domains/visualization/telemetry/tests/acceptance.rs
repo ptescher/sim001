@@ -3,11 +3,10 @@
 //! the placement that the view draws.
 
 use communication_telemetry::frame;
-use expectation_harness::{Acceptance, Bindings, RunOptions, Screenshot};
+use expectation_harness::{Bindings, RunOptions, Screenshot};
 use expectation_story::Status;
 use glam::Vec3;
 use mavlink::dialects::common::*;
-use std::path::Path;
 use visualization_telemetry::{Home, Watcher};
 
 const HOME: Home = Home { lat: -35.363261, lon: 149.165230, alt: 584.0 };
@@ -225,13 +224,17 @@ fn driver() -> Bindings<World> {
         .on_screenshot(|w| Screenshot::svg(view_svg(w)))
 }
 
+/// With SIM001_DOCS=DIR, the results go into the project's docs, beside the other runners'.
 #[test]
 fn every_test_of_the_section_passes() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+    let (a, docs) = section_suite::load_for_docs("visualization", None);
     let section = a.suite.sections.iter().find(|s| s.slug == "visualization").expect("a visualization section").id;
     let ours = a.suite.subtree(section);
-    let report = a.run(&mut driver(), &RunOptions { share_starts: false, ..Default::default() });
+    let report =
+        a.run(&mut driver(), &RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() });
+    if let Some(docs) = &docs {
+        a.publish(docs, "visualization", &report).unwrap();
+    }
     let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
     for (p, r) in &ran {
         println!("{:?} {}", r.status, p.title);
@@ -243,16 +246,4 @@ fn every_test_of_the_section_passes() {
         .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
         .collect();
     assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
-}
-
-/// With SIM001_DOCS=DIR, the results go into the project's docs, beside the other runners'.
-#[test]
-fn the_section_publishes_its_results_when_asked() {
-    let Ok(docs) = std::env::var("SIM001_DOCS") else { return };
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
-    let docs = std::path::PathBuf::from(docs);
-    let report =
-        a.run(&mut driver(), &RunOptions { docs_dir: Some(docs.clone()), share_starts: false, ..Default::default() });
-    a.publish(&docs, "visualization", &report).unwrap();
 }

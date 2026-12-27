@@ -98,29 +98,34 @@ mod tests {
         assert!((v.roll - 0.3).abs() < 1e-3 && (v.pitch - 0.2).abs() < 1e-3 && (v.yaw - 1.0).abs() < 1e-3, "{v:?}");
     }
 
-    #[test]
-    fn the_radio_sends_its_sticks_and_gets_telemetry() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut end = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
-        let line = nonblocking(Line::Tcp(l.accept().unwrap().0));
-        let radio = Radio::default();
-        let shared = radio.clone();
-        std::thread::spawn(move || run(line, &shared, &|| Some(mission())));
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(*radio.0.lock().unwrap(), State::Silent, "it is there, and sends nothing yet");
-        let mut handset = Handset::new();
-        handset.channels = [1500; 16];
-        (handset.channels[0], handset.channels[2]) = (2000, 1700);
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(400) {
-            end.write_all(&handset.to_line(start.elapsed().as_secs_f64())).unwrap();
-            std::thread::sleep(Duration::from_millis(5));
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn the_radio_sends_its_sticks_and_gets_telemetry() {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut end = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let line = nonblocking(Line::Tcp(l.accept().unwrap().0));
+            let radio = Radio::default();
+            let shared = radio.clone();
+            std::thread::spawn(move || run(line, &shared, &|| Some(mission())));
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(*radio.0.lock().unwrap(), State::Silent, "it is there, and sends nothing yet");
+            let mut handset = Handset::new();
+            handset.channels = [1500; 16];
+            (handset.channels[0], handset.channels[2]) = (2000, 1700);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                end.write_all(&handset.to_line(start.elapsed().as_secs_f64())).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let state = *radio.0.lock().unwrap();
+            let State::Sticks([roll, _, throttle, _]) = state else { panic!("{state:?}") };
+            assert!((roll - 1.0).abs() < 0.01 && (throttle - 0.7).abs() < 0.01, "{state:?}");
+            let mut heard = [0u8; 4096];
+            let n = end.read(&mut heard).unwrap();
+            assert!(heard[..n].windows(5).any(|w| w == b"PILOT"), "the mode is on the radio's screen");
         }
-        let state = *radio.0.lock().unwrap();
-        let State::Sticks([roll, _, throttle, _]) = state else { panic!("{state:?}") };
-        assert!((roll - 1.0).abs() < 0.01 && (throttle - 0.7).abs() < 0.01, "{state:?}");
-        let mut heard = [0u8; 4096];
-        let n = end.read(&mut heard).unwrap();
-        assert!(heard[..n].windows(5).any(|w| w == b"PILOT"), "the mode is on the radio's screen");
     }
 }

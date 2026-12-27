@@ -477,30 +477,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_run_past_its_time_is_stopped_with_what_it_started() {
-        let dir = std::env::temp_dir().join(format!("league-stop-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let pid_file = dir.join("child.pid");
-        // A shell that waits on a child of its own, as Claude waits on a build.
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(format!("sleep 600 & echo $! > {}; wait", pid_file.display()));
-        let started = std::time::Instant::now();
-        let finished = run_for(&mut cmd, std::time::Duration::from_secs(1)).unwrap();
-        assert!(!finished, "it said the run finished");
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "it waited {:?}", started.elapsed());
-        let child = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
-        // Gone, or a zombie that nobody has reaped yet: either way, it no longer runs.
-        let state = Command::new("ps").args(["-o", "stat=", "-p", &child]).output().unwrap().stdout;
-        let state = String::from_utf8_lossy(&state);
-        assert!(
-            state.trim().is_empty() || state.starts_with('Z'),
-            "the shell's child {child} is still running: {state}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn a_run_that_finishes_in_time_is_not_stopped() {
         assert!(run_for(&mut Command::new("true"), std::time::Duration::from_secs(5)).unwrap());
@@ -548,5 +524,34 @@ mod tests {
         assert_eq!(seen.trim(), "", "claude was given: {seen}");
         let _ = Command::new("git").args(["worktree", "prune"]).current_dir(&repo_dir).status();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[cfg(unix)]
+        #[test]
+        fn a_run_past_its_time_is_stopped_with_what_it_started() {
+            let dir = std::env::temp_dir().join(format!("league-stop-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let pid_file = dir.join("child.pid");
+            // A shell that waits on a child of its own, as Claude waits on a build.
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c").arg(format!("sleep 600 & echo $! > {}; wait", pid_file.display()));
+            let started = std::time::Instant::now();
+            let finished = run_for(&mut cmd, std::time::Duration::from_secs(1)).unwrap();
+            assert!(!finished, "it said the run finished");
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "it waited {:?}", started.elapsed());
+            let child = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+            // Gone, or a zombie that nobody has reaped yet: either way, it no longer runs.
+            let state = Command::new("ps").args(["-o", "stat=", "-p", &child]).output().unwrap().stdout;
+            let state = String::from_utf8_lossy(&state);
+            assert!(
+                state.trim().is_empty() || state.starts_with('Z'),
+                "the shell's child {child} is still running: {state}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

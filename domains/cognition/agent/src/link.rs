@@ -663,63 +663,6 @@ mod tests {
     }
 
     #[test]
-    fn the_link_talks_to_a_plane() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let (tx, heard) = mpsc::channel();
-        let plane = std::thread::spawn(move || fake_plane(listener, tx));
-        let link = Link::connect(&address).unwrap();
-
-        let s = until(&link, "a heartbeat", |s| s.heartbeats > 0);
-        assert_eq!((s.mode, s.target, s.armed), (Some(5), (7, 1), true));
-
-        let plan = WirePlan {
-            id: 12,
-            primitive: Primitive::Band,
-            lat: -35.36,
-            lon: 149.16,
-            alt: 20.0,
-            radius: 10.0,
-            ttl: 2.5,
-            ..Default::default()
-        };
-        link.send_plan(&plan).unwrap();
-        let s = until(&link, "the plan's ack and status", |s| s.status.plan == Some(12));
-        assert_eq!(s.acks_of(CMD_PLAN, 0), 1);
-        assert_eq!((s.last_plan, s.plans_sent, s.best_plan_echo), (Some(12), 1, Some(12)));
-
-        link.send_game(&WireGame { role: Role::Runner, time_left: 90.0, no_tag_back: 0 }).unwrap();
-        until(&link, "the game's ack", |s| s.acks_of(CMD_GAME, 0) == 1);
-
-        link.set_mode(50).unwrap();
-        let s = until(&link, "AGENT mode", |s| s.mode == Some(50));
-        assert_eq!(s.acks_of(MavCmd::MAV_CMD_DO_SET_MODE.to_raw() as u16, 0), 1);
-
-        let c = Craft { id: 2, pos: Vec3::new(10.0, 0.0, -25.0), vel: Vec3::new(18.0, 0.0, 0.0), flying: true };
-        link.send_traffic(&Traffic::from_craft(&c, (-35.36, 149.16, 584.0), "Merlin")).unwrap();
-
-        // The plane heard, in order: the plan, the game, the mode change, the traffic (and the
-        // station's heartbeats in between).
-        let mut got = vec![];
-        let start = Instant::now();
-        while got.len() < 4 && start.elapsed() < Duration::from_secs(5) {
-            match heard.recv_timeout(Duration::from_secs(5)).unwrap() {
-                MavMessage::HEARTBEAT(h) => assert_eq!(h.mavtype, MavType::MAV_TYPE_GCS),
-                m => got.push(m),
-            }
-        }
-        assert_eq!(command_from_message(&got[0]), Some(plan.to_command()));
-        assert_eq!(command_from_message(&got[1]).unwrap().command, CMD_GAME);
-        assert!(matches!(&got[2], MavMessage::COMMAND_LONG(c) if c.param2 == 50.0));
-        let MavMessage::ADSB_VEHICLE(a) = &got[3] else { panic!("{:?}", got[3]) };
-        assert_eq!((a.ICAO_address & 0xFF, a.hor_velocity, a.heading), (2, 1800, 0));
-
-        drop(link);
-        drop(heard);
-        plane.join().unwrap();
-    }
-
-    #[test]
     fn a_link_to_nowhere_fails() {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert!(Link::connect(&format!("127.0.0.1:{port}")).is_err());
@@ -761,5 +704,67 @@ mod tests {
         let r = state.position.unwrap();
         assert_eq!(state.position_reports, 1);
         assert!((r.alt - 55.0).abs() < 1e-3 && (r.vel[0] - 1.0).abs() < 1e-3);
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn the_link_talks_to_a_plane() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let (tx, heard) = mpsc::channel();
+            let plane = std::thread::spawn(move || fake_plane(listener, tx));
+            let link = Link::connect(&address).unwrap();
+
+            let s = until(&link, "a heartbeat", |s| s.heartbeats > 0);
+            assert_eq!((s.mode, s.target, s.armed), (Some(5), (7, 1), true));
+
+            let plan = WirePlan {
+                id: 12,
+                primitive: Primitive::Band,
+                lat: -35.36,
+                lon: 149.16,
+                alt: 20.0,
+                radius: 10.0,
+                ttl: 2.5,
+                ..Default::default()
+            };
+            link.send_plan(&plan).unwrap();
+            let s = until(&link, "the plan's ack and status", |s| s.status.plan == Some(12));
+            assert_eq!(s.acks_of(CMD_PLAN, 0), 1);
+            assert_eq!((s.last_plan, s.plans_sent, s.best_plan_echo), (Some(12), 1, Some(12)));
+
+            link.send_game(&WireGame { role: Role::Runner, time_left: 90.0, no_tag_back: 0 }).unwrap();
+            until(&link, "the game's ack", |s| s.acks_of(CMD_GAME, 0) == 1);
+
+            link.set_mode(50).unwrap();
+            let s = until(&link, "AGENT mode", |s| s.mode == Some(50));
+            assert_eq!(s.acks_of(MavCmd::MAV_CMD_DO_SET_MODE.to_raw() as u16, 0), 1);
+
+            let c = Craft { id: 2, pos: Vec3::new(10.0, 0.0, -25.0), vel: Vec3::new(18.0, 0.0, 0.0), flying: true };
+            link.send_traffic(&Traffic::from_craft(&c, (-35.36, 149.16, 584.0), "Merlin")).unwrap();
+
+            // The plane heard, in order: the plan, the game, the mode change, the traffic (and the
+            // station's heartbeats in between).
+            let mut got = vec![];
+            let start = Instant::now();
+            while got.len() < 4 && start.elapsed() < Duration::from_secs(5) {
+                match heard.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    MavMessage::HEARTBEAT(h) => assert_eq!(h.mavtype, MavType::MAV_TYPE_GCS),
+                    m => got.push(m),
+                }
+            }
+            assert_eq!(command_from_message(&got[0]), Some(plan.to_command()));
+            assert_eq!(command_from_message(&got[1]).unwrap().command, CMD_GAME);
+            assert!(matches!(&got[2], MavMessage::COMMAND_LONG(c) if c.param2 == 50.0));
+            let MavMessage::ADSB_VEHICLE(a) = &got[3] else { panic!("{:?}", got[3]) };
+            assert_eq!((a.ICAO_address & 0xFF, a.hor_velocity, a.heading), (2, 1800, 0));
+
+            drop(link);
+            drop(heard);
+            plane.join().unwrap();
+        }
     }
 }

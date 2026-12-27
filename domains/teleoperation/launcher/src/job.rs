@@ -278,32 +278,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_program_runs_with_its_output_in_the_log_and_its_command_first() {
-        let mut j = Job::start("echo", "echo", &["hello".to_string(), "there".to_string()], Path::new(".")).unwrap();
-        let t = std::time::Instant::now();
-        while j.running() && t.elapsed().as_secs() < 5 {
-            j.poll();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(j.exit.is_some_and(|s| s.success()));
-        assert_eq!(j.command(), "echo hello there");
-        assert!(j.log.lock().unwrap().iter().any(|l| l == "hello there"), "{:?}", j.log.lock().unwrap());
-    }
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
 
-    #[test]
-    fn stop_ends_a_program_that_waits() {
-        let mut j = Job::start("sleep", "sleep", &["30".to_string()], Path::new(".")).unwrap();
-        j.poll();
-        assert!(j.running());
-        j.stop();
-        let t = std::time::Instant::now();
-        while j.running() && t.elapsed().as_secs() < 5 {
-            j.poll();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        #[test]
+        fn a_program_runs_with_its_output_in_the_log_and_its_command_first() {
+            let mut j =
+                Job::start("echo", "echo", &["hello".to_string(), "there".to_string()], Path::new(".")).unwrap();
+            let t = std::time::Instant::now();
+            while j.running() && t.elapsed().as_secs() < 5 {
+                j.poll();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(j.exit.is_some_and(|s| s.success()));
+            assert_eq!(j.command(), "echo hello there");
+            assert!(j.log.lock().unwrap().iter().any(|l| l == "hello there"), "{:?}", j.log.lock().unwrap());
         }
-        assert!(!j.running() && j.stopping);
-        assert!(!j.exit.unwrap().success());
+
+        #[test]
+        fn stop_ends_a_program_that_waits() {
+            let mut j = Job::start("sleep", "sleep", &["30".to_string()], Path::new(".")).unwrap();
+            j.poll();
+            assert!(j.running());
+            j.stop();
+            let t = std::time::Instant::now();
+            while j.running() && t.elapsed().as_secs() < 5 {
+                j.poll();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!j.running() && j.stopping);
+            assert!(!j.exit.unwrap().success());
+        }
     }
 }

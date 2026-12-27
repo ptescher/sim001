@@ -10,5 +10,6 @@ mavlink.workspace = true
 glam.workspace = true
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 expectation_harness.workspace = true
 expectation_story.workspace = true

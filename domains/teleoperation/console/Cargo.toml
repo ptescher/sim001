@@ -42,3 +42,6 @@ objc2-app-kit = { version = "0.3.2", features = ["NSScreen", "NSWindow", "NSResp
 [[bin]]
 name = "sim001_gcs"
 path = "src/main.rs"
+
+[dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }

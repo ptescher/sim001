@@ -12,6 +12,7 @@ communication_traffic = { path = "../traffic" }
 mavlink.workspace = true
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 expectation_harness.workspace = true
 expectation_model.workspace = true
 expectation_story.workspace = true

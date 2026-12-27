@@ -129,65 +129,70 @@ mod tests {
         got
     }
 
-    #[test]
-    fn a_station_talks_to_the_autopilot_through_the_relay_and_hears_the_other_planes() {
-        // A stand-in autopilot: sends a reply that must arrive and a position, and reports what it receives.
-        let plane = TcpListener::bind("127.0.0.1:0").unwrap();
-        let plane_addr = plane.local_addr().unwrap().to_string();
-        let (got_tx, got_rx) = channel();
-        let ack = vec![0xFD, 3, 0, 0, 1, 1, 1, 77, 0, 0, 1, 2, 3, 0, 0];
-        let me = Beacon {
-            sysid: 1,
-            position: Position::new(37.87, -122.27, 50.0),
-            velocity: [0.0; 3],
-            heading: 0.0,
-            uas_id: "me".into(),
-            mac: [0; 6],
-        };
-        let position = frame(1, 1, 0, &global_position(&me, 1));
-        let (ack2, position2) = (ack.clone(), position.clone());
-        std::thread::spawn(move || {
-            let (mut s, _) = plane.accept().unwrap();
-            s.write_all(&ack2).unwrap();
-            s.write_all(&position2).unwrap();
-            let mut buf = [0u8; 16];
-            let n = s.read(&mut buf).unwrap();
-            got_tx.send(buf[..n].to_vec()).unwrap();
-            std::thread::sleep(Duration::from_secs(3));
-        });
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
 
-        let shared = Arc::new(Mutex::new(Shared::new(Relay::new(1, Downlink::DEFAULT_RATE))));
-        let addr = spawn("127.0.0.1:0", plane_addr, shared.clone()).unwrap();
-        let mut station = TcpStream::connect(addr).unwrap();
+        #[test]
+        fn a_station_talks_to_the_autopilot_through_the_relay_and_hears_the_other_planes() {
+            // A stand-in autopilot: sends a reply that must arrive and a position, and reports what it receives.
+            let plane = TcpListener::bind("127.0.0.1:0").unwrap();
+            let plane_addr = plane.local_addr().unwrap().to_string();
+            let (got_tx, got_rx) = channel();
+            let ack = vec![0xFD, 3, 0, 0, 1, 1, 1, 77, 0, 0, 1, 2, 3, 0, 0];
+            let me = Beacon {
+                sysid: 1,
+                position: Position::new(37.87, -122.27, 50.0),
+                velocity: [0.0; 3],
+                heading: 0.0,
+                uas_id: "me".into(),
+                mac: [0; 6],
+            };
+            let position = frame(1, 1, 0, &global_position(&me, 1));
+            let (ack2, position2) = (ack.clone(), position.clone());
+            std::thread::spawn(move || {
+                let (mut s, _) = plane.accept().unwrap();
+                s.write_all(&ack2).unwrap();
+                s.write_all(&position2).unwrap();
+                let mut buf = [0u8; 16];
+                let n = s.read(&mut buf).unwrap();
+                got_tx.send(buf[..n].to_vec()).unwrap();
+                std::thread::sleep(Duration::from_secs(3));
+            });
 
-        // What the autopilot sent comes through whole.
-        let got = read_until(&mut station, ack.len() + position.len());
-        assert_eq!(got, [ack, position].concat());
+            let shared = Arc::new(Mutex::new(Shared::new(Relay::new(1, Downlink::DEFAULT_RATE))));
+            let addr = spawn("127.0.0.1:0", plane_addr, shared.clone()).unwrap();
+            let mut station = TcpStream::connect(addr).unwrap();
 
-        // What the station sends goes up as it is.
-        station.write_all(b"hello").unwrap();
-        assert_eq!(got_rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"hello");
+            // What the autopilot sent comes through whole.
+            let got = read_until(&mut station, ack.len() + position.len());
+            assert_eq!(got, [ack, position].concat());
 
-        // A plane the receivers hear comes down with the rest.
-        let other = Beacon { sysid: 7, position: Position::new(37.871, -122.27, 60.0), ..me.clone() };
-        let f = frame(7, 1, 0, &global_position(&other, 1));
-        {
-            let mut s = shared.lock().unwrap();
-            let now = s.now();
-            s.relay.pass_on(
-                vec![Reception {
-                    listener: 0,
-                    emitter: 0,
-                    technology: Technology::MavlinkNetwork,
-                    time: now,
-                    payload: Payload::Mavlink(f.clone()),
-                }],
-                now,
-            );
+            // What the station sends goes up as it is.
+            station.write_all(b"hello").unwrap();
+            assert_eq!(got_rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"hello");
+
+            // A plane the receivers hear comes down with the rest.
+            let other = Beacon { sysid: 7, position: Position::new(37.871, -122.27, 60.0), ..me.clone() };
+            let f = frame(7, 1, 0, &global_position(&other, 1));
+            {
+                let mut s = shared.lock().unwrap();
+                let now = s.now();
+                s.relay.pass_on(
+                    vec![Reception {
+                        listener: 0,
+                        emitter: 0,
+                        technology: Technology::MavlinkNetwork,
+                        time: now,
+                        payload: Payload::Mavlink(f.clone()),
+                    }],
+                    now,
+                );
+            }
+            let got = read_until(&mut station, f.len());
+            let heard = Decoder::new(1).push(&got, 1.0);
+            assert_eq!(heard.traffic.len(), 1);
+            assert_eq!(heard.traffic[0].identity.key, "7");
         }
-        let got = read_until(&mut station, f.len());
-        let heard = Decoder::new(1).push(&got, 1.0);
-        assert_eq!(heard.traffic.len(), 1);
-        assert_eq!(heard.traffic[0].identity.key, "7");
     }
 }
