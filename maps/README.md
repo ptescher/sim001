@@ -78,6 +78,23 @@ The buildings and docks come from OpenStreetMap:
 
 3. Check the pack's `landcover_preview.png` against its `ortho_wide.jpg`. Brown is ground, green trees, blue water, grey paved, red buildings. If trees or water are off for the region, `MAPBUILD_PROBE="lat,lon;lat,lon"` prints the vegetation statistics around known spots to tune the thresholds in `classify()`.
 
+## Beyond the square
+
+A place can have scenery beyond its 5 km square: `berkeley` has San Francisco, the bridges and the hills round the bay. It is in `maps/<name>/far/`, small enough to be kept in git (1.3 MB), so nobody has to download it and it needs no new pack. A place without the folder ends at its square, as before.
+
+| File | Contents |
+| --- | --- |
+| `far.txt` | Written by hand: two squares, a finer one (`near`, 32 km at 40 m) and a coarse one (`wide`, 80 km at 100 m) |
+| `landmarks.txt` | Written by hand: the bridges and the towers you know the place by, with positions from OpenStreetMap and their published dimensions |
+| `height_*.png` | Ground heights, 16 bit, in steps of 0.5 m from -10 m. [USGS 3DEP](https://www.usgs.gov/3d-elevation-program), public domain |
+| `ground_*.jpg` | Aerial photos. USGS Imagery (NAIP), public domain |
+| `cover_*.png` | Water, open, forest, park, and three densities of town. [NLCD 2021](https://www.mrlc.gov/), USGS/MRLC, public domain |
+| `buildings.txt` | The buildings of 30 m and more, as oriented boxes. © OpenStreetMap contributors, ODbL |
+
+`cargo run --release -p visualization_mapbuild --bin mapfar -- <name>` fetches all but the first two, after a change to `far.txt`.
+
+The engine (`domains/visualization/engine/src/farland.rs`) puts it over the curve of the Earth, so the foot of a far shore is under the horizon as it really is. It grows houses and trees where the land cover has them (their places are not the real ones), and draws no cable thinner than about a pixel. Nothing there is solid.
+
 ## What's in a pack
 
 | File | Contents |
