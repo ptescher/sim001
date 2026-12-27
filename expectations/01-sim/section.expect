@@ -53,8 +53,8 @@ Vocabulary:
     Shows: shown: the help screen appears on the view
     Shows: hidden: the help screen goes away
   State: the takeoff steps are shown | hidden
-    Shows: shown: the middle of the HUD lists the steps to take off, and an arrow points at the next one
-    Shows: hidden: the list of steps goes away from the middle of the HUD
+    Shows: shown: the middle of the HUD shows the steps to take off, with pictures of what to press, and the next step has an amber frame
+    Shows: hidden: the steps go away from the middle of the HUD
   State: the sim is running | paused
     Shows: paused: everything stops, and the HUD says PAUSED (P)
     Shows: running: PAUSED (P) goes away, and the flight continues from the point where it stopped

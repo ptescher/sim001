@@ -16,9 +16,6 @@ use visualization_engine::RenderSettings;
 pub struct OsdText;
 #[derive(Component)]
 pub struct CenterText;
-/// The steps to take off, under the centre text.
-#[derive(Component)]
-pub struct StepsText;
 #[derive(Component)]
 pub struct HelpText;
 #[derive(Component)]
@@ -31,8 +28,9 @@ pub struct StickDot(pub u8);
 #[derive(Resource, Default)]
 pub struct HudState {
     pub show_help: bool,
-    /// The middle of the HUD lists the steps to take off.
+    /// The middle of the HUD shows the steps to take off (see [`crate::takeoff_panel`]).
     pub steps_shown: bool,
+    pub steps: takeoff::List,
     /// Whether the plane has taken off.
     pub watch: takeoff::Watch,
     notice: String,
@@ -99,22 +97,6 @@ pub fn spawn_hud(commands: &mut Commands) {
             ..default()
         },
     ));
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: percent(38.0),
-            left: percent(0.0),
-            right: percent(0.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        })
-        .with_child((
-            StepsText,
-            Text::default(),
-            font(22.0),
-            TextColor(color(P.caution)),
-            TextLayout::justify(Justify::Left),
-        ));
     commands.spawn((
         NoticeText,
         Text::default(),
@@ -249,7 +231,6 @@ pub fn update_hud(
         Single<&mut Text, With<CenterText>>,
         Single<&mut Text, With<NoticeText>>,
         Single<(&mut Text, &mut Visibility), With<RawText>>,
-        Single<&mut Text, With<StepsText>>,
     )>,
     mut help: Single<&mut Visibility, (With<HelpText>, Without<RawText>)>,
     mut dots: Query<(&StickDot, &mut Node)>,
@@ -393,16 +374,13 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
     }
     // Before the flight: the steps to take off. They go when the plane flies.
     let ready = matches!(s.phase, Phase::Held | Phase::Flying) && s.carry.is_none() && c.launch_progress() == 0.0;
-    let mut steps = String::new();
     hud.steps_shown =
         ready && !hud.watch.flown && countdown.is_none() && c.may_launch() && !c.paused && input.wizard.is_none();
     if hud.steps_shown {
-        if c.uart_quiet && input.profile.is_none() {
-            steps = format!("{QUIET}\n\n");
-        }
-        steps += &takeoff::text(&c, &hud.watch, hands(&c, &input));
+        let hands = hands(&c, &input);
+        let quiet = (c.uart_quiet && input.profile.is_none()).then_some(QUIET);
+        hud.steps = takeoff::List::of(&c, &hud.watch, hands, quiet);
     }
-    **texts.p4() = Text::new(steps);
     **texts.p1() = Text::new(center);
 
     if !input.notice.is_empty() && input.notice != hud.notice {

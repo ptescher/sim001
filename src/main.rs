@@ -59,6 +59,7 @@ mod sim;
 mod sitl;
 mod sound;
 mod takeoff;
+mod takeoff_panel;
 mod test_radio;
 
 use bevy::prelude::*;
@@ -308,7 +309,12 @@ fn main() {
         )
         .add_systems(
             Update,
-            (hud::update_hud, pad_overlay::update_pad_overlay, radio_overlay::update_radio_overlay)
+            (
+                hud::update_hud,
+                pad_overlay::update_pad_overlay,
+                radio_overlay::update_radio_overlay,
+                takeoff_panel::update_takeoff_panel,
+            )
                 .chain()
                 .in_set(SimSet::Visual),
         );
@@ -426,6 +432,7 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     hud::spawn_hud(&mut commands);
+    takeoff_panel::spawn_takeoff_panel(&mut commands);
     pad_overlay::spawn_pad_overlay(&mut commands);
     radio_overlay::spawn_radio_overlay(&mut commands);
 }

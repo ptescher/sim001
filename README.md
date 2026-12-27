@@ -106,7 +106,7 @@ On a Retina display, ray-tracing cost scales with pixel count. The 3D view there
 
 ## Flying
 
-The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. The middle of the HUD lists the steps to take off, with the names of the switches, until the plane flies. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
+The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
 
 | Key | Action |
 | --- | --- |
@@ -160,7 +160,7 @@ On macOS the sim reads the controller directly over HID (USB or Bluetooth), the 
 | ZL / ZR | throttle cut / throttle up | L / R | ArduPilot arm / ArduPilot mode |
 | HOME | controller layout overlay | D-pad up | LOS auto-zoom |
 
-An on-screen controller diagram shows what every button and stick does, with live labels for the current mode, rates and camera, buttons that light up when pressed, and moving stick dots. It appears when a gamepad is the active controller, hides when you launch, and HOME toggles it.
+An on-screen controller diagram shows what every button and stick does, with live labels for the current mode, rates and camera, buttons that light up when pressed, and moving stick dots. HOME shows and hides it, and it hides when you launch.
 
 Set `gamepad.stick_mode = 1` in `controls.cfg` for Mode 1.
 
