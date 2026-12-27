@@ -121,14 +121,14 @@ mixData:
    name: "Arm"
  -
    destCh: 5
-   srcRaw: "MAX"
+   srcRaw: "SB"
    carryTrim: 0
    mixWarn: 0
    mltpx: ADD
    delayPrec: 0
    speedPrec: 0
    flightModes: 000000000
-   weight: -100
+   weight: 100
    offset: 0
    swtch: "NONE"
    delayUp: 0
@@ -176,12 +176,12 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Rud"
-   weight: 70
+   weight: 100
    offset: 0
    swtch: "NONE"
    curve: 
       type: 1
-      value: 30
+      value: 0
    chn: 0
    flightModes: 000000000
    name: ""
@@ -190,12 +190,12 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Ele"
-   weight: 70
+   weight: 100
    offset: 0
    swtch: "NONE"
    curve: 
       type: 1
-      value: 30
+      value: 0
    chn: 1
    flightModes: 000000000
    name: ""
@@ -204,8 +204,8 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Thr"
-   weight: 80
-   offset: -20
+   weight: 100
+   offset: 0
    swtch: "NONE"
    curve: 
       type: 1
@@ -218,12 +218,12 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Ail"
-   weight: 70
+   weight: 100
    offset: 0
    swtch: "NONE"
    curve: 
       type: 1
-      value: 30
+      value: 0
    chn: 3
    flightModes: 000000000
    name: ""
@@ -301,6 +301,8 @@ flightModeData:
 thrTraceSrc: Thr
 switchWarning: 
    SA:
+      pos: up
+   SB:
       pos: up
    SC:
       pos: up
