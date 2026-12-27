@@ -1,7 +1,7 @@
 //! Cameras: line-of-sight (pilot on the field), chase, and FPV (nose camera).
 
 use crate::terrain;
-use crate::{RenderSettings, Scene, ViewInput};
+use crate::{Look, RenderSettings, Scene, ViewInput};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::{CameraMainTextureUsages, Exposure};
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -545,8 +545,8 @@ pub fn update_camera(
         cs.mode = v;
     }
     let (pos, rot) = scene.vehicles[0].as_ref().map_or((Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY), |p| (p.pos, p.rot));
-    // The whoop is a tenth of the planes' size: the cameras sit closer to it.
-    let whoop = scene.vehicles[0].as_ref().is_some_and(|p| p.whoop);
+    // The whoop is a tenth of the planes' size, and the Seeker 3 a fifth: the cameras sit closer.
+    let kind = scene.vehicles[0].as_ref().map_or(Look::T1s, |p| p.look());
     let dt = time.delta_secs().min(0.1);
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
 
@@ -564,7 +564,11 @@ pub fn update_camera(
             if let Some(k) = input.zoom_knob {
                 knob_fov(k)
             } else if cs.auto_zoom {
-                let span: f32 = if whoop { 1.0 } else { 5.0 };
+                let span: f32 = match kind {
+                    Look::Whoop => 1.0,
+                    Look::Seeker3 => 1.6,
+                    Look::T1s => 5.0,
+                };
                 // Keep the plane at a comfortable apparent size, like your eyes "zooming" in.
                 (2.0 * (span / look.length().max(1.0)).atan()).to_degrees().clamp(14.0, 55.0)
             } else {
@@ -574,7 +578,11 @@ pub fn update_camera(
         CamMode::Chase => {
             let fwd = rot * Vec3::NEG_Z;
             let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::NEG_Z);
-            let (behind, above, clear) = if whoop { (0.7, 0.25, 0.1) } else { (3.2, 0.9, 0.3) };
+            let (behind, above, clear, over) = match kind {
+                Look::Whoop => (0.7, 0.25, 0.1, 0.05),
+                Look::Seeker3 => (1.2, 0.4, 0.15, 0.08),
+                Look::T1s => (3.2, 0.9, 0.3, 0.2),
+            };
             let desired = pos - flat * behind + Vec3::Y * above;
             if cs.chase_pos == Vec3::ZERO || cs.chase_pos.distance(desired) > 50.0 {
                 cs.chase_pos = desired;
@@ -584,12 +592,16 @@ pub fn update_camera(
             let ground = terrain::ground_height(cs.chase_pos.x, cs.chase_pos.z) + clear;
             cs.chase_pos.y = cs.chase_pos.y.max(ground);
             t.translation = cs.chase_pos;
-            t.look_at(pos + Vec3::Y * if whoop { 0.05 } else { 0.2 }, Vec3::Y);
+            t.look_at(pos + Vec3::Y * over, Vec3::Y);
             60.0
         }
         CamMode::Fpv => {
             // Nose camera, tilted up 20°, as on a typical FPV setup.
-            let nose = if whoop { Vec3::new(0.0, 0.012, -0.022) } else { Vec3::new(0.0, 0.016, -0.27) };
+            let nose = match kind {
+                Look::Whoop => Vec3::new(0.0, 0.012, -0.022),
+                Look::Seeker3 => Vec3::new(0.0, 0.006, -0.074),
+                Look::T1s => Vec3::new(0.0, 0.016, -0.27),
+            };
             t.translation = pos + rot * nose;
             t.rotation = rot * Quat::from_rotation_x(20f32.to_radians());
             // ~120° diagonal on 16:9 is roughly 75° vertical.
