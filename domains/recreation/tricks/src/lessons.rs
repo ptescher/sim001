@@ -133,7 +133,7 @@ pub fn steps(trick: Trick, craft: Craft) -> &'static [Step] {
                 ]
             }
         }
-        (Trick::Roll | Trick::DoubleRoll, Craft::Whoop) => {
+        (Trick::Roll | Trick::DoubleRoll, _) => {
             const {
                 &[
                     READY,
@@ -143,7 +143,7 @@ pub fn steps(trick: Trick, craft: Craft) -> &'static [Step] {
                 ]
             }
         }
-        (Trick::Loop, Craft::Whoop) => {
+        (Trick::Loop, _) => {
             const {
                 &[
                     READY,
@@ -214,7 +214,7 @@ mod tests {
     /// starts at the plane.
     #[test]
     fn every_trick_can_be_taught() {
-        for craft in [Craft::Plane, Craft::Whoop] {
+        for craft in [Craft::Plane, Craft::Quad, Craft::Whoop] {
             for &t in craft.tricks() {
                 let s = steps(t, craft);
                 assert_eq!((s[0].until, s[s.len() - 1].until), (Until::Ready, Until::Called), "{t:?}");

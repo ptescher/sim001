@@ -140,7 +140,7 @@ To start tag without the keyboard, **fly into the blue ring TAG** on the left of
 
 **Tricks** (K, or the blue rings on the right) are an overlay: they only watch the plane, and change nothing in the sim.
 
-- **Trick lessons:** the roll, the loop, inverted flight, the Immelmann, the split S and the half Cuban eight (for the Air65 II: the roll, the flips and the split S). The view says each step as you fly it and draws the line of the trick, and gives one to three stars.
+- **Trick lessons:** the roll, the loop, inverted flight, the Immelmann, the split S and the half Cuban eight (for the Air65 II and the Seeker 3: the roll, the flips and the split S). The view says each step as you fly it and draws the line of the trick, and gives one to three stars.
 - **Call-outs:** the view calls a trick; fly it before the time runs out. Three misses end the game.
 - **Freestyle:** ninety seconds for points. Hard tricks, stars and chains pay more, and repeats pay less.
 

@@ -1,7 +1,7 @@
 Feature: Trick lessons
   Each lesson teaches one trick. For the T1-S, the tricks are the roll, the loop, inverted
-  flight, the Immelmann, the split S and the half Cuban eight. For the Air65 II, they are the
-  roll, the back flip, the front flip and the split S.
+  flight, the Immelmann, the split S and the half Cuban eight. For the Air65 II and the
+  Seeker 3, they are the roll, the back flip, the front flip and the split S.
 
   The middle of the view tells you what to do next, and an orange line in front of the plane
   shows the path of the trick. Before the takeoff, the game panel lists all the steps. When

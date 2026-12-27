@@ -16,7 +16,9 @@ use glam::{Quat, Vec3};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Craft {
     Plane,
-    /// A small quadcopter.
+    /// A freestyle quadcopter, such as the Seeker 3.
+    Quad,
+    /// A tiny quadcopter, such as the Air65 II.
     Whoop,
 }
 
@@ -25,6 +27,7 @@ impl Craft {
     pub fn size(self) -> f32 {
         match self {
             Craft::Plane => 1.0,
+            Craft::Quad => 0.4,
             Craft::Whoop => 0.15,
         }
     }
@@ -35,8 +38,8 @@ impl Craft {
             Craft::Plane => {
                 &[Trick::Roll, Trick::Loop, Trick::Inverted, Trick::Immelmann, Trick::SplitS, Trick::HalfCuban]
             }
-            // (Its propellers only push up: it can't stay upside down.)
-            Craft::Whoop => &[Trick::Roll, Trick::Loop, Trick::FrontFlip, Trick::SplitS],
+            // (Their propellers only push up: they can't stay upside down.)
+            Craft::Quad | Craft::Whoop => &[Trick::Roll, Trick::Loop, Trick::FrontFlip, Trick::SplitS],
         }
     }
 }
@@ -64,9 +67,9 @@ impl Trick {
             (Trick::Roll, _) => "ROLL",
             (Trick::DoubleRoll, _) => "DOUBLE ROLL",
             (Trick::Loop, Craft::Plane) => "LOOP",
-            (Trick::Loop, Craft::Whoop) => "BACK FLIP",
+            (Trick::Loop, _) => "BACK FLIP",
             (Trick::FrontFlip, Craft::Plane) => "OUTSIDE LOOP",
-            (Trick::FrontFlip, Craft::Whoop) => "FRONT FLIP",
+            (Trick::FrontFlip, _) => "FRONT FLIP",
             (Trick::Inverted, _) => "INVERTED FLIGHT",
             (Trick::Immelmann, _) => "IMMELMANN",
             (Trick::SplitS, _) => "SPLIT S",
@@ -93,7 +96,7 @@ impl Trick {
         };
         match craft {
             Craft::Plane => plane,
-            Craft::Whoop => (plane * craft.size()).max(4.0).round(),
+            Craft::Quad | Craft::Whoop => (plane * craft.size()).max(4.0).round(),
         }
     }
 }
@@ -466,7 +469,7 @@ mod tests {
     /// Flown one after the other, the lessons are done, every trick of every craft.
     #[test]
     fn the_lessons_go_through_every_trick() {
-        for craft in [Craft::Plane, Craft::Whoop] {
+        for craft in [Craft::Plane, Craft::Quad, Craft::Whoop] {
             let mut f = class(Mode::Lessons, craft);
             for (i, &t) in craft.tricks().iter().enumerate() {
                 assert_eq!(f.class().wanted(), Some(t));

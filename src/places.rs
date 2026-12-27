@@ -51,6 +51,7 @@ const PLACES: [(Start, f32); 4] = [
 pub fn lay_out(field: &Field, craft: Craft, obstacles: &[Obstacle]) -> Vec<Place> {
     let (distance, height, radius) = match craft {
         Craft::Plane => (100.0, 25.0, 7.0),
+        Craft::Quad => (35.0, 10.0, 3.0),
         // A whoop stays near, and low.
         Craft::Whoop => (9.0, 2.0, 0.8),
     };
@@ -145,7 +146,7 @@ mod tests {
 
     #[test]
     fn each_place_of_the_tricks_starts_its_own() {
-        for aircraft in ["t1s-ranger", "air65"] {
+        for aircraft in ["t1s-ranger", "seeker3-betaflight", "air65"] {
             for mode in Mode::ALL {
                 let mut c = sim(aircraft, false);
                 fly_at(&mut c, Start::Tricks(mode));
@@ -178,7 +179,7 @@ mod tests {
     /// does without them, to the bit.
     #[test]
     fn the_tricks_do_not_touch_the_flight() {
-        for aircraft in ["t1s-ranger", "air65"] {
+        for aircraft in ["t1s-ranger", "seeker3-betaflight", "air65"] {
             let fly = |tricks: bool| {
                 let mut c = sim(aircraft, false);
                 c.places_on = tricks;

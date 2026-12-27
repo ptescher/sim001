@@ -281,7 +281,13 @@ fn t1s_fbwa() -> Fbwa {
 
 /// What it is to the tricks.
 fn craft(params: &AircraftParams) -> Craft {
-    if params.surfaces.is_empty() { Craft::Whoop } else { Craft::Plane }
+    if !params.surfaces.is_empty() {
+        Craft::Plane
+    } else if params.whoop {
+        Craft::Whoop
+    } else {
+        Craft::Quad
+    }
 }
 
 fn expo(x: f32, e: f32) -> f32 {

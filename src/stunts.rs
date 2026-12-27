@@ -107,21 +107,34 @@ mod tests {
         assert!(c.tricks.as_ref().unwrap().over);
     }
 
-    /// And with the whoop, in ACRO, from a hover in ANGLE.
+    /// And with the whoop.
     #[test]
     fn every_lesson_can_be_flown_with_the_whoop() {
+        fly_the_lessons("air65", Craft::Whoop, 0.45);
+    }
+
+    /// And with the Seeker 3, in the wind of the field.
+    #[test]
+    fn every_lesson_can_be_flown_with_the_seeker() {
+        fly_the_lessons("seeker3-betaflight", Craft::Quad, 0.32);
+    }
+
+    /// Flies every lesson of a quadcopter in ACRO, from a hover in ANGLE at `hover` throttle, and each
+    /// takes less height than the lesson asks for.
+    fn fly_the_lessons(aircraft: &str, craft: Craft, hover: f32) {
         use crate::sim::FlightMode;
-        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
+        let mut c = SimCore::new((simulation_aircraft::find(aircraft).unwrap().params)(), vec![], false, 9002);
         let dt = 1.0 / 600.0;
         c.next_tricks();
         c.set_arm_switch(true);
-        for (i, &trick) in Craft::Whoop.tricks().iter().enumerate() {
-            c.state.pos.y = 20.0;
+        for (i, &trick) in craft.tricks().iter().enumerate() {
+            c.state.pos.y = 60.0;
             (c.state.vel, c.state.rot, c.state.omega) = (Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO);
-            let mut judge = Judge::new(Craft::Whoop);
+            let mut judge = Judge::new(craft);
+            let (mut from, mut low) = (60.0, 60.0f32);
             for step in 0..(8.0 / dt) as usize {
                 let s = &c.state;
-                judge.watch(&Plane { pos: s.pos, rot: s.rot, agl: 20.0, flying: true }, dt);
+                judge.watch(&Plane { pos: s.pos, rot: s.rot, agl: 60.0, flying: true }, dt);
                 let f = judge.figure.map_or((0.0, 0.0), |f| (f.pitched, f.rolled));
                 let (roll, pitch, round) = match trick {
                     Trick::Roll => (1.0, 0.0, f.1 > 320.0),
@@ -136,12 +149,16 @@ mod tests {
                 } else if step == start {
                     c.mode = FlightMode::Acro;
                 }
+                if step <= start {
+                    (from, low) = (c.state.pos.y, c.state.pos.y);
+                }
+                low = low.min(c.state.pos.y);
                 let turning = c.mode == FlightMode::Acro;
                 c.sticks = Sticks {
                     roll: if turning { roll } else { 0.0 },
                     pitch: if turning { pitch } else { 0.0 },
                     yaw: 0.0,
-                    throttle: if turning { 0.2 } else { 0.45 },
+                    throttle: if turning { 0.2 } else { hover },
                 };
                 c.step_standalone(dt);
                 if c.tricks.as_ref().unwrap().stars.len() > i {
@@ -149,8 +166,9 @@ mod tests {
                 }
             }
             let class = c.tricks.as_ref().unwrap();
-            println!("{trick:?}: {:?} stars", class.stars.get(i));
+            println!("{craft:?} {trick:?}: {:?} stars, {:.1} m down", class.stars.get(i), from - low);
             assert_eq!(class.stars.len(), i + 1, "{trick:?}: {:?}\n{}", class.prompt(), class.panel());
+            assert!(from - low < 0.6 * trick.height(craft), "{craft:?} {trick:?} needs {:.1} m", from - low);
         }
     }
 }
