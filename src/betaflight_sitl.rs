@@ -680,6 +680,18 @@ mod tests {
         until("up", 4, &|c| c.state.pos.y > ground + 2.0);
         core.lock().unwrap().sticks.throttle = 0.42;
         until("level", 2, &|c| lean(c) < 4.0);
+        // All the way round, and let go: the nose stops without a wag.
+        core.lock().unwrap().sticks.yaw = 1.0;
+        until("turns fast", 2, &|c| c.state.omega.y < -9.0);
+        core.lock().unwrap().sticks.yaw = 0.0;
+        hold(400);
+        let mut wag = 0.0f32;
+        for _ in 0..100 {
+            wag = wag.max(core.lock().unwrap().state.omega.y.abs());
+            hold(5);
+        }
+        println!("after a turn: at most {wag:.2} rad/s");
+        assert!(core.lock().unwrap().armed && wag < 0.5, "it stops turning: {wag:.2} rad/s");
         core.lock().unwrap().sticks.pitch = -0.4;
         // Betaflight leans by the rates' curve (70 at the centre, 670 at the end) and not in proportion:
         // 60° * (0.4 * 70 + 0.4² * 600) / 670 = 11°.

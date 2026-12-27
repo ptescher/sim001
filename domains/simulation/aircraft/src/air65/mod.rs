@@ -43,7 +43,8 @@ pub fn params() -> AircraftParams {
             tilt: None,
             lift: true,
             reaction: if ccw { -0.0035 } else { 0.0035 },
-            rotor_inertia: 0.0,
+            // A 0.7 g bell 7 mm across, and a 0.2 g prop: an estimate from their sizes.
+            rotor_inertia: 2.0e-8,
             tip_speed: 88.0,
             // An estimate: what the prop needs for this thrust with a thrust coefficient of 0.18,
             // and about 27000 KV * 4 V * 0.7 loaded.

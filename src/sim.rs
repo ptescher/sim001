@@ -1608,6 +1608,21 @@ mod tests {
         assert!(roll.abs() < 8.0 && pitch.abs() < 8.0, "{roll:.0} {pitch:.0}");
     }
 
+    /// The sim's own Betaflight stops the nose too, from a full turn, without a wag.
+    #[test]
+    fn the_whoop_stops_turning_without_a_wag() {
+        let mut c = whoop_in_the_air();
+        c.sticks.yaw = 1.0;
+        run(&mut c, 0.6);
+        assert!(c.state.omega.y < -9.0, "it turns fast: {:.1} rad/s", c.state.omega.y);
+        c.sticks.yaw = 0.0;
+        run(&mut c, 0.4);
+        for _ in 0..50 {
+            run(&mut c, 0.01);
+            assert!(c.state.omega.y.abs() < 0.5, "the nose still wags: {:.2} rad/s", c.state.omega.y);
+        }
+    }
+
     /// Nobody throws a whoop: not with Space, and not with the throttle up as it is carried back.
     #[test]
     fn the_whoop_is_not_thrown() {
