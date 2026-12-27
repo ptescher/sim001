@@ -270,6 +270,34 @@ mod tests {
         }
     }
 
+    /// Betaflight reads SA to SD on channels 5 to 8, and the radio warns if one is not up at the start:
+    /// disarmed, in ANGLE.
+    #[test]
+    fn the_whoops_switches_are_the_ones_betaflight_reads() {
+        let m = model("air65");
+        for (channel, switch) in [(5, "SA"), (6, "SB"), (7, "SC"), (8, "SD")] {
+            let [(source, weight, _)] = &mixes(&m, channel)[..] else { panic!("channel {channel}") };
+            assert_eq!((source.as_str(), *weight), (switch, 100), "channel {channel}");
+        }
+        for switch in ["SA", "SB", "SC"] {
+            assert!(section(&m, "switchWarning").contains(&format!("{switch}:\n      pos: up")), "{switch}");
+        }
+    }
+
+    /// The flight controller has the rates, and the sticks go all the way.
+    #[test]
+    fn the_sticks_of_every_model_go_all_the_way() {
+        for a in simulation_aircraft::AIRCRAFT {
+            let sticks = section(&model(a.id), "expoData");
+            let values = |key: &str| -> Vec<String> {
+                sticks.lines().filter_map(|l| l.trim().strip_prefix(key)).map(|v| v.trim().to_string()).collect()
+            };
+            assert_eq!(values("weight:"), ["100"; 4], "{}", a.id);
+            assert_eq!(values("offset:"), ["0"; 4], "{}", a.id);
+            assert_eq!(values("value:"), ["0"; 4], "{}: expo", a.id);
+        }
+    }
+
     #[test]
     fn a_model_on_the_card_keeps_its_sticks_and_gets_the_screens() {
         let card = std::env::temp_dir().join(format!("tx15-{}", std::process::id()));

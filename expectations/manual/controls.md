@@ -147,9 +147,9 @@ Each model has these screens and alerts:
 - The last view is the *SIM001FC* widget, which connects the radio to the sim on the serial line. The planes have a view of the channels before it.
 - While the aircraft is armed, the radio says *low battery* below 3.5 V a cell, and *critical low battery* below 3.3 V. It warns when the link quality is below 70 %.
 
-The *Air65 II* model is for a beginner: it locks CH6 in ANGLE, the rates are 70 %, and the throttle stops at 80 %. To use SB for the mode, open *Mixes*, and set the source of CH6 to SB and its weight to 100.
+In the *Air65 II* model, SB is the mode: up is ANGLE, the middle is HORIZON and down is ACRO. ACRO does not make the whoop level. The radio warns you when you choose the model and SA, SB or SC is not up, so you start disarmed and in ANGLE.
 
-If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. If your model has another name, add `--as "Air65 II=My whoop"`.
+If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. To get all of our model, first delete or rename the one on the radio. If your model has another name, add `--as "Air65 II=My whoop"`.
 
 You can also copy a model by hand. EdgeTX lists only the files named `model` and a number, so give the copy a name that is free, for example `model7.yml`.
 
