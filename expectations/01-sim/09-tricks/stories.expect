@@ -1,0 +1,17 @@
+# One tutorial for the lessons, and one acceptance test.
+
+Story: Your first roll
+  As a pilot
+  I want to learn a trick step by step
+  So that I can fly it without a guess at the controls
+
+  The roll is the first of the [[trick lessons]]. In this tutorial, you start the lessons,
+  take off and fly a roll. The view tells you each step as you fly.
+
+  Scenario: Start the lessons, take off and roll
+    When the pilot starts the trick lessons
+    Then the tricks are lessons
+    When the pilot throws the plane with the throttle
+    Then the plane is flying
+    When the pilot flies a roll
+    Then the tricks flown are 1

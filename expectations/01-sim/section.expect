@@ -65,6 +65,14 @@ Vocabulary:
     Shows: free flight: the game panel, the pylons and the other planes go away
     Shows: a race: three tall pylons stand on the field, and the game panel says RACE
     Shows: tag: the game panel says TAG
+  State: the tricks are off | lessons | call-outs | freestyle
+    Shows: off: the game panel goes away
+    Shows: lessons: the game panel says TRICK LESSONS, with the list of the tricks
+    Shows: call-outs: the game panel says CALL-OUTS
+    Shows: freestyle: the game panel says FREESTYLE
+  State: the game places are shown | hidden
+    Shows: shown: blue rings with names hang in the sky over the field
+    Shows: hidden: the blue rings go away
   State: the game clock is off | waiting for takeoff | counting down | running | stopped
     Shows: off: the game panel goes away
     Shows: waiting for takeoff: all the planes go back to the hands of their pilots, and the game panel says TAKE OFF
@@ -120,6 +128,8 @@ Vocabulary:
     And the sim is running
     And the battery is at least 99 %
     And the game is free flight
+    And the tricks are off
+    And the game places are shown
     And the game clock is off
 
   Phrase: the pilot throws the plane with the throttle

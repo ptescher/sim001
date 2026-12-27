@@ -8137,6 +8137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "recreation_tricks"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "rectangle-pack"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8875,6 +8882,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
  "recreation_games",
+ "recreation_tricks",
  "sim001_cli",
  "simulation_aircraft",
  "simulation_physics",

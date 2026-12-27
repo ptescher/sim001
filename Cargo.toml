@@ -57,6 +57,7 @@ visualization_sound = { path = "domains/visualization/sound" }
 visualization_battlefield = { path = "domains/visualization/battlefield" }
 # Games against computer pilots: see domains/recreation.
 recreation_games = { path = "domains/recreation/games" }
+recreation_tricks = { path = "domains/recreation/tricks" }
 # Map packs (real places): aerial photos and land cover.
 image.workspace = true
 bevy.workspace = true

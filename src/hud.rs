@@ -52,6 +52,8 @@ CONTROLS (keyboard)
   C                camera (LOS / chase / FPV)   Z  LOS auto-zoom
   O                sound on / off
   G                pylon race   T  tag   (the same key again stops the game)
+  K                trick lessons / call-outs / freestyle / off
+  I                show / hide the places in the sky that start the games
   [ ]  wind speed   , .  wind direction   /  turbulence
   F5 / F6 render resolution down / up (F7: automatic)
   P pause   F2 radio calibration   F3 raw controller axes   F4 radio/gamepad profile

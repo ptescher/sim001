@@ -121,6 +121,8 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | F5 / F6 | render resolution down / up (default ≈1920 px wide) |
 | P, H/F1, F2, F3, F4 | pause, help, radio calibration, raw controller axes, radio/gamepad profile |
 | G / T | start a pylon race / a game of tag against computer pilots (the same key again stops it) |
+| K | trick lessons, then the games CALL-OUTS and FREESTYLE, then off |
+| I | show / hide the places in the sky that start the games |
 | Esc | close help, the controller overlay or the calibration wizard (quit with Cmd+Q) |
 
 Line-of-sight view with auto-zoom is the closest match to flying at the field. The windsock by the pilot box shows the wind.
@@ -131,6 +133,14 @@ Press **G** for a pylon race and **T** for a game of tag, against three computer
 
 - **Pylon race:** the triangle of the pylon racing leagues (FAI F3D and F5D): three 5 m pylons, 400 m a lap, flown counterclockwise round the outside of pylon 1 (on the right), pylon 2 and pylon 3 (the twins on the left), then across the start line. Five laps. One cut (a turn inside a pylon) adds 10 % to your time, two disqualify you, and a crash or R puts you out.
 - **Tag:** you are it first. Touch another plane to tag it; it can't tag you straight back for 5 s. Stay inside the cones (90 m round the field in front of you, below 60 m), or you are it. Two minutes; the least time as it wins.
+
+To start tag without the keyboard, **fly into the blue ring TAG** on the left of the field: the game counts down as you fly, on the battery you have.
+
+**Tricks** (K, or the blue rings on the right) are an overlay: they only watch the plane, and change nothing in the sim.
+
+- **Trick lessons:** the roll, the loop, inverted flight, the Immelmann, the split S and the half Cuban eight (for the Air65 II: the roll, the flips and the split S). The view says each step as you fly it and draws the line of the trick, and gives one to three stars.
+- **Call-outs:** the view calls a trick; fly it before the time runs out. Three misses end the game.
+- **Freestyle:** ninety seconds for points. Hard tricks, stars and chains pay more, and repeats pay less.
 
 See [domains/recreation](domains/recreation/README.md).
 

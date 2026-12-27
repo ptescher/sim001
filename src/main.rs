@@ -47,8 +47,10 @@ mod flight_computer;
 mod games;
 mod hud;
 mod input;
+mod overlay;
 mod pad_overlay;
 mod placement;
+mod places;
 mod power;
 mod radio;
 mod radio_overlay;
@@ -58,6 +60,7 @@ mod selftest;
 mod sim;
 mod sitl;
 mod sound;
+mod stunts;
 mod takeoff;
 mod test_radio;
 
@@ -192,6 +195,9 @@ fn main() {
 
     // Trees/obstacles are generated with the rest of the world on the loading screen.
     let core = Arc::new(Mutex::new(SimCore::new(params.clone(), vec![], ap_enabled, ap_port)));
+    // The places that start the games are for a pilot: not in the scripted pictures, nor for a plane that a
+    // ground station flies (it could fly into one).
+    core.lock().unwrap().places_on = !flag("--shots") && !flag("--ardupilot");
     if ap_enabled {
         core.lock().unwrap().direct = direct;
         ardupilot::spawn_bridge(core.clone(), ap_port, ardupilot::Plane::Yours);
@@ -313,6 +319,7 @@ fn main() {
                 .in_set(SimSet::Visual),
         );
     games::plugin(&mut app);
+    app.add_plugins(overlay::plugin);
     let home = arg("--home")
         .and_then(|s| {
             let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -432,7 +439,7 @@ fn setup(mut commands: Commands) {
 
 /// The world's trees and buildings, once the engine has loaded them, are in the plane's way.
 fn take_obstacles(obstacles: Res<Obstacles>, sim: Res<SharedSim>) {
-    sim.0.lock().unwrap().obstacles = obstacles.0.clone();
+    sim.0.lock().unwrap().set_obstacles(obstacles.0.clone());
 }
 
 fn pose(s: &simulation_physics::FlightState, whoop: bool) -> Pose {
@@ -565,6 +572,12 @@ fn sim_update(
             Action::Launch => put(&mut c, replay::Input::Throw),
             Action::Race => put(&mut c, replay::Input::Game(recreation_games::Kind::Race)),
             Action::Tag => put(&mut c, replay::Input::Game(recreation_games::Kind::Tag)),
+            Action::Tricks => put(&mut c, replay::Input::Tricks),
+            Action::Places => {
+                let on = !c.places_on;
+                put(&mut c, replay::Input::Places(on));
+                input.notice = format!("Game places {}", if on { "shown" } else { "hidden" });
+            }
             Action::Reset => {
                 if whoop_keys {
                     put(&mut c, replay::Input::ArmSwitch(false));
