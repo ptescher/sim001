@@ -168,11 +168,7 @@ fn start_native(program: &Path, instance: usize, aircraft: &str, home_loc: Optio
     let container = ports().container(instance);
     let _ = Command::new("docker").args(["rm", "-f", &container]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     // And an ArduPlane of this instance and this checkout left behind by an earlier station that did not get to stop it.
-    let _ = Command::new("pkill")
-        .args(["-f", &simulation_sitl::launch::stale_pattern(&repo_root(), instance)])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    simulation_sitl::launch::stop_leftover(&repo_root(), instance);
     std::thread::sleep(std::time::Duration::from_millis(200));
     let (out, err) = process_log(&logs).map_err(|e| format!("opening the log of ArduPlane {instance}: {e}"))?;
     let mut child = Command::new(program)
