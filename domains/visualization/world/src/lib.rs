@@ -5,6 +5,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod environment;
+pub mod far;
 pub mod farms;
 pub mod lakeside;
 pub mod paragliding;
@@ -17,6 +18,7 @@ pub mod snowbanks;
 pub mod stream;
 pub mod surface;
 pub mod terrain;
+pub mod town;
 pub mod trails;
 pub mod village;
 pub mod wildlife;

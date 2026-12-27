@@ -113,16 +113,19 @@ pub fn spawn_world(
     // ---- lake and clouds ----
     crate::scenery::spawn_scenery(commands, meshes, materials, images);
 
-    // ---- buildings ----
+    // ---- a real place's town and marina ----
+    crate::cityscape::spawn_town(commands, meshes, materials, images);
+    crate::marina::spawn_marina(commands, meshes, materials);
+    crate::seawall::spawn_seawall(commands, meshes, materials, images);
+
+    // ---- the valley's buildings ----
+    let houses_here = if terrain::real().is_some() { vec![] } else { terrain::buildings() };
     // Walls of plaster, of timber over stone (chalets) and of dark timber over stone (lodges),
     // each laid a bay and a storey at a time from its look's atlas (`facade`): one material a look,
     // each house in its own palette, its windows framed and shuttered, lit or dark at dusk.
     let looks: Vec<terrain::Look> = {
-        let mut l: Vec<terrain::Look> = terrain::buildings()
-            .iter()
-            .filter(|b| b.roof != terrain::Roof::Other)
-            .map(|b| if terrain::real().is_some() { terrain::Look::Plain } else { b.look })
-            .collect();
+        let mut l: Vec<terrain::Look> =
+            houses_here.iter().filter(|b| b.roof != terrain::Roof::Other).map(|b| b.look).collect();
         l.sort_by_key(|k| *k as u8);
         l.dedup();
         l
@@ -136,17 +139,14 @@ pub fn spawn_world(
         let light = festive.then(|| images.add(crate::facade::light_atlas(look)));
         // Dimmer than full glow, so the light stays amber and does not wash to white (a lodge's big
         // windows dimmer still), and so the rooms' brightness shows from window to window; from
-        // the air they glow brighter (`farglow`). At a
-        // real place the walls are a light neutral, darker for the aerial photo's exposure.
-        let (tint, glow) = match look {
-            terrain::Look::Lodge => (Color::WHITE, glow * crate::facade::LODGE_GLOW),
-            _ if terrain::real().is_some() => (Color::linear_rgb(0.44, 0.44, 0.43), 0.0),
-            _ => (Color::WHITE, glow * crate::facade::HOUSE_GLOW),
+        // the air they glow brighter (`farglow`).
+        let glow = match look {
+            terrain::Look::Lodge => glow * crate::facade::LODGE_GLOW,
+            _ => glow * crate::facade::HOUSE_GLOW,
         };
         wall_mats.insert(
             look as u8,
             materials.add(StandardMaterial {
-                base_color: tint,
                 base_color_texture: Some(atlas),
                 emissive: LinearRgba::rgb(glow, glow, glow),
                 emissive_texture: light,
@@ -165,9 +165,6 @@ pub fn spawn_world(
             })
         })
         .into();
-    // At a real place, roofs take their colour from the aerial photo (it sees them from above),
-    // quantized so similar roofs share a material; walls are a light neutral.
-    let mut roof_mats: std::collections::HashMap<[u8; 3], Handle<StandardMaterial>> = Default::default();
     // The lodges' balconies: slabs and handrails of dark wood, and balustrades of sawn boards, the
     // alpine cut-outs through them (`facade::balustrade`), seen from both sides.
     let balcony = materials.add(StandardMaterial {
@@ -194,7 +191,7 @@ pub fn spawn_world(
     let mut houses = crate::mesh_util::ByMaterial::default();
     let winter = crate::environment::winter();
     let mut bulbs = crate::festive::Bulbs::default();
-    for b in terrain::buildings() {
+    for b in houses_here {
         // A tower or a pylon: the scene's own module draws it.
         let pitch = match b.roof {
             terrain::Roof::Other => continue,
@@ -203,38 +200,17 @@ pub fn spawn_world(
         };
         let rot = Quat::from_rotation_y(b.yaw);
         let pick = (b.center.x * 0.37 + b.center.z * 0.61).abs() as usize;
-        let (wall, roof) = match terrain::real() {
-            Some(site) => {
-                let c = site.color(b.center.x, b.center.z);
-                let key = c.map(|v| (v.sqrt() * 12.0).round() as u8);
-                let mat = roof_mats
-                    .entry(key)
-                    .or_insert_with(|| {
-                        let lin = key.map(|k| (k as f32 / 12.0).powi(2) * 0.8);
-                        materials.add(StandardMaterial {
-                            base_color: Color::linear_rgb(lin[0], lin[1], lin[2]),
-                            perceptual_roughness: 0.75,
-                            ..default()
-                        })
-                    })
-                    .clone();
-                (wall_mats[&(terrain::Look::Plain as u8)].clone(), mat)
-            }
-            None => {
-                let wall = &wall_mats[&(b.look as u8)];
-                let roof = if crate::environment::winter() { &snow_roof } else { &roofs[(pick / 3) % roofs.len()] };
-                (wall.clone(), roof.clone())
-            }
-        };
-        let look = if terrain::real().is_some() { terrain::Look::Plain } else { b.look };
+        let wall = &wall_mats[&(b.look as u8)];
+        let roof = if winter { &snow_roof } else { &roofs[(pick / 3) % roofs.len()] };
+        let look = b.look;
         let seed = crate::facade::house_seed(b.center);
         let h = crate::building::house_dressed(b.size, pitch, look, winter, seed);
         let at = Transform::from_translation(b.center).with_rotation(rot);
         if festive {
             bulbs.house(&h.edges, &at, pick);
         }
-        houses.add(&wall, &h.walls, at);
-        houses.add(&roof, &h.roof, at);
+        houses.add(wall, &h.walls, at);
+        houses.add(roof, &h.roof, at);
         if look == terrain::Look::Lodge {
             houses.add(&balcony, &h.trim, at);
             houses.add(&balustrade, &h.rail, at);

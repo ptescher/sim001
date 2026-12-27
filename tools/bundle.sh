@@ -87,6 +87,8 @@ for m in maps/*/; do
   n=$(basename "$m")
   mkdir -p "$RES/maps/$n"
   cp "$m"map.txt "$m"preview.jpg "$RES/maps/$n/" 2>/dev/null || true
+  # What stands beyond its square.
+  [ ! -d "$m"far ] || cp -R "$m"far "$RES/maps/$n/"
 done
 cp maps/README.md "$RES/maps/" 2>/dev/null || true
 mkdir -p "$RES/ardupilot"; find ardupilot -maxdepth 1 -type f -exec cp {} "$RES/ardupilot/" \;

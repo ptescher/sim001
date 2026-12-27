@@ -6,7 +6,7 @@
 //! contacts are), not a jump in speed, so an autopilot's accelerometers feel what happens to it.
 
 use crate::{Obstacle, Shape};
-use glam::Vec3;
+use glam::{Quat, Vec2, Vec3};
 
 /// Meeting the branches faster than this, square on (m/s), is a crash; so is the trunk.
 pub const BRANCHES_CRASH: f32 = 6.0;
@@ -72,7 +72,7 @@ fn crown(o: &Obstacle, pos: Vec3) -> Option<(Vec3, f32)> {
     let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
     let from_trunk = side.length();
     match o.shape {
-        Shape::Solid => None,
+        Shape::Solid | Shape::Block { .. } => None,
         Shape::Conifer => {
             let base = foot + CONIFER_BASE * height;
             let tall = o.top - base;
@@ -104,7 +104,8 @@ fn crown(o: &Obstacle, pos: Vec3) -> Option<(Vec3, f32)> {
 fn trunk(o: &Obstacle, pos: Vec3) -> Option<(Vec3, f32)> {
     let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
     let thick = TRUNK * (o.top - o.pos.y);
-    (o.shape != Shape::Solid && pos.y < o.top).then(|| (side.normalize_or(Vec3::X), side.length() - thick))
+    let tree = matches!(o.shape, Shape::Conifer | Shape::Broadleaf);
+    (tree && pos.y < o.top).then(|| (side.normalize_or(Vec3::X), side.length() - thick))
 }
 
 /// What a tree does to an aircraft that is against it.
@@ -146,12 +147,36 @@ impl Push {
 /// The push of the wall of a building, for an aircraft that survives it at up to `most` (m/s).
 pub fn push_off_wall(o: &Obstacle, pos: Vec3, vel: Vec3, reach: f32, most: f32) -> Result<Push, f32> {
     let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
-    let depth = o.radius + reach - side.length();
     let mut push = Push::default();
-    if depth > 0.0 {
-        push.add(&Touch { out: side.normalize_or(Vec3::X), depth, trunk: false }, vel, WALL_SPRING, most)?;
+    let far = o.radius + reach;
+    if side.length_squared() >= far * far {
+        return Ok(push);
+    }
+    let (out, gap) = match o.shape {
+        Shape::Block { half, yaw } => off_block(side, half, yaw),
+        _ => (side.normalize_or(Vec3::X), side.length() - o.radius),
+    };
+    if gap < reach {
+        push.add(&Touch { out, depth: reach - gap, trunk: false }, vel, WALL_SPRING, most)?;
     }
     Ok(push)
+}
+
+/// The way out of a box from `side` of its middle, and how far it is to its nearest wall (m; below 0
+/// inside).
+fn off_block(side: Vec3, half: Vec2, yaw: f32) -> (Vec3, f32) {
+    let turn = Quat::from_rotation_y(yaw);
+    let at = turn.inverse() * side;
+    let past = Vec2::new(at.x.abs() - half.x, at.z.abs() - half.y);
+    let beside = past.max(Vec2::ZERO);
+    let (way, gap) = if beside != Vec2::ZERO {
+        (beside.normalize(), beside.length())
+    } else if past.x > past.y {
+        (Vec2::X, past.x)
+    } else {
+        (Vec2::Y, past.y)
+    };
+    (turn * Vec3::new(way.x.copysign(at.x), 0.0, way.y.copysign(at.z)), gap)
 }
 
 #[cfg(test)]

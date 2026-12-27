@@ -72,6 +72,7 @@ Every program answers `--help` with its arguments, and refuses one it does not k
 | `cognition_league` | `cognition_league` | the league that makes the executor and Towers' captains better |
 | `cognition_runner` | `cognition_runner` | a game of tag between three SITL planes, with no window |
 | `mapbuild` | `visualization_mapbuild`, `-- NAME` | builds a real place's map pack |
+| `mapfar` | `visualization_mapbuild`, `--bin mapfar -- NAME` | fetches what stands beyond a place's square (kept in git) |
 | `sim001_ios_expect` | `teleoperation_ios_driver` | the acceptance tests of the iOS station, in the Simulator |
 | `tasks` | `sim001_tasks`, `-- docs\|console\|pack-docs` | the project's chores: every acceptance runner, then the manual |
 | `expectation` | `expectation`, `-- check expectations` | the spec tool |
@@ -84,6 +85,8 @@ Besides the Alpine Valley, the sim flies real places built from USGS lidar eleva
 cd domains/teleoperation/console && cargo run --release -- --station --map cypress   # builds the map pack the first time
 cargo run --release --bin sim001 -- --map berkeley                     # the sim alone
 ```
+
+Round Berkeley the far shore is there too: the Golden Gate Bridge, San Francisco, the Bay Bridge, Marin and the East Bay hills, where they really are.
 
 See [maps/README.md](maps/README.md) for the data, licenses and how to add a place.
 

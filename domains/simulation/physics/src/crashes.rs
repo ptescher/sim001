@@ -92,6 +92,68 @@ fn a_small_quad_bounces_off_a_building() {
     assert_eq!(s.crash_reason, "Hit an obstacle");
 }
 
+/// A box round `at`, 6 m high, `half` its sides, turned by `yaw`.
+fn block(at: Vec3, half: Vec2, yaw: f32) -> Obstacle {
+    let shape = Shape::Block { half, yaw };
+    Obstacle { pos: at + Vec3::Y * 3.0, radius: half.length(), top: 6.0, bottom: -3.0, shape }
+}
+
+/// A long building is its box: the air beside it is free, its wall is where it is drawn, whichever
+/// way it is turned, and it can be lain on up to its corners.
+#[test]
+fn a_small_quad_bounces_off_the_walls_of_a_long_building() {
+    for (p, yaw) in quads().into_iter().flat_map(|p| [0.0, 0.6, -2.0].map(|yaw| (p.clone(), yaw))) {
+        let turn = Quat::from_rotation_y(yaw);
+        let house = block(Vec3::ZERO, Vec2::new(5.0, 30.0), yaw);
+        // At its long wall, and at its end.
+        for (from, way, wall) in
+            [(Vec3::new(7.0, 3.0, 12.0), Vec3::X, 5.0), (Vec3::new(-3.0, 3.0, 32.0), Vec3::Z, 30.0)]
+        {
+            let mut s = falling(&p, 0.0, turn * way * -9.0);
+            s.pos = turn * from;
+            for _ in 0..800 {
+                let free = (turn.inverse() * s.pos).dot(way) > wall + 1.0;
+                let before = s.vel;
+                coast(&p, &mut s, &Flat, &[house], 0.001);
+                let out = (turn.inverse() * s.pos).dot(way) - wall;
+                assert!(out > -0.4, "{:.2} m into the wall", -out);
+                assert!(!free || (s.vel - before).length() < 0.1, "nothing to hit {out:.1} m from the wall");
+            }
+            let back = (turn.inverse() * s.vel).dot(way);
+            assert!(s.phase == Phase::Flying && back > 0.3, "it comes back: {back} {}", s.crash_reason);
+        }
+        let mut s = falling(&p, 0.0, Vec3::ZERO);
+        s.pos = turn * Vec3::new(4.0, 8.0, 29.0);
+        coast(&p, &mut s, &Flat, &[house], 5.0);
+        assert!(s.phase == Phase::Flying && s.on_ground, "{}", s.crash_reason);
+        assert!((5.99..6.1).contains(&s.pos.y) && s.vel.length() < 0.05, "on the roof: {}", s.pos);
+        // Beside it, it falls to the ground.
+        let mut s = falling(&p, 0.0, Vec3::ZERO);
+        s.pos = turn * Vec3::new(9.0, 8.0, 0.0);
+        coast(&p, &mut s, &Flat, &[house], 5.0);
+        assert!(s.pos.y < 0.2, "on the ground: {}", s.pos);
+    }
+}
+
+/// A building of several boxes has one roof: over the seam between two, it lies as it does elsewhere.
+#[test]
+fn a_small_quad_lies_over_the_seam_of_two_boxes() {
+    for p in quads() {
+        let half = Vec2::new(5.0, 5.0);
+        let boxes = [block(Vec3::X * -5.0, half, 0.0), block(Vec3::X * 5.0, half, 0.0)];
+        for (x, lean) in [-0.03, -0.01, 0.0, 0.01, 0.03].into_iter().flat_map(|x| [(x, 0.0), (x, PI)]) {
+            let mut s = falling(&p, 6.3, Vec3::ZERO);
+            s.pos.x = x;
+            s.rot = Quat::from_rotation_z(lean);
+            let mut alone = s.clone();
+            coast(&p, &mut s, &Flat, &boxes, 4.0);
+            coast(&p, &mut alone, &Flat, &[block(Vec3::ZERO, half, 0.0)], 4.0);
+            assert_eq!(s.phase, Phase::Flying, "{}", s.crash_reason);
+            assert!(s.pos.distance(alone.pos) < 0.02, "x {x}, lean {lean}: {} against {}", s.pos, alone.pos);
+        }
+    }
+}
+
 /// A command below 0 turns a motor of a small quadcopter backwards: its prop stops first, and
 /// then pushes the other way, with less than it has forwards.
 #[test]

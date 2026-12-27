@@ -10379,6 +10379,7 @@ dependencies = [
  "libc",
  "simulation_aircraft",
  "simulation_physics",
+ "visualization_mappack",
  "visualization_world",
 ]
 
