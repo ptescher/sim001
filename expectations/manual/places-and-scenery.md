@@ -67,6 +67,18 @@ At Berkeley, the marina is full: about 900 sailing boats, motor boats and yachts
 
 The shore of the park and the marina is a wall of boulders, as it is there. The boulders are only for the eye: what the drone lands on or hits is the bank under them. The meadow is brown, because the aerial photo was taken in the dry season.
 
+### What you see from Berkeley
+
+Around the park is the real San Francisco Bay, at its real distance, size and direction. Where you launch, a rise in the ground hides the west: it all comes into view at about 7 m up, or from the top of the rise.
+
+- **The Golden Gate Bridge** is 15 km away to the west-south-west (bearing 247°). Its towers are 0.75° high, half as much again as the full Moon: small, but you can see the two towers, the cable and the deck.
+- **San Francisco** is in the south-west (bearing 215° to 240°), with Salesforce Tower, the Transamerica Pyramid, Coit Tower, and Sutro Tower on the hills behind.
+- **The Bay Bridge** goes to the left from San Francisco: four grey towers, Yerba Buena Island, then the white tower of the east span and the long, low deck to Oakland.
+- **Alcatraz and Angel Island** are in the bay, with Marin and Mount Tamalpais behind them, and the Richmond-San Rafael Bridge in the north-west.
+- **The Berkeley hills** are in the east, with houses among trees, and the Campanile in front.
+
+This is scenery only. A plane that leaves the 5 km square of the place can fly towards it, but nothing out there is solid.
+
 To add a place, see `maps/README.md` in the repository. It has the data, the licenses and the steps.
 
 ## Wind and weather

@@ -64,24 +64,11 @@ pub fn spawn_scenery(
         }
     });
     if terrain::real().is_some() {
-        // The sea / bay: one big plane at sea level (the terrain under it was pushed down),
-        // with ripples tiled every 25 m. Extends well past the terrain to the horizon.
-        let half = terrain::half_size() * 4.0;
-        let tiles = half * 2.0 / 25.0;
-        let mut sea = crate::mesh_util::GeoBuilder::default();
-        let ids: Vec<u32> = [(-half, -half), (half, -half), (half, half), (-half, half)]
-            .iter()
-            .map(|&(x, z)| {
-                sea.vert(
-                    Vec3::new(x, 0.0, z),
-                    Vec2::new((x / half * 0.5 + 0.5) * tiles, (z / half * 0.5 + 0.5) * tiles),
-                )
-            })
-            .collect();
-        sea.quad(ids[0], ids[1], ids[2], ids[3], Vec3::Y);
+        // Where something stands beyond the place, the sea curves away under it to the horizon.
+        let sea = visualization_world::far::of_site().map_or_else(flat_sea, crate::farland::sea);
         commands.spawn((
             Water(water_mat.clone()),
-            rt(meshes.add(sea.build()), water_mat, Transform::from_xyz(0.0, terrain::water_level(), 0.0)),
+            rt(meshes.add(sea), water_mat, Transform::from_xyz(0.0, terrain::water_level(), 0.0)),
         ));
     } else {
         for (centre, radius) in terrain::lakes() {
@@ -106,6 +93,22 @@ pub fn spawn_scenery(
             commands.spawn((Water(mat.clone()), rt(water, mat, Transform::from_xyz(0.0, terrain::WATER_LEVEL, 0.0))));
         }
     }
+}
+
+/// The sea / bay: one big plane at sea level (the terrain under it was pushed down), with ripples
+/// tiled every 25 m. Extends well past the terrain to the horizon.
+fn flat_sea() -> Mesh {
+    let half = terrain::half_size() * 4.0;
+    let tiles = half * 2.0 / 25.0;
+    let mut sea = crate::mesh_util::GeoBuilder::default();
+    let ids: Vec<u32> = [(-half, -half), (half, -half), (half, half), (-half, half)]
+        .iter()
+        .map(|&(x, z)| {
+            sea.vert(Vec3::new(x, 0.0, z), Vec2::new((x / half * 0.5 + 0.5) * tiles, (z / half * 0.5 + 0.5) * tiles))
+        })
+        .collect();
+    sea.quad(ids[0], ids[1], ids[2], ids[3], Vec3::Y);
+    sea.build()
 }
 
 /// How much of the lake bed's colour comes back up through `depth` metres of clear water: red

@@ -6,6 +6,7 @@ description = "Visualization domain: the 3D view (terrain, vegetation, water, sk
 
 [dependencies]
 visualization_world = { path = "../world" }
+visualization_mappack = { path = "../mappack" }
 simulation_aircraft = { path = "../../simulation/aircraft" }
 simulation_physics = { path = "../../simulation/physics" }
 illustration_theme = { path = "../../illustration/theme" }

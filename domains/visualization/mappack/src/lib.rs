@@ -5,6 +5,7 @@
 //! Geometry in a pack is in metres north / east of *home* (the pilot box, which is also
 //! ArduPilot's home). Heights are metres above mean sea level.
 
+pub mod far;
 pub mod folders;
 mod town;
 
