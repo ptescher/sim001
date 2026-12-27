@@ -3,7 +3,7 @@
 //!   cargo run --release -p recreation_towers_view -- [--server ADDR] [--feed-port N] [--feed-size WxH]
 //!                                                    [--stop-with-stdin] [--hidden] [--place PLACE]
 //!   cargo run --release -p recreation_towers_view -- --fly blue:2 [--server ADDR] [--place PLACE] [--tx15-serial DEV]
-//!   cargo run --release -p recreation_towers_view -- --export-map DIR [--place PLACE]
+//!   cargo run --release -p recreation_towers_view -- --export-map DIR [--if-changed] [--place PLACE]
 //!   cargo run --release -p recreation_towers_view -- --capture DIR --at NAME=x,agl,z,tx,tagl,tz[,fov] ...
 //!
 //! The view takes the seat of a spectator on the game server (default 127.0.0.1:5955), draws the
@@ -33,7 +33,8 @@
 //! the ground, and the view puts each drone that high over the ground under it.
 //!
 //! `--export-map DIR` writes the top-down map of the valley (`terrain_map.png`, `terrain_height.bin`
-//! and `terrain_map.txt`, as `sim001 --export-map` writes the sim's) and exits. It is the ground of
+//! and `terrain_map.txt`, as `sim001 --export-map` writes the sim's) and exits; with
+//! `--if-changed`, only if the one there is not of this world. It is the ground of
 //! this view, drawn from the same trees and lake, in metres north and east of the field's centre
 //! (SITL's home), so the commander app and the ground station draw it where the game has it.
 //!
@@ -79,7 +80,7 @@ fn main() {
         std::process::exit(1);
     }
     if let Some(dir) = arg("--export-map") {
-        visualization_engine::mapgen::export(&dir);
+        visualization_engine::mapgen::export(&dir, args.iter().any(|a| a == "--if-changed"));
         return;
     }
     if args.iter().any(|a| a == "--stop-with-stdin") {

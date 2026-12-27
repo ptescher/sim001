@@ -53,10 +53,9 @@ impl Place {
         self.data.join("controls.cfg")
     }
 
-    /// The app's assets (the map's picture of the valley), at the same place in the bundle as in
-    /// the checkout.
+    /// The exported maps of the game's places, at the same place in the bundle as in the checkout.
     pub fn assets(&self) -> PathBuf {
-        self.home.join("domains/teleoperation/command/assets")
+        self.home.join("assets/maps/towers")
     }
 
     /// The suite of expectations (for `--expect`).
@@ -92,7 +91,7 @@ mod tests {
         assert_eq!(p.program("towers_server"), (bin.join(exe("towers_server")), false));
         assert_eq!(p.logs(), data.join("logs/towers"));
         assert_eq!(p.controls(), data.join("controls.cfg"), "the sim's, which the launcher runs there");
-        assert_eq!(p.assets(), home.join("domains/teleoperation/command/assets"));
+        assert_eq!(p.assets(), home.join("assets/maps/towers"));
     }
 
     /// From the checkout (or with SIM001_BIN naming only an ArduPlane folder) the programs are the
