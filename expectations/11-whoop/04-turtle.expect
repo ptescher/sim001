@@ -1,0 +1,47 @@
+Feature: Turning the whoop over after a crash
+  The whoop is light, and a crash does not break it. It bounces off the ground, a tree or a
+  building, and it can continue to fly. If it stops upside down, turn it over with turtle mode, as
+  you do with the real whoop. You do not have to reset it. The Seeker 3 on Betaflight does the same.
+
+  In turtle mode the motors turn backwards, and only the motors on one side run. SC (channel 7)
+  switches it on, or F on the keyboard. The middle of the HUD shows each step. The whoop must be
+  disarmed when you switch turtle mode on, and you arm it after that. The throttle does nothing in
+  turtle mode: the right stick turns the whoop over.
+
+  A hit that is too hard still breaks it: more than 15 m/s for the whoop, and more than 12 m/s for
+  the Seeker 3. Water breaks it at any speed. Then the HUD says CRASHED, and the sim puts the whoop
+  back after 20 seconds.
+
+  Expectation: The whoop waits upside down until you turn it over
+    There is no countdown. If you do not want to turn it over, press R. If the battery is empty,
+    turtle mode cannot help, and the sim puts the whoop back after 20 seconds.
+    Given the position of the whoop is upside down
+    When a minute passes
+    Then the position of the whoop is upside down
+    And the takeoff steps are shown
+
+  Expectation: Turtle mode goes on while the whoop is disarmed
+    The motors stay off until you arm the whoop. SC does nothing while the whoop is armed. (F
+    also disarms a whoop that is on the ground.)
+    Given the whoop is disarmed
+    And turtle mode is off
+    When the pilot switches turtle mode on
+    Then turtle mode is on
+    And the whoop is disarmed
+
+  Expectation: Turtle mode turns the whoop over
+    Move the right stick all the way to one side. Release it when the whoop goes over.
+    Given the position of the whoop is upside down
+    And turtle mode is on
+    And the whoop is armed
+    When the pilot turns the whoop over
+    Then the position of the whoop is upright
+
+  Expectation: The whoop disarms when you switch turtle mode off
+    The motors must not start again in the other direction by surprise. Thus you move the arm
+    switch to off and on again before you fly.
+    Given turtle mode is on
+    And the whoop is armed
+    When the pilot switches turtle mode off
+    Then the whoop is disarmed
+    And turtle mode is off

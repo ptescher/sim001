@@ -73,6 +73,8 @@ pub fn params() -> AircraftParams {
         contacts,
         contact_stiffness: 100.0,
         contact_damping: 0.75,
+        // Light, with guards round the props: an estimate. It falls at 9 m/s, and flies at 12.
+        survives: Some(15.0),
         servo_rate: 0.0,
         battery_cells: 1.0,
         battery_hv: true,

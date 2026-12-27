@@ -49,8 +49,9 @@ pub struct RadioKnob(u8);
 pub struct Drawn {
     list: List,
     picture: bool,
-    /// The radio's switch SA is on, and its button SE is in. (The whoop's radio arms with SA.)
+    /// The radio's switches SA and SC are on, and its button SE is in. (The whoop's radio arms with SA.)
     sa: bool,
+    sc: bool,
     se: bool,
 }
 
@@ -99,10 +100,10 @@ pub fn update_takeoff_panel(
     if !hud.steps_shown {
         return;
     }
-    let (sticks, sa, se) = {
+    let (sticks, sa, sc, se) = {
         let c = sim.0.lock().unwrap();
         let whoop = c.params.betaflight.is_some();
-        (c.sticks, whoop && c.arm_switch, !whoop && c.arm_switch_is_on())
+        (c.sticks, whoop && c.arm_switch, whoop && c.turtle, !whoop && c.arm_switch_is_on())
     };
     // The whole diagram of the controller (H, HOME) has the room of the picture.
     let diagram = match hud.steps.hands {
@@ -110,7 +111,7 @@ pub fn update_takeoff_panel(
         Hands::Gamepad => pad.visible,
         Hands::Radio => radio.visible,
     };
-    let want = Drawn { list: hud.steps.clone(), picture: !diagram, sa, se };
+    let want = Drawn { list: hud.steps.clone(), picture: !diagram, sa, sc, se };
     if drawn.as_ref() != Some(&want) {
         commands.entity(*entity).despawn_related::<Children>();
         let parts = build(&mut commands, &want);
@@ -162,7 +163,7 @@ fn build(commands: &mut Commands, d: &Drawn) -> Vec<Entity> {
                         .id(),
                 );
             }
-            Hands::Radio => parts.push(radio(commands, d.list.next(), d.sa, d.se)),
+            Hands::Radio => parts.push(radio(commands, d.list.next(), [d.sa, d.sc], d.se)),
         }
     }
     let mut rows = vec![];
@@ -172,7 +173,7 @@ fn build(commands: &mut Commands, d: &Drawn) -> Vec<Entity> {
     if !d.list.note.is_empty() {
         rows.push(line(commands, &d.list.note, 17.0, LIT));
     }
-    rows.push(line(commands, "TO TAKE OFF", 15.0, MUTED));
+    rows.push(line(commands, d.list.title, 15.0, MUTED));
     let next = d.list.steps.iter().position(|s| !s.done);
     for (i, s) in d.list.steps.iter().enumerate() {
         let now = next == Some(i);
@@ -267,12 +268,13 @@ fn caps(commands: &mut Commands, control: Control, now: bool) -> Entity {
                 GamepadButton::RightTrigger => ("R", 10.0),
                 GamepadButton::LeftTrigger2 => ("ZL", 10.0),
                 GamepadButton::RightTrigger2 => ("ZR", 10.0),
+                GamepadButton::DPadRight => (">", 6.0),
                 _ => ("B", 17.0),
             };
             vec![cap(commands, name, false, round)]
         }
         // A stick, from above: the way it goes is in the picture.
-        Control::Throttle(_) => {
+        Control::Throttle(_) | Control::Side => {
             let stick = cap(commands, "", false, 17.0);
             let dot =
                 Node { width: px(14.0), height: px(14.0), border_radius: BorderRadius::all(px(7.0)), ..default() };
@@ -280,6 +282,7 @@ fn caps(commands: &mut Commands, control: Control, now: bool) -> Entity {
             vec![stick]
         }
         Control::Sa(_) => vec![cap(commands, "SA", false, 6.0)],
+        Control::Sc(_) => vec![cap(commands, "SC", false, 6.0)],
         Control::Se(_) => vec![cap(commands, "SE", false, 6.0)],
         Control::Mode(n) => vec![cap(commands, &n.to_string(), false, 17.0)],
     };
@@ -306,7 +309,7 @@ fn at(x: f32, y: f32, w: f32, h: f32, round: f32) -> Node {
 }
 
 /// The front of a RadioMaster TX15, after the drawing in its manual, with the control `next` lit.
-fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: bool) -> Entity {
+fn radio(commands: &mut Commands, next: Option<Control>, [sa_on, sc_on]: [bool; 2], se_in: bool) -> Entity {
     let mut parts: Vec<Entity> = vec![];
     let mut labels: Vec<Entity> = vec![];
     let edge = BorderColor::all(alpha(P.muted, 0.6));
@@ -322,9 +325,18 @@ fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: boo
         parts.push(id);
         id
     };
-    let sa = matches!(next, Some(Control::Sa(_)));
+    let switch = match next {
+        Some(Control::Sa(_)) => "SA",
+        Some(Control::Sc(_)) => "SC",
+        _ => "",
+    };
     let se = matches!(next, Some(Control::Se(_)));
-    let stick = matches!(next, Some(Control::Throttle(_)));
+    // The gimbal: 0 is the left one.
+    let stick = match next {
+        Some(Control::Throttle(_)) => Some(0),
+        Some(Control::Side) => Some(1),
+        _ => None,
+    };
 
     // Behind the body: the antenna, and the buttons SE and SF on the shoulders.
     add(commands, at(162.0, 9.0, 200.0, 14.0, 6.0), PART, false, 0.0, "");
@@ -352,6 +364,9 @@ fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: boo
         Some(Control::Throttle(Level::Up)) => "THROTTLE\nUP",
         Some(Control::Sa(true)) => "SA\nTOWARDS YOU",
         Some(Control::Sa(false)) => "SA\nAWAY FROM YOU",
+        Some(Control::Sc(true)) => "SC\nTOWARDS YOU",
+        Some(Control::Sc(false)) => "SC\nAWAY FROM YOU",
+        Some(Control::Side) => "RIGHT STICK\nTO ONE SIDE",
         Some(Control::Se(true)) => "SE\nPRESS IN",
         Some(Control::Se(false)) => "SE\nPRESS AGAIN: OUT",
         Some(Control::Mode(_)) => "BUTTON 1",
@@ -373,7 +388,7 @@ fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: boo
 
     // The gimbals.
     for (i, x) in [79.0, 247.0].into_iter().enumerate() {
-        let lit = stick && i == 0;
+        let lit = stick == Some(i);
         let well = add(commands, at(x, 138.0, WELL, WELL, WELL / 2.0), color(P.screen), false, 0.0, "");
         if lit && next == Some(Control::Throttle(Level::Middle)) {
             // Where the stick goes.
@@ -402,8 +417,8 @@ fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: boo
         ("SC", 243.0, 64.0, 227.0, 78.0),
         ("SD", 281.0, 82.0, 297.0, 82.0),
     ] {
-        let lit = sa && name == "SA";
-        let down = name == "SA" && sa_on;
+        let lit = switch == name;
+        let down = name == "SA" && sa_on || name == "SC" && sc_on;
         add(commands, at(x, y, 20.0, 20.0, 10.0), PART, false, 0.0, "");
         add(commands, at(x, y + if down { 9.0 } else { -9.0 }, 8.0, 22.0, 4.0), MUTED, lit, 0.0, "");
         let label = commands
@@ -423,6 +438,8 @@ fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: boo
         Some(Control::Throttle(_)) => &[(112.0, 134.0, false), (112.0, 143.0, false)],
         Some(Control::Sa(true)) => &[(60.0, 82.0, true), (60.0, 91.0, true)],
         Some(Control::Sa(false)) => &[(60.0, 82.0, false), (60.0, 91.0, false)],
+        Some(Control::Sc(true)) => &[(262.0, 60.0, true), (262.0, 69.0, true)],
+        Some(Control::Sc(false)) => &[(262.0, 60.0, false), (262.0, 69.0, false)],
         Some(Control::Se(_)) => &[(12.0, 28.0, true), (12.0, 37.0, true)],
         Some(Control::Mode(_)) => &[(111.0, 174.0, true), (111.0, 183.0, true)],
         _ => &[],
@@ -440,6 +457,23 @@ fn radio(commands: &mut Commands, next: Option<Control>, sa_on: bool, se_in: boo
                     ))
                     .id(),
             );
+        }
+    }
+    if next == Some(Control::Side) {
+        // To the left or to the right: on both sides of the right gimbal's middle.
+        for (x, way) in [(220.0, -1.0), (211.0, -1.0), (274.0, 1.0), (283.0, 1.0)] {
+            for half in [-1.0, 1.0] {
+                parts.push(
+                    commands
+                        .spawn((
+                            Arrow,
+                            Node { border: px(0.0).all(), ..at(x, 138.0 + half * 4.0, 12.0, 3.0, 1.5) },
+                            BackgroundColor(LIT),
+                            UiTransform::from_rotation(Rot2::degrees(way * half * -50.0)),
+                        ))
+                        .id(),
+                );
+            }
         }
     }
     commands
@@ -515,6 +549,27 @@ mod tests {
         assert_eq!(all(&mut app, |p: &Picture| p.0), [Hands::Radio], "the old picture is gone");
     }
 
+    /// On its back, the picture lights SC and then the right stick.
+    #[test]
+    fn the_radio_lights_turtle_mode() {
+        for (turtle, lit) in [(false, Control::Sc(true)), (true, Control::Side)] {
+            let mut app = shown(over(turtle), Hands::Radio);
+            assert_eq!(all(&mut app, |l: &Lit| l.0), [lit]);
+        }
+        let mut app = shown(over(false), Hands::Keyboard);
+        assert_eq!(all(&mut app, |k: &KeyCap| k.0), ["0", "F", "B", "A", "D"]);
+    }
+
+    /// The whoop on its back, and in turtle mode or not.
+    fn over(turtle: bool) -> SimCore {
+        let mut c = core("air65");
+        (c.state.phase, c.state.on_ground) = (simulation_physics::Phase::Flying, true);
+        c.state.rot *= Quat::from_rotation_z(std::f32::consts::PI);
+        c.set_turtle_switch(turtle);
+        c.set_arm_switch(turtle);
+        c
+    }
+
     /// With a gamepad, its next button pulses.
     #[test]
     fn the_gamepad_lights_the_next_button() {
@@ -565,6 +620,10 @@ mod tests {
             ("radio-throttle", whoop(false, 0.6), Hands::Radio),
             ("radio-sa-on", whoop(false, 0.0), Hands::Radio),
             ("radio-lift-off", whoop(true, 0.1), Hands::Radio),
+            ("radio-turtle-on", over(false), Hands::Radio),
+            ("radio-turtle-stick", over(true), Hands::Radio),
+            ("gamepad-turtle", over(false), Hands::Gamepad),
+            ("keyboard-turtle", over(false), Hands::Keyboard),
             ("radio-vtol-mode", vtol(false, "FBWA"), Hands::Radio),
             ("radio-vtol-arm", vtol(false, "QHOVER"), Hands::Radio),
             ("radio-throw", core("t1s-ranger"), Hands::Radio),

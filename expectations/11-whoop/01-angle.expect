@@ -2,11 +2,12 @@ Feature: Flying the whoop
   The whoop has the switches and the modes that the Air65 II has when it leaves the factory. SA
   (channel 5) arms it. SB (channel 6) picks the flight mode: low is [[ANGLE]], the middle is
   [[HORIZON]] and high is [[ACRO]]. SD (channel 8) is the beeper: in the sim, the HUD shows
-  BEEPER. SC (channel 7) does nothing in the sim. Use ANGLE when you learn to fly.
+  BEEPER. SC (channel 7) is turtle mode: see [[Turning the whoop over after a crash]]. Use ANGLE when
+  you learn to fly.
 
   The throttle stick sets the power of the motors directly, up to 100 %. Nothing holds the
-  height. Thus you move the throttle all the time, as on the real whoop. After a crash, the sim puts
-  the whoop back after 20 seconds, or immediately if you press R. Then move SA to off and on again.
+  height. Thus you move the throttle all the time, as on the real whoop. R puts the whoop back at
+  the start. Then move SA to off and on again.
 
   A battery lasts four to five minutes, as on the real whoop. Fast flight empties it sooner. Land
   when the HUD says LOW BATTERY.

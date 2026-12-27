@@ -12,12 +12,9 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use visualization_world::surface::{self, CHUNKS};
 
-const CHUNKS: i32 = 9; // odd, so the field sits in the middle of the centre chunk
-/// Mesh cells and texture size per ring (Chebyshev distance from the centre chunk).
-/// Each ring's count divides the next-inner ring's, so shared chunk edges line up vertex
-/// for vertex and can be stitched watertight (no skirts, which the ray tracer would see).
-const RING_CELLS: [usize; 5] = [384, 192, 192, 96, 96];
+/// Texture size per ring (Chebyshev distance from the centre chunk).
 const RING_TEX: [u32; 5] = [4096, 2048, 1024, 512, 512];
 /// Normal map size per ring, for the relief finer than the mesh (`relief`): 56 cm texels near
 /// the field, 1.1 m on the far mountains.
@@ -700,7 +697,8 @@ fn to_image(texels: Vec<[f32; 3]>, res: u32) -> Image {
 /// [z0, z1, x0, x1] edges (0 = world edge). Where a neighbour is coarser, this chunk's extra
 /// edge vertices are snapped onto the neighbour's straight edge, so there is no step for
 /// the ray tracer to cast slivers of shadow from. Normals are analytic (seamless shading).
-fn chunk_mesh(x0: f32, z0: f32, size: f32, cells: usize, neighbours: [usize; 4]) -> Mesh {
+fn chunk_mesh(chunk: &surface::Chunk) -> Mesh {
+    let &surface::Chunk { x0, z0, size, cells, .. } = chunk;
     let n = cells + 1;
     let cell = size / cells as f32;
     let mut pos = Vec::with_capacity(n * n);
@@ -712,35 +710,12 @@ fn chunk_mesh(x0: f32, z0: f32, size: f32, cells: usize, neighbours: [usize; 4])
         for i in 0..n {
             let (u, v) = (i as f32 / cells as f32, j as f32 / cells as f32);
             let (x, z) = (x0 + u * size, z0 + v * size);
-            pos.push([x, terrain::ground_height(x, z), z]);
+            // (The physics stops an aircraft at these same triangles: `surface::drawn`.)
+            pos.push([x, chunk.vertex(i, j), z]);
             let hx = terrain::ground_height(x + e, z) - terrain::ground_height(x - e, z);
             let hz = terrain::ground_height(x, z + e) - terrain::ground_height(x, z - e);
             nrm.push(Vec3::new(-hx, 2.0 * e, -hz).normalize().to_array());
             uv.push([u, v]);
-        }
-    }
-    // Stitch edges that border a coarser chunk.
-    let edges: [Vec<usize>; 4] = [
-        (0..n).collect(),                          // z0 edge
-        (0..n).map(|i| (n - 1) * n + i).collect(), // z1 edge
-        (0..n).map(|j| j * n).collect(),           // x0 edge
-        (0..n).map(|j| j * n + n - 1).collect(),   // x1 edge
-    ];
-    for (edge, &nb) in edges.iter().zip(neighbours.iter()) {
-        if nb == 0 || nb >= cells {
-            continue;
-        }
-        debug_assert_eq!(cells % nb, 0, "ring cell counts must divide evenly");
-        let r = cells / nb;
-        for k in 0..n {
-            let m = k % r;
-            if m == 0 {
-                continue;
-            }
-            let (k0, k1) = (k - m, k - m + r);
-            let t = m as f32 / r as f32;
-            let (y0, y1) = (pos[edge[k0]][1], pos[edge[k1]][1]);
-            pos[edge[k]][1] = y0 + (y1 - y0) * t;
         }
     }
     for j in 0..cells {
@@ -837,19 +812,7 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
     for cj in -half..=half {
         for ci in -half..=half {
             let ring = (ci.abs().max(cj.abs()) as usize).min(4);
-            let cells_at = |a: i32, b: i32| {
-                if a.abs() > half || b.abs() > half { 0 } else { RING_CELLS[(a.abs().max(b.abs()) as usize).min(4)] }
-            };
-            let neighbours = [cells_at(ci, cj - 1), cells_at(ci, cj + 1), cells_at(ci - 1, cj), cells_at(ci + 1, cj)];
-            specs.push((
-                (ci as f32 - 0.5) * size,
-                (cj as f32 - 0.5) * size,
-                RING_CELLS[ring],
-                RING_TEX[ring],
-                neighbours,
-                RING_RELIEF[ring],
-                crate::snow::MASK_RES[ring],
-            ));
+            specs.push((surface::Chunk::at(ci, cj), RING_TEX[ring], RING_RELIEF[ring], crate::snow::MASK_RES[ring]));
         }
     }
     // Meshes in parallel (the texture bake below is itself multithreaded per chunk).
@@ -861,10 +824,7 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
             .map(|group| {
                 s.spawn(move || {
                     background_priority();
-                    group
-                        .iter()
-                        .map(|&(x0, z0, cells, _, nb, _, _)| chunk_mesh(x0, z0, size, cells, nb))
-                        .collect::<Vec<_>>()
+                    group.iter().map(|(chunk, ..)| chunk_mesh(chunk)).collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -875,7 +835,8 @@ pub fn build_terrain(mut progress: impl FnMut(usize, usize)) -> Vec<Chunk> {
     let (mut glows, mut glow_time) = (0, 0.0f32);
     let mut out = Vec::with_capacity(total);
     let snowy = crate::environment::winter() && terrain::real().is_none();
-    for (k, (&(x0, z0, _, res, _, relief_res, mask_res), mesh)) in specs.iter().zip(chunk_meshes).enumerate() {
+    for (k, (&(chunk, res, relief_res, mask_res), mesh)) in specs.iter().zip(chunk_meshes).enumerate() {
+        let (x0, z0) = (chunk.x0, chunk.z0);
         let relief =
             terrain::real().is_none().then(|| normal_image(bake_relief(x0, z0, size, relief_res), relief_res, false));
         let (mesh, cliffs) = crate::cliff::split(&mesh);
@@ -1075,10 +1036,8 @@ mod tests {
     /// fine side of the shared edge must lie exactly on the coarse chunk's edge.
     #[test]
     fn lod_seams_are_watertight() {
-        let size = 578.0;
-        let (x0, z0) = (900.0, -300.0);
-        let fine = positions(&chunk_mesh(x0, z0, size, 192, [0, 0, 0, 96]));
-        let coarse = positions(&chunk_mesh(x0 + size, z0, size, 96, [0, 0, 192, 0]));
+        let fine = positions(&chunk_mesh(&surface::Chunk::at(2, 0)));
+        let coarse = positions(&chunk_mesh(&surface::Chunk::at(3, 0)));
         let (nf, nc) = (193, 97);
         let mut worst = 0.0f32;
         for k in 0..nf {
@@ -1090,6 +1049,24 @@ mod tests {
             worst = worst.max((p[1] - y).abs());
         }
         assert!(worst < 1e-3, "seam gap {worst} m");
+    }
+
+    /// What stops an aircraft is the ground as it is drawn: at any place on any triangle of the
+    /// mesh, the edges of a chunk beside a coarser one too.
+    #[test]
+    fn an_aircraft_stops_at_the_triangles_that_are_drawn() {
+        for (ci, cj) in [(0, 0), (2, 0), (-3, 1), (4, -4)] {
+            let m = chunk_mesh(&surface::Chunk::at(ci, cj));
+            let p = positions(&m);
+            let idx: Vec<usize> = m.indices().unwrap().iter().collect();
+            let mut worst = 0.0f32;
+            for (k, t) in idx.chunks(3).enumerate().step_by(37) {
+                let w = [0.2, 0.3, 0.5];
+                let at = |c: usize| (0..3).map(|v| w[(v + k) % 3] * p[t[v]][c]).sum::<f32>();
+                worst = worst.max((surface::drawn(at(0), at(2)) - at(1)).abs());
+            }
+            assert!(worst < 0.01, "{worst} m off in the chunk {ci}, {cj}");
+        }
     }
 
     /// Luminance of the ground's albedo at (x, z).

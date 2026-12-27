@@ -734,18 +734,19 @@ pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {
     o
 }
 
-/// The world's ground, as the physics sees it.
+/// The world's ground, as the physics sees it: the first surface there, as it is drawn
+/// ([`crate::surface`]).
 pub struct WorldTerrain;
 
 impl simulation_physics::Terrain for WorldTerrain {
     fn height(&self, x: f32, z: f32) -> f32 {
-        ground_height(x, z)
+        crate::surface::height(x, z)
     }
     fn normal(&self, x: f32, z: f32) -> Vec3 {
-        ground_normal(x, z)
+        crate::surface::normal(x, z)
     }
     fn is_water(&self, x: f32, z: f32) -> bool {
-        is_water(x, z)
+        crate::surface::is_water(x, z)
     }
     fn is_runway(&self, x: f32, z: f32) -> bool {
         is_runway(x, z)
