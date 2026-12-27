@@ -16,6 +16,7 @@ cognition_plan = { path = "../plan" }
 ffi-static = ["cognition_plan/ffi-static"]
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 # The acceptance tests (tests/acceptance.rs): the section "Flying by plan" with no window, the
 # ground's wire format and its scripted brain.
 cognition_agent = { path = "../agent" }

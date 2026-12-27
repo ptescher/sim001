@@ -2124,20 +2124,16 @@ mod tests {
         assert_eq!((r.roll, r.pitch, r.yaw, r.throttle), (0.0, 0.0, 0.0, STICK_LOW), "the sticks let go");
     }
 
-    /// The suite checks clean, and the driver can do everything the console's plain UI tests
-    /// need. Running them needs the window and a vehicle: `--station --expect`.
     #[test]
     fn a_run_has_a_limit_longer_than_its_tests_and_it_can_be_set() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
-        let _ = &a;
         assert!(run_limit() > suite_budget::Budget::from_env().limit());
     }
 
+    /// The section checks clean, and the driver can do everything the console's plain UI tests
+    /// need. Running them needs the window and a vehicle: `--station --expect`.
     #[test]
     fn the_driver_covers_the_planning_and_command_tests() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("gcs", None);
         let (tx, _rx) = channel();
         let driver = ConsoleDriver::new(tx, false, vec![]);
         let v = &a.suite.vocabulary;
@@ -2179,8 +2175,7 @@ mod tests {
                 supported(need)
             }
         }
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("gcs", None);
         let report =
             a.run(&mut Dry, &RunOptions { patience: 1, controls: false, share_starts: false, ..Default::default() });
         let mut out = String::new();

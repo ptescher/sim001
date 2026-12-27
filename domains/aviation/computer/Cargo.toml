@@ -12,6 +12,7 @@ illustration_theme = { path = "../../illustration/theme" }
 libc = "0.2"
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 communication_telemetry = { path = "../../communication/telemetry" }
 expectation_harness.workspace = true
 expectation_story.workspace = true

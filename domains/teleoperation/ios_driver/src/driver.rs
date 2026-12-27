@@ -223,14 +223,11 @@ impl Driver for IosDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use expectation_harness::Acceptance;
-    use std::path::PathBuf;
 
     /// Which plans the app can run today: the number moves up as the app grows, never down.
     #[test]
     fn the_driver_covers_arming_and_the_mode_buttons() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-        let a = Acceptance::load_for(&dir, "iOS").unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("gcs", Some("iOS"));
         let v = &a.suite.vocabulary;
         let ok = |p: &expectation_story::Plan| {
             p.start.iter().all(|(x, _)| STATES.contains(&v.var(x).key.as_str()))

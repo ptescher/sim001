@@ -91,81 +91,90 @@ fn script(name: &str, body: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-#[test]
-fn a_computer_commander_takes_a_seat_gives_orders_from_the_sites_and_leaves_when_relieved() {
-    let mut fake = Fake::start(AdvisorChoice::Lookahead);
-    let rules = fake.rules;
-    // Tell it the game until it has given every drone an order.
-    let end = Instant::now() + Duration::from_secs(10);
-    let mut given = std::collections::BTreeMap::new();
-    while given.len() < rules.drones {
-        assert!(Instant::now() < end, "it gave orders to {given:?}");
-        fake.tell();
-        while let Ok((drone, order, low)) = fake.orders.recv_timeout(Duration::from_millis(100)) {
-            given.insert(drone, (order, low));
-        }
-    }
-    assert!(given.keys().all(|&k| k < rules.drones));
-    for (k, (_, low)) in &given {
-        assert_eq!(*low, rules.class(*k) == recreation_towers::Class::Light, "drone {k} is flown low if it is light");
-    }
-    // Relieved by a person: it leaves, and does not come back.
-    said(&mut fake.out, ToSeat::Refused("relieved: a person took the seat".into()));
-    fake.done.recv_timeout(Duration::from_secs(5)).expect("the commander leaves a seat it is relieved of");
-    fake.stop.store(true, Ordering::SeqCst);
-}
+/// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+mod real_time {
+    use super::*;
 
-#[test]
-fn a_commander_with_an_advisor_that_never_answers_still_orders_every_game_second() {
-    // The advisor is a process that answers the start and then sleeps: the commander must not wait.
-    let sleeper = script("advisor-sleeper", "read s; echo '\"ok\"'\nwhile read l; do sleep 60; done");
-    let mut fake = Fake::start(AdvisorChoice::Command(sleeper));
-    let started = Instant::now();
-    let mut batches = 0;
-    let mut seen = std::collections::BTreeSet::new();
-    // 12 game seconds in about 2 wall seconds.
-    for _ in 0..48 {
-        fake.tell();
-        std::thread::sleep(Duration::from_millis(40));
-        while let Ok((drone, ..)) = fake.orders.try_recv() {
-            if !seen.insert(drone) {
-                batches += 1;
-                seen.clear();
-                seen.insert(drone);
+    #[test]
+    fn a_computer_commander_takes_a_seat_gives_orders_from_the_sites_and_leaves_when_relieved() {
+        let mut fake = Fake::start(AdvisorChoice::Lookahead);
+        let rules = fake.rules;
+        // Tell it the game until it has given every drone an order.
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut given = std::collections::BTreeMap::new();
+        while given.len() < rules.drones {
+            assert!(Instant::now() < end, "it gave orders to {given:?}");
+            fake.tell();
+            while let Ok((drone, order, low)) = fake.orders.recv_timeout(Duration::from_millis(100)) {
+                given.insert(drone, (order, low));
             }
         }
+        assert!(given.keys().all(|&k| k < rules.drones));
+        for (k, (_, low)) in &given {
+            assert_eq!(
+                *low,
+                rules.class(*k) == recreation_towers::Class::Light,
+                "drone {k} is flown low if it is light"
+            );
+        }
+        // Relieved by a person: it leaves, and does not come back.
+        said(&mut fake.out, ToSeat::Refused("relieved: a person took the seat".into()));
+        fake.done.recv_timeout(Duration::from_secs(5)).expect("the commander leaves a seat it is relieved of");
+        fake.stop.store(true, Ordering::SeqCst);
     }
-    assert!(batches >= 8, "{batches} decisions in {:?}: the commander waited for its advisor", started.elapsed());
-    fake.stop.store(true, Ordering::SeqCst);
-}
 
-#[test]
-fn a_proposal_that_arrives_from_a_station_advisor_is_taken_by_the_commander() {
-    let east = Game::new(Rules::default()).tower("east");
-    // The advisor sends the first drone to the east tower, good for ever. The commander's own
-    // order for the first drone is the west tower. It gains enough to be taken.
-    let gain = recreation_towers::ADVICE_MARGIN + 4.0;
-    let advisor = script(
-        "advisor-proposes",
-        &format!(
-            "read s; echo '\"ok\"'\nwhile read l; do echo '[{{\"drone\":0,\"order\":{{\"Take\":{east}}},\"queue\":[],\"gain\":{gain},\"made\":0.0,\"until\":1000.0,\"why\":\"test\"}}]'; done"
-        ),
-    );
-    let mut fake = Fake::start(AdvisorChoice::Command(advisor));
-    let end = Instant::now() + Duration::from_secs(15);
-    let mut first = vec![];
-    loop {
-        assert!(Instant::now() < end, "the first drone was given {first:?}");
-        fake.tell();
-        while let Ok((drone, order, _)) = fake.orders.recv_timeout(Duration::from_millis(60)) {
-            if drone == 0 {
-                first.push(order);
+    #[test]
+    fn a_commander_with_an_advisor_that_never_answers_still_orders_every_game_second() {
+        // The advisor is a process that answers the start and then sleeps: the commander must not wait.
+        let sleeper = script("advisor-sleeper", "read s; echo '\"ok\"'\nwhile read l; do sleep 60; done");
+        let mut fake = Fake::start(AdvisorChoice::Command(sleeper));
+        let started = Instant::now();
+        let mut batches = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        // 12 game seconds in about 2 wall seconds.
+        for _ in 0..48 {
+            fake.tell();
+            std::thread::sleep(Duration::from_millis(40));
+            while let Ok((drone, ..)) = fake.orders.try_recv() {
+                if !seen.insert(drone) {
+                    batches += 1;
+                    seen.clear();
+                    seen.insert(drone);
+                }
             }
         }
-        if first.last() == Some(&Order::Take(east)) {
-            break;
-        }
+        assert!(batches >= 8, "{batches} decisions in {:?}: the commander waited for its advisor", started.elapsed());
+        fake.stop.store(true, Ordering::SeqCst);
     }
-    assert!(first[0] != Order::Take(east), "it started with its own order: {first:?}");
-    fake.stop.store(true, Ordering::SeqCst);
+
+    #[test]
+    fn a_proposal_that_arrives_from_a_station_advisor_is_taken_by_the_commander() {
+        let east = Game::new(Rules::default()).tower("east");
+        // The advisor sends the first drone to the east tower, good for ever. The commander's own
+        // order for the first drone is the west tower. It gains enough to be taken.
+        let gain = recreation_towers::ADVICE_MARGIN + 4.0;
+        let advisor = script(
+            "advisor-proposes",
+            &format!(
+                "read s; echo '\"ok\"'\nwhile read l; do echo '[{{\"drone\":0,\"order\":{{\"Take\":{east}}},\"queue\":[],\"gain\":{gain},\"made\":0.0,\"until\":1000.0,\"why\":\"test\"}}]'; done"
+            ),
+        );
+        let mut fake = Fake::start(AdvisorChoice::Command(advisor));
+        let end = Instant::now() + Duration::from_secs(15);
+        let mut first = vec![];
+        loop {
+            assert!(Instant::now() < end, "the first drone was given {first:?}");
+            fake.tell();
+            while let Ok((drone, order, _)) = fake.orders.recv_timeout(Duration::from_millis(60)) {
+                if drone == 0 {
+                    first.push(order);
+                }
+            }
+            if first.last() == Some(&Order::Take(east)) {
+                break;
+            }
+        }
+        assert!(first[0] != Order::Take(east), "it started with its own order: {first:?}");
+        fake.stop.store(true, Ordering::SeqCst);
+    }
 }

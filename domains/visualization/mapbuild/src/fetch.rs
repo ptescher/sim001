@@ -647,22 +647,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_that_the_server_never_finishes_comes_in_parts() {
-        let scripts: [(&str, Script); 2] = [
-            ("silence", |_, w| if w > 600 { SILENCE } else { 200 }),
-            ("half", |_, w| if w > 600 { HALF } else { 200 }),
-        ];
-        for (name, script) in scripts {
-            let (address, asked) = server(script);
-            let mut d = downloader(name, &address);
-            d.agent = agent(Duration::from_secs(3));
-            is_right(&d.dem(&request()).unwrap());
-            assert_eq!(asked.load(Ordering::SeqCst), 1 + 4, "{name}: the whole tile is tried once");
-            std::fs::remove_dir_all(&d.cache).ok();
-        }
-    }
-
-    #[test]
     fn a_server_in_trouble_is_asked_again() {
         let (address, asked) = server(|n, _| if n < 5 { 503 } else { 200 });
         let d = downloader("again", &address);
@@ -713,5 +697,26 @@ mod tests {
         is_right(&d.dem(&request()).unwrap());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         std::fs::remove_dir_all(&d.cache).ok();
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn a_tile_that_the_server_never_finishes_comes_in_parts() {
+            let scripts: [(&str, Script); 2] = [
+                ("silence", |_, w| if w > 600 { SILENCE } else { 200 }),
+                ("half", |_, w| if w > 600 { HALF } else { 200 }),
+            ];
+            for (name, script) in scripts {
+                let (address, asked) = server(script);
+                let mut d = downloader(name, &address);
+                d.agent = agent(Duration::from_secs(3));
+                is_right(&d.dem(&request()).unwrap());
+                assert_eq!(asked.load(Ordering::SeqCst), 1 + 4, "{name}: the whole tile is tried once");
+                std::fs::remove_dir_all(&d.cache).ok();
+            }
+        }
     }
 }

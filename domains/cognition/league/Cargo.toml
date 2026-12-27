@@ -20,6 +20,7 @@ serde_json.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 # The acceptance tests (tests/acceptance.rs): the section "Making the executor better".
 expectation_harness.workspace = true
 expectation_model.workspace = true
