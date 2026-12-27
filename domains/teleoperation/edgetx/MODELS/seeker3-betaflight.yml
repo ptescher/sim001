@@ -302,6 +302,8 @@ thrTraceSrc: Thr
 switchWarning: 
    SA:
       pos: up
+   SB:
+      pos: up
    SC:
       pos: up
 rssiSource: none
