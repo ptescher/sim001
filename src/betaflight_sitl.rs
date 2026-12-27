@@ -59,7 +59,7 @@ pub struct Link {
     pub wanted: Option<FlightMode>,
     /// After a reset the arm switch counts as off until it has been off.
     pub blocked: bool,
-    /// The radio's own channels 5, 6 and 8 while a radio flies.
+    /// The radio's own channels 5 to 8 while a radio flies.
     pub aux: Option<visualization_pads::input::AuxChannels>,
     /// The TCP port for Betaflight Configurator.
     pub configurator: u16,
@@ -145,9 +145,11 @@ fn channels_packet(channels: &[u16; 16], time: f64) -> Vec<u8> {
     time.to_le_bytes().into_iter().chain(channels.iter().flat_map(|c| c.to_le_bytes())).collect()
 }
 
+/// The motor outputs, 0 to 1. Turning backwards (turtle mode) they are negative: see
+/// `betaflight/patches/0004-sitl-turtle-mode.patch`.
 fn motors(packet: &[u8]) -> Option<[f32; 4]> {
     let at = |i: usize| f32::from_le_bytes(packet[4 * i..4 * i + 4].try_into().unwrap());
-    (packet.len() == 16).then(|| std::array::from_fn(|i| at(i).clamp(0.0, 1.0)))
+    (packet.len() == 16).then(|| std::array::from_fn(|i| at(i).clamp(-1.0, 1.0)))
 }
 
 /// MSP, version 1.
@@ -199,8 +201,11 @@ fn read_status(p: &[u8], boxes: &[u8]) -> Option<Report> {
     Some(Report { armed: on(ARM), mode, refuses: u32::from_le_bytes(flags.try_into().unwrap()) })
 }
 
-/// Two of its reasons not to arm: the throttle is open, and the arm switch has to go off first.
+/// Some of its reasons not to arm: the throttle is open, it is not level, turtle mode has just gone
+/// off, and the arm switch has to go off first.
 pub const THROTTLE: u32 = 1 << 7;
+pub const NOT_LEVEL: u32 = 1 << 8;
+pub const TURTLE: u32 = 1 << 25;
 pub const SWITCH: u32 = 1 << 29;
 
 /// Why Betaflight does not arm, in the pilot's words, from its flags.
@@ -209,10 +214,11 @@ pub fn refusal(flags: u32, radio: bool) -> Option<&'static str> {
     if flags == SWITCH && !radio {
         return Some("Press B twice to arm");
     }
-    const WHY: [(u32, &str); 9] = [
+    const WHY: [(u32, &str); 10] = [
         (THROTTLE, "Close the throttle to arm"),
         (SWITCH, "Move the arm switch (CH5) off, and on again"),
-        (1 << 8, "It is not level"),
+        (NOT_LEVEL, "It is not level"),
+        (TURTLE, "Turtle mode was on: move the arm switch off, and on again"),
         (1 << 2, "Betaflight has no radio signal"),
         (1 << 9, "Betaflight is starting"),
         (1 << 12, "Betaflight is calibrating the gyro"),
@@ -451,8 +457,9 @@ impl SimCore {
                     FlightMode::Horizon => 1500,
                     _ => 2000,
                 };
+                rc[6] = if self.turtle { 2000 } else { 1000 };
                 if let Some(aux) = link.and_then(|l| l.aux) {
-                    (rc[4], rc[5], rc[7]) = (aux.ch5, aux.ch6, aux.ch8);
+                    (rc[4], rc[5], rc[6], rc[7]) = (aux.ch5, aux.ch6, aux.ch7, aux.ch8);
                 }
                 rc
             }
@@ -471,6 +478,8 @@ impl SimCore {
     pub fn whoop_reports(&mut self, r: Report) {
         let Some(link) = &mut self.whoop_link else { return };
         link.report = Some((Instant::now(), r));
+        // Betaflight looks at the turtle switch as it arms.
+        self.flipping = r.armed && self.turtle && (self.flipping || !self.armed);
         (self.armed, self.mode) = (r.armed, r.mode);
     }
 }
@@ -509,7 +518,7 @@ mod tests {
         c.set_arm_switch(true);
         assert_eq!(c.whoop_channels()[4], 2000, "one press arms it");
 
-        let aux = |ch5| Some(visualization_pads::input::AuxChannels { ch5, ch6: 1500, ch8: 1000 });
+        let aux = |ch5| Some(visualization_pads::input::AuxChannels { ch5, ch6: 1500, ch7: 1000, ch8: 1000 });
         c.whoop_link.as_mut().unwrap().aux = aux(1900);
         assert_eq!(c.whoop_channels()[4..6], [1900, 1500], "the radio's own channels");
         c.reset();
@@ -636,6 +645,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The real Betaflight turns both quadcopters over with turtle mode, as its pilot does it: the
+    /// switch on, arm, hold the stick to one side, the switch off, and then arm again to fly.
+    #[test]
+    #[ignore = "needs betaflight/build_native.sh"]
+    fn the_real_betaflight_turns_them_over() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (aircraft, name) in [("air65", "air65"), ("seeker3-betaflight", "seeker3")] {
+            let dir = std::env::temp_dir().join(format!("sim001_betaflight_turtle_{name}_{}", std::process::id()));
+            let running = start(&binary(root), &dir, &settings_of(name, root, &dir)).unwrap();
+            let log = std::fs::read_to_string(dir.join("settings.log")).unwrap();
+            assert!(!log.contains("ERROR"), "it takes every setting: {log}");
+            let params = (simulation_aircraft::find(aircraft).unwrap().params)();
+            let core = Arc::new(Mutex::new(SimCore::new(params, vec![], false, 9002)));
+            fly(core.clone(), running);
+            let up = |c: &SimCore| (c.state.rot * Vec3::Y).y;
+            let until = |what: &str, secs: f32, ok: &dyn Fn(&SimCore) -> bool| {
+                let end = Instant::now() + Duration::from_secs_f32(secs);
+                while !ok(&core.lock().unwrap()) {
+                    if Instant::now() > end {
+                        let c = core.lock().unwrap();
+                        let report = c.whoop_link.as_ref().unwrap().report();
+                        let why = format!("{name}, {what}: {report:?} {:.2} up, {:?}", up(&c), &c.last_cmd.out[..4]);
+                        drop(c);
+                        stop();
+                        panic!("{why}");
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            let refuses = |c: &SimCore| c.whoop_link.as_ref().unwrap().report().map(|r| r.refuses);
+            until("ready", 15.0, &|c| refuses(c) == Some(0));
+            // Thrown, it tumbles, and Betaflight's gyro follows it. Again, if it lands on its feet.
+            for spin in [5.4, 4.4, 6.4, 3.4, 7.4, 8.4] {
+                if core.lock().unwrap().turned_over() {
+                    break;
+                }
+                {
+                    let mut c = core.lock().unwrap();
+                    c.state.pos.y += 1.2;
+                    (c.state.vel, c.state.omega) = (Vec3::Y, Vec3::Z * spin);
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            until("on its back", 1.0, &|c| c.turned_over() && c.state.vel.length() < 0.05);
+            core.lock().unwrap().set_turtle_switch(true);
+            until("turtle mode takes it as it lies", 3.0, &|c| refuses(c) == Some(0));
+            core.lock().unwrap().set_arm_switch(true);
+            until("armed in turtle mode", 2.0, &|c| c.armed && c.flipping);
+            // Hold the stick until it passes its side, and let go. It can tumble on: then once more.
+            // Hold the stick to the right, all the way. It goes over, and not on round.
+            core.lock().unwrap().sticks.roll = 1.0;
+            until("goes over", 3.0, &|c| up(c) > 0.95 && c.state.on_ground);
+            std::thread::sleep(Duration::from_millis(700));
+            core.lock().unwrap().sticks.roll = 0.0;
+            assert!(up(&core.lock().unwrap()) > 0.9);
+            core.lock().unwrap().set_turtle_switch(false);
+            until("disarms with the switch", 2.0, &|c| !c.armed && !c.flipping);
+            core.lock().unwrap().set_arm_switch(false);
+            until("ready again", 5.0, &|c| refuses(c) == Some(0));
+            core.lock().unwrap().set_arm_switch(true);
+            until("armed again", 2.0, &|c| c.armed && !c.flipping);
+            let ground = core.lock().unwrap().state.pos.y;
+            core.lock().unwrap().sticks.throttle = 0.6;
+            until("flies on", 4.0, &|c| c.state.pos.y > ground + 1.5 && up(c) > 0.9);
+            assert_eq!(core.lock().unwrap().resets, 0);
+            stop();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// The real Betaflight arms, lifts off, leans and levels, and flips in ACRO. It needs the build
     /// (betaflight/build_native.sh): `cargo test --release --bin sim001 real_betaflight -- --ignored`.
     #[test]
@@ -717,7 +797,7 @@ mod tests {
         {
             let mut c = core.lock().unwrap();
             c.whoop_link.as_mut().unwrap().aux =
-                Some(visualization_pads::input::AuxChannels { ch5: 2000, ch6: 1000, ch8: 1000 });
+                Some(visualization_pads::input::AuxChannels { ch5: 2000, ch6: 1000, ch7: 1000, ch8: 1000 });
             c.sticks.throttle = 0.0;
             c.reset();
         }

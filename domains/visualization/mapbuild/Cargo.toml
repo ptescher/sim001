@@ -2,6 +2,7 @@
 name = "visualization_mapbuild"
 version = "0.1.0"
 edition = "2024"
+default-run = "mapbuild"
 description = "Builds real-world map packs for sim001 from USGS 3DEP lidar, USGS NAIP imagery and OpenStreetMap"
 
 [dependencies]
@@ -15,3 +16,8 @@ serde_json = "1"
 [[bin]]
 name = "mapbuild"
 path = "src/main.rs"
+
+# The far scenery of a place, which is kept in git: only for whoever adds one.
+[[bin]]
+name = "mapfar"
+path = "src/far.rs"

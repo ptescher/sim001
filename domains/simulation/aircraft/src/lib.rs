@@ -230,7 +230,8 @@ pub struct MotorSpec {
 #[derive(Clone, Copy, Debug)]
 pub struct ContactPoint {
     pub pos: Vec3,
-    /// A propeller tip: touching the ground with this motor spinning is a prop strike.
+    /// A propeller tip: touching the ground with this motor spinning is a prop strike. On an
+    /// aircraft that [`survives`](AircraftParams::survives) a hit, the ground only slows the prop.
     pub prop: Option<usize>,
 }
 
@@ -269,6 +270,9 @@ pub struct AircraftParams {
     /// the mass: too stiff for a light plane, and it shakes itself off the ground.
     pub contact_stiffness: f32,
     pub contact_damping: f32,
+    /// A hit slower than this (m/s) does not break it, whatever it hits: it bounces off, and can fly
+    /// on or be turned over. `None`: an airframe that breaks much sooner (see the physics).
+    pub survives: Option<f32>,
     pub servo_rate: f32,
     pub battery_cells: f32,
     /// High-voltage LiPo cells (LiHV): 4.35 V full instead of 4.2 V.

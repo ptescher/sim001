@@ -15,3 +15,27 @@ Story: Your first whoop flight
     Then the wings are banked
     When the pilot releases the roll stick
     Then the wings are level
+
+Story: Getting the whoop back up after a crash
+  As a pilot who has crashed the whoop
+  I want to turn it over and fly on
+  So that I do not have to walk to it, or reset the sim
+
+  In this tutorial the whoop lies upside down after a crash. You turn it over with turtle mode, and
+  then you fly on from there. The steps are the same as on the real whoop.
+
+  Scenario: Turn it over and fly on
+    Given the position of the whoop is upside down
+    And turtle mode is off
+    When the pilot switches turtle mode on
+    Then turtle mode is on
+    When the pilot arms the whoop
+    Then the whoop is armed
+    When the pilot turns the whoop over
+    Then the position of the whoop is upright
+    When the pilot switches turtle mode off
+    Then the whoop is disarmed
+    When the pilot arms the whoop
+    Then the whoop is armed
+    When the pilot lifts the whoop off
+    Then the plane is flying

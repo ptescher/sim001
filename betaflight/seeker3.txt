@@ -1,11 +1,16 @@
 # The DeepSpace Seeker 3, for the simulated Betaflight (CLI commands). The pilot's own settings go in
 # betaflight-seeker3.txt (see the manual, "Controls").
 # The switches are the Air65 II's (betaflight/air65.txt): the factory sets only an arm switch.
-# aux: slot, mode, AUX channel (from 0), from, to. ARM is 0, ANGLE 1, HORIZON 2, BEEPER 13.
+# aux: slot, mode, AUX channel (from 0), from, to. ARM is 0, ANGLE 1, HORIZON 2, BEEPER 13, FLIP OVER
+# AFTER CRASH (turtle mode) 35.
 aux 0 0 0 1700 2100 0 0
 aux 1 1 1 900 1300 0 0
 aux 2 2 1 1300 1700 0 0
 aux 3 13 3 1700 2100 0 0
+aux 4 35 2 1700 2100 0 0
+# Turtle mode stops by itself when the quadcopter is over. (Betaflight has 0: the motors push for as long
+# as the stick is out, and it goes on round. Its builds for races have 30.)
+set crashflip_rate = 30
 # UART1 is for Betaflight Configurator, and UART4 for the sim.
 set msp_2_uart = UART4
 # The simulated board has none of these (the GPS of the real one is only in the telemetry).

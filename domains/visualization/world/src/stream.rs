@@ -211,6 +211,104 @@ pub fn distance(x: f32, z: f32) -> f32 {
     stream().and_then(|s| s.nearest(Vec2::new(x, z))).map_or(f32::MAX, |(d, _)| d)
 }
 
+/// Vertices across the water.
+pub const ACROSS: usize = 6;
+/// The water's surface is drawn this far over the world's (m), clear of the bed.
+pub const LIFT: f32 = 0.02;
+/// Where the water falls faster than this (m per m) it is white.
+pub const WHITE_WATER: f32 = 0.08;
+/// In winter the snow lies this far over the water's level, where it has bridged it (m).
+const SNOW_BRIDGE: f32 = 0.22;
+
+/// The nodes to draw water at: from the spring to just past the shore, where the lake's own
+/// surface takes over.
+pub fn wet_nodes(nodes: &[Node]) -> &[Node] {
+    let shore = nodes.iter().position(|k| terrain::lake_factor(k.at.x, k.at.y) < 0.98).unwrap_or(nodes.len() - 1);
+    &nodes[..(shore + 2).min(nodes.len())]
+}
+
+/// What covers the stream in winter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// Open water: it runs too fast to freeze.
+    Open,
+    /// Shelf ice grown out from the banks: grey, the snow blown off it.
+    Ice,
+    /// Snow lying on ice that has bridged the stream.
+    Snow,
+}
+
+impl Cover {
+    /// Its colour (linear).
+    pub fn colour(self) -> [f32; 4] {
+        match self {
+            Cover::Open => [0.012, 0.016, 0.018, 1.0],
+            Cover::Ice => [0.30, 0.36, 0.42, 1.0],
+            Cover::Snow => [0.74, 0.78, 0.84, 1.0],
+        }
+    }
+
+    /// How far over the water's level its top is (m).
+    pub fn lift(self) -> f32 {
+        match self {
+            Cover::Open => LIFT,
+            Cover::Ice => LIFT + 0.04,
+            Cover::Snow => SNOW_BRIDGE,
+        }
+    }
+}
+
+/// What covers the stream in winter at node `k` (`a` across it, -1 to 1): open water down its
+/// middle, shelf ice at its edges (wider where it runs slow), and a snow bridge right across it in
+/// a few slow stretches.
+pub fn cover_in_winter(k: &Node, a: f32) -> Cover {
+    let fast = (k.fall / WHITE_WATER).min(1.0);
+    let calm = terrain::fbm(k.along / 22.0 + 3.0, 7.5, 2) - 0.3 * fast;
+    if calm > 0.66 {
+        return Cover::Snow;
+    }
+    // The shelf ice reaches in from the banks by a share of the width that wanders along it.
+    let shelf = 0.55 + 0.4 * terrain::fbm(k.along / 9.0 - 4.0, 2.5, 2) - 0.35 * fast + 0.2 * calm;
+    if a.abs() > 1.0 - shelf.clamp(0.1, 0.75) { Cover::Ice } else { Cover::Open }
+}
+
+/// The top of the ice or snow over the stream at (x, z) in winter, as it is drawn (a ribbon of
+/// [`ACROSS`] points across the water at each node): none beside the stream or over open water.
+pub fn covered(x: f32, z: f32) -> Option<f32> {
+    static WET: OnceLock<usize> = OnceLock::new();
+    let s = stream()?;
+    let wet = *WET.get_or_init(|| wet_nodes(&s.nodes).len());
+    let p = Vec2::new(x, z);
+    let (i, t, _) = s
+        .near(p)
+        .filter(|&i| i + 1 < wet)
+        .map(|i| {
+            let (a, b) = (s.nodes[i].at, s.nodes[i + 1].at);
+            let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0.0, 1.0);
+            (i, t, p.distance(a.lerp(b, t)))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))?;
+    let n = lerp_node(&s.nodes[i], &s.nodes[i + 1], t);
+    let across = (p - n.at).dot(n.dir.perp()) / (n.half_width + 0.3);
+    if across.abs() > 1.0 {
+        return None;
+    }
+    let j = (across + 1.0) / 2.0 * (ACROSS - 1) as f32;
+    let j0 = (j as usize).min(ACROSS - 2);
+    let mut solid = false;
+    let mut row = |k: &Node| {
+        let mut at = |j: usize| {
+            let c = cover_in_winter(k, 2.0 * j as f32 / (ACROSS - 1) as f32 - 1.0);
+            solid |= c != Cover::Open;
+            k.surface + c.lift()
+        };
+        let (a, b) = (at(j0), at(j0 + 1));
+        a + (b - a) * (j - j0 as f32)
+    };
+    let (a, b) = (row(&s.nodes[i]), row(&s.nodes[i + 1]));
+    solid.then_some(a + (b - a) * t)
+}
+
 /// How much the stream keeps the forest away from (x, z), 0 to 1: its water and banks.
 pub fn clearing(x: f32, z: f32) -> f32 {
     let Some((d, n)) = stream().and_then(|s| s.nearest(Vec2::new(x, z))) else { return 0.0 };

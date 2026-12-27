@@ -72,6 +72,7 @@ Every program answers `--help` with its arguments, and refuses one it does not k
 | `cognition_league` | `cognition_league` | the league that makes the executor and Towers' captains better |
 | `cognition_runner` | `cognition_runner` | a game of tag between three SITL planes, with no window |
 | `mapbuild` | `visualization_mapbuild`, `-- NAME` | builds a real place's map pack |
+| `mapfar` | `visualization_mapbuild`, `--bin mapfar -- NAME` | fetches what stands beyond a place's square (kept in git) |
 | `sim001_ios_expect` | `teleoperation_ios_driver` | the acceptance tests of the iOS station, in the Simulator |
 | `tasks` | `sim001_tasks`, `-- docs\|console\|pack-docs` | the project's chores: every acceptance runner, then the manual |
 | `expectation` | `expectation`, `-- check expectations` | the spec tool |
@@ -84,6 +85,8 @@ Besides the Alpine Valley, the sim flies real places built from USGS lidar eleva
 cd domains/teleoperation/console && cargo run --release -- --station --map cypress   # builds the map pack the first time
 cargo run --release --bin sim001 -- --map berkeley                     # the sim alone
 ```
+
+Round Berkeley the far shore is there too: the Golden Gate Bridge, San Francisco, the Bay Bridge, Marin and the East Bay hills, where they really are.
 
 See [maps/README.md](maps/README.md) for the data, licenses and how to add a place.
 
@@ -108,7 +111,7 @@ On a Retina display, ray-tracing cost scales with pixel count. The 3D view there
 
 ## Flying
 
-The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
+The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. The Air65 II and the Seeker 3 on Betaflight survive most crashes: fly on, or turn them over with turtle mode (SC, or `F`). Press `R` to pick it back up at once and `V` to fit a fresh pack.
 
 | Key | Action |
 | --- | --- |
@@ -116,6 +119,7 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | Q/E | rudder (V-tail mix + differential thrust) |
 | Shift/Ctrl, 1-5, 0 | throttle up/down, preset 20-100%, cut |
 | M | flight mode: MANUAL / ANGLE (self-level) / ACRO (rate); on the Air65 II without a radio: ANGLE / HORIZON / ACRO |
+| F | turtle mode on the Air65 II and the Seeker 3 on Betaflight without a radio: turn it over after a crash |
 | L / X | low-high rates / differential thrust on-off |
 | C / Z | camera: line-of-sight from the pilot box, chase, FPV (nose cam, 20° up) / LOS auto-zoom |
 | O | sound on / off (`--mute` starts with it off) |

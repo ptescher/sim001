@@ -5,10 +5,14 @@
 //! Geometry in a pack is in metres north / east of *home* (the pilot box, which is also
 //! ArduPilot's home). Heights are metres above mean sea level.
 
+pub mod far;
 pub mod folders;
+mod town;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+pub use town::{PackBoat, PackBuilding, PackDock, Use, read_boats, read_buildings, read_docks, write_boats};
+pub use town::{PackSpot, read_spots, write_buildings, write_docks, write_spots};
 
 const EARTH_R: f64 = 6_378_137.0;
 
@@ -32,6 +36,38 @@ fn get<T: std::str::FromStr>(kv: &HashMap<String, String>, key: &str, file: &Pat
 /// The ground station's map of the place, in the pack.
 pub const CONSOLE_DIR: &str = "console";
 
+/// The `osm.ID=key=value` lines (more than one can be of the same ID).
+fn osm_tags(text: &str) -> Vec<(u64, String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (id, tag) = l.trim().strip_prefix("osm.")?.split_once('=')?;
+            let (key, value) = tag.split_once('=')?;
+            Some((id.trim().parse().ok()?, key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+/// A round piece of ground (metres north and east of home).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Circle {
+    pub north: f32,
+    pub east: f32,
+    pub radius: f32,
+}
+
+/// The `NAME.N=lat,lon,radius` lines.
+fn circles(text: &str, name: &str, geo: &Geo) -> Vec<Circle> {
+    text.lines()
+        .filter_map(|l| {
+            let (_, circle) = l.trim().strip_prefix(name)?.strip_prefix('.')?.split_once('=')?;
+            let v: Vec<f64> = circle.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let [lat, lon, radius] = v[..] else { return None };
+            let (north, east) = geo.to_ne(lat, lon);
+            Some(Circle { north: north as f32, east: east as f32, radius: radius as f32 })
+        })
+        .collect()
+}
+
 /// The hand-edited site description.
 #[derive(Clone, Debug)]
 pub struct MapConfig {
@@ -47,6 +83,13 @@ pub struct MapConfig {
     pub tree_min_m: f32,
     pub tree_max_m: f32,
     pub conifer_fraction: f32,
+    /// What OpenStreetMap has wrong or leaves out: `osm.ID=key=value` gives the way or relation ID
+    /// that tag.
+    pub osm_tags: Vec<(u64, String, String)>,
+    /// Where the shore is a wall of boulders (`rocks.N=lat,lon,radius`), and where low brush grows in
+    /// the grass (`brush.N=lat,lon,radius`).
+    pub rocks: Vec<Circle>,
+    pub brush: Vec<Circle>,
 }
 
 impl MapConfig {
@@ -56,6 +99,7 @@ impl MapConfig {
         let file = dir.join("map.txt");
         let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let kv = parse_kv(&text);
+        let geo = Geo { lat0: get(&kv, "home_lat", &file)?, lon0: get(&kv, "home_lon", &file)? };
         Ok(MapConfig {
             name: name.to_string(),
             title: kv.get("title").cloned().unwrap_or_else(|| name.to_string()),
@@ -68,6 +112,9 @@ impl MapConfig {
             tree_min_m: get(&kv, "tree_min_m", &file).unwrap_or(8.0),
             tree_max_m: get(&kv, "tree_max_m", &file).unwrap_or(20.0),
             conifer_fraction: get(&kv, "conifer_fraction", &file).unwrap_or(0.5),
+            osm_tags: osm_tags(&text),
+            rocks: circles(&text, "rocks", &geo),
+            brush: circles(&text, "brush", &geo),
             dir,
         })
     }
@@ -161,7 +208,8 @@ pub mod cover {
 
 /// The version of the packs: a pack of another one can't be read. Change it with what `mapbuild`
 /// writes, or how it makes it.
-const FORMAT: u32 = 1;
+/// 2: buildings that follow their outlines and have a use, docks and boats.
+const FORMAT: u32 = 2;
 
 /// The end of the stamp of a pack that `mapbuild` could not get everything for.
 pub const INCOMPLETE: &str = "-incomplete";
@@ -331,6 +379,23 @@ pub fn read_boxes(path: &Path) -> Vec<PackBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_can_put_openstreetmap_right() {
+        let text = "size_m=5000\nosm.12=building:levels=3\n# osm.13=building=no\nosm.12=building=hotel\n";
+        let tag = |k: &str, v: &str| (12, k.to_string(), v.to_string());
+        assert_eq!(osm_tags(text), [tag("building:levels", "3"), tag("building", "hotel")]);
+    }
+
+    #[test]
+    fn a_place_says_where_its_sea_wall_is() {
+        let geo = Geo { lat0: 37.0, lon0: -122.0 };
+        let text = "rocks.1=37.001,-122,250\n#rocks.2=1,2,3\nbrush.1=37,-122.001,90\nrocks.3=bad\n";
+        let r = circles(text, "rocks", &geo);
+        assert_eq!(r.len(), 1);
+        assert!((r[0].north - 111.0).abs() < 1.0 && r[0].east.abs() < 0.1 && r[0].radius == 250.0, "{r:?}");
+        assert!(circles(text, "brush", &geo)[0].east < -80.0);
+    }
 
     #[test]
     fn square_pixel_roundtrip() {

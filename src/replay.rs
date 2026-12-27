@@ -26,6 +26,8 @@ pub enum Input {
     Mode(FlightMode),
     /// The arm switch of a quadcopter on Betaflight, on or off.
     ArmSwitch(bool),
+    /// Its turtle mode switch, on or off.
+    TurtleSwitch(bool),
     /// High rates (true) or low.
     Rates(bool),
     /// Differential thrust on or off.
@@ -107,7 +109,7 @@ pub struct Recorder {
     /// The sim's reset count when this flight started: a reset (R, or the tests' driver)
     /// starts a new one.
     resets: u16,
-    /// The step at which the plane crashed, while it lies crashed: a rewind counts back from
+    /// The step at which the plane crashed, while it lies crashed or on its back: a rewind counts back from
     /// there, not from now (the time it lay on the ground is nothing to go back through).
     crashed_at: Option<u64>,
 }
@@ -154,7 +156,7 @@ impl Recorder {
         }
         self.step += 1;
         self.tape.end(self.step);
-        if core.state.phase != simulation_physics::Phase::Crashed {
+        if core.state.phase != simulation_physics::Phase::Crashed && !core.turned_over() {
             self.crashed_at = None;
         } else if self.crashed_at.is_none() {
             self.crashed_at = Some(self.step);

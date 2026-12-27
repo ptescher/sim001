@@ -75,6 +75,8 @@ pub struct Clouds {
     pub shadow_floor: f32,
     /// Changes the ray-march jitter every frame, for the anti-aliasing to average out.
     pub frame: u32,
+    /// The haze further off than this (m) is not in the clouds' shadow: it is lit all the way.
+    pub air_from: f32,
     /// The size of the picture the passes draw (pixels), which may be a corner of the textures.
     pub view_size: Vec2,
     /// Where the clouds had drifted to the frame before, for the resolve to find them there.
@@ -147,6 +149,8 @@ impl Default for Clouds {
             drift: Vec2::ZERO,
             shadow_floor: 0.3,
             frame: 0,
+            // Only a place with something beyond its own square shows that much air.
+            air_from: visualization_world::far::of_site().map_or(f32::MAX, |f| f.half),
             view_size: Vec2::ZERO,
             drift_prev: Vec2::ZERO,
             clip_from_world_prev: Mat4::IDENTITY,

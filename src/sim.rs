@@ -1,6 +1,6 @@
 //! Simulation core shared between the render thread and the ArduPilot bridge thread.
 
-use crate::{betaflight, betaflight_sitl, terrain};
+use crate::{betaflight, betaflight_sitl, surface, terrain};
 use bevy::math::Vec3;
 use recreation_games::pilot::Fbwa;
 use recreation_games::{Field, Kind, PILOTS, Radio, Session, Surroundings};
@@ -176,6 +176,9 @@ pub struct SimCore {
     /// A quadcopter on Betaflight: its arm switch, and whether it is armed.
     pub arm_switch: bool,
     pub armed: bool,
+    /// Its turtle mode switch, and whether it armed in turtle mode: the sticks turn it over.
+    pub turtle: bool,
+    pub flipping: bool,
     pub high_rates: bool,
     pub diff_thrust: bool,
     pub wind: WindSettings,
@@ -223,6 +226,8 @@ pub struct Snapshot {
     mode: FlightMode,
     arm_switch: bool,
     armed: bool,
+    turtle: bool,
+    flipping: bool,
     high_rates: bool,
     diff_thrust: bool,
     wind: WindSettings,
@@ -276,7 +281,7 @@ fn start(params: &AircraftParams) -> simulation_physics::Start {
     let mut start = terrain::start();
     if params.betaflight.is_some() {
         start.pos += bevy::math::Quat::from_rotation_y(start.heading) * Vec3::NEG_Z * 2.2;
-        start.pos.y = terrain::ground_height(start.pos.x, start.pos.z);
+        start.pos.y = surface::height(start.pos.x, start.pos.z);
     }
     start
 }
@@ -298,6 +303,8 @@ impl SimCore {
             mode: self.mode,
             arm_switch: self.arm_switch,
             armed: self.armed,
+            turtle: self.turtle,
+            flipping: self.flipping,
             high_rates: self.high_rates,
             diff_thrust: self.diff_thrust,
             wind: self.wind,
@@ -324,6 +331,8 @@ impl SimCore {
         self.mode = s.mode;
         self.arm_switch = s.arm_switch;
         self.armed = s.armed;
+        self.turtle = s.turtle;
+        self.flipping = s.flipping;
         self.high_rates = s.high_rates;
         self.diff_thrust = s.diff_thrust;
         self.wind = s.wind;
@@ -355,6 +364,7 @@ impl SimCore {
                 None => self.mode = *m,
             },
             Input::ArmSwitch(on) => self.set_arm_switch(*on),
+            Input::TurtleSwitch(on) => self.set_turtle_switch(*on),
             Input::Rates(high) => self.high_rates = *high,
             Input::DiffThrust(on) => self.diff_thrust = *on,
             Input::Wind(w) => self.wind = *w,
@@ -376,6 +386,8 @@ impl SimCore {
             mode: if params.betaflight.is_some() { FlightMode::Angle } else { FlightMode::Manual },
             arm_switch: false,
             armed: false,
+            turtle: false,
+            flipping: false,
             high_rates: true,
             diff_thrust: true,
             // The breeze of the field would carry a 25 g whoop away: it starts in still air.
@@ -484,7 +496,22 @@ impl SimCore {
         match &mut self.whoop_link {
             // The real Betaflight decides, and says so.
             Some(link) => link.blocked &= on,
-            None => self.armed = on && (self.armed || (!was && self.sticks.throttle < betaflight::CLOSED)),
+            None => {
+                let already = self.armed;
+                self.armed = on && (already || (!was && self.sticks.throttle < betaflight::CLOSED));
+                // The turtle switch counts as it arms, and not later.
+                self.flipping = self.armed && if already { self.flipping } else { self.turtle };
+            }
+        }
+    }
+
+    /// Move the turtle mode switch of a quadcopter on Betaflight. Like Betaflight, it disarms when the
+    /// switch goes off in turtle mode: the motors must not start the other way round by surprise.
+    pub fn set_turtle_switch(&mut self, on: bool) {
+        self.turtle = on;
+        // (The real Betaflight does so itself.)
+        if self.whoop_link.is_none() && !on && self.flipping {
+            (self.armed, self.flipping) = (false, false);
         }
     }
 
@@ -513,7 +540,7 @@ impl SimCore {
         self.launch_hold = 0.0;
         self.throttle_first = false;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
-        self.armed = false;
+        (self.armed, self.flipping) = (false, false);
         // The battery of a small quadcopter lasts minutes: each flight starts on a fresh one.
         if self.params.betaflight.is_some() {
             self.state.recharge();
@@ -528,11 +555,21 @@ impl SimCore {
         }
     }
 
-    /// The plane lies where it cannot fly from: crashed, or upside down on the ground.
-    fn is_down(&self) -> bool {
+    /// The plane lies on its back. A quadcopter on Betaflight does not arm on its side either.
+    pub fn turned_over(&self) -> bool {
         let s = &self.state;
-        let upside_down = s.on_ground && (s.rot * Vec3::Y).y < -0.3 && s.vel.length() < 0.5;
-        s.phase == Phase::Crashed || s.phase == Phase::Flying && upside_down
+        let most = if self.params.betaflight.is_some() { 0.5 } else { -0.3 };
+        s.phase == Phase::Flying && s.on_ground && (s.rot * Vec3::Y).y < most && s.vel.length() < 0.5
+    }
+
+    /// Its pilot can turn it over: turtle mode is Betaflight's, and it takes a battery.
+    fn can_turn_over(&self) -> bool {
+        self.params.betaflight.is_some() && self.state.used_mah < self.params.battery_capacity_mah
+    }
+
+    /// The plane lies where it cannot fly from: crashed, or on its back for good.
+    fn is_down(&self) -> bool {
+        self.state.phase == Phase::Crashed || self.turned_over() && !self.can_turn_over()
     }
 
     /// While the plane is down for good: the time (s) until the sim resets it.
@@ -571,6 +608,10 @@ impl SimCore {
             if !self.armed {
                 self.pid.betaflight = Default::default();
                 return ActuatorCommands::default();
+            }
+            if self.flipping {
+                self.pid.betaflight = Default::default();
+                return betaflight::turn_over(&self.params, st, &s);
             }
             return betaflight::fly(self.mode, bf, &self.params, st, &s, rate, &mut self.pid.betaflight, dt);
         }
@@ -1484,7 +1525,7 @@ mod tests {
         c.state.rot = bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
         run(&mut c, 2.0);
         let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
-        assert!(above > 0.02 && c.is_down(), "it lies on its battery: {above:.3} m");
+        assert!(above > 0.02 && c.turned_over(), "it lies on its battery: {above:.3} m");
     }
 
     /// The manual's first flight, in the field's breeze: off its feet at 60 % throttle, a lean, level
@@ -1711,14 +1752,72 @@ mod tests {
         assert_eq!(c.state.phase, Phase::Flying);
     }
 
-    /// A whoop on its back cannot arm or lift off: it comes back too.
-    #[test]
-    fn a_whoop_on_its_back_comes_back() {
-        let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 0);
+    /// A quadcopter on its back: dropped on it from 10 cm, and still.
+    fn on_its_back(name: &str) -> SimCore {
+        let mut c = SimCore::new((simulation_aircraft::find(name).unwrap().params)(), vec![], false, 0);
         run_on(&mut c, 1.0);
-        assert_eq!(c.reset_countdown(), None, "on its feet");
+        assert!(!c.turned_over(), "on its feet");
         c.state.rot *= bevy::math::Quat::from_rotation_z(PI);
         c.state.pos.y += 0.1;
+        run_on(&mut c, 2.0);
+        assert!(c.turned_over());
+        c
+    }
+
+    /// A whoop on its back waits for its pilot, who turns it over with turtle mode, any way the
+    /// stick can go. It disarms as the switch goes off, and then it flies again. No reset.
+    #[test]
+    fn turtle_mode_turns_a_quadcopter_over() {
+        for name in ["air65", "seeker3-betaflight"] {
+            for (roll, pitch) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.8, 0.8), (-0.8, 0.8)] {
+                let mut c = on_its_back(name);
+                run_on(&mut c, 60.0);
+                assert!(c.turned_over() && c.reset_countdown().is_none(), "it waits");
+                c.set_turtle_switch(true);
+                run_on(&mut c, 0.2);
+                assert!(!c.armed && c.last_cmd.out.iter().all(|&o| o == 0.0));
+                c.set_arm_switch(true);
+                c.sticks.throttle = 1.0;
+                run_on(&mut c, 0.5);
+                assert!(c.flipping && c.last_cmd.out.iter().all(|&o| o == 0.0), "the throttle does nothing");
+                c.sticks = Sticks { roll, pitch, ..Default::default() };
+                let mut over = 0.0;
+                while (c.state.rot * Vec3::Y).y < 0.2 && over < 3.0 {
+                    run_on(&mut c, 0.02);
+                    over += 0.02;
+                }
+                c.sticks = Sticks::default();
+                run_on(&mut c, 2.0);
+                let up = (c.state.rot * Vec3::Y).y;
+                assert!(up > 0.9 && c.state.on_ground, "{name}, stick {roll} {pitch}: {up:.2} up after {over:.2} s");
+                assert_eq!((c.state.phase, c.resets), (Phase::Flying, 0));
+                c.set_turtle_switch(false);
+                assert!(!c.armed && !c.flipping, "the arm switch has to go off and on");
+                c.set_arm_switch(false);
+                c.set_arm_switch(true);
+                c.sticks.throttle = 0.6;
+                run_on(&mut c, 1.0);
+                assert!(c.armed && !c.state.on_ground && c.state.vel.y > 0.5, "{name} flies again");
+            }
+        }
+    }
+
+    /// In the air the turtle switch does nothing: it counts as the whoop arms.
+    #[test]
+    fn the_turtle_switch_does_nothing_in_the_air() {
+        let mut c = whoop_in_the_air();
+        c.set_turtle_switch(true);
+        run(&mut c, 0.5);
+        assert!(c.armed && !c.flipping && c.last_cmd.out[..4].iter().all(|&o| o > 0.0));
+        c.set_turtle_switch(false);
+        assert!(c.armed);
+    }
+
+    /// With an empty battery it cannot turn over: it comes back by itself.
+    #[test]
+    fn a_whoop_on_its_back_with_an_empty_battery_comes_back() {
+        let mut c = on_its_back("air65");
+        c.state.used_mah = c.params.battery_capacity_mah;
         run_on(&mut c, 10.0);
         assert!(c.reset_countdown().is_some_and(|t| t < 12.0));
         run_on(&mut c, 14.0);
