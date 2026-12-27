@@ -39,6 +39,7 @@ Feature: Hand launch
     the same way. If the throttle is still open, close it first: the plane waits for that before it
     can fly again.
     Given the plane is crashed
+    And the takeoff steps are hidden
     When the reset countdown ends
     Then the plane is in hand
     And the takeoff steps are shown
