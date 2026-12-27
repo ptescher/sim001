@@ -24,6 +24,7 @@ pub mod lakeside;
 
 pub mod facade;
 pub mod farglow;
+pub mod farland;
 pub mod festive;
 pub mod field;
 pub mod foam;
@@ -241,6 +242,7 @@ impl Plugin for EnginePlugin {
         cards::cards_plugin(app);
         impostor::impostor_plugin(app);
         farglow::farglow_plugin(app);
+        farland::farland_plugin(app);
         snow::snow_plugin(app);
         rooftops::rooftops_plugin(app);
         shade::shade_plugin(app);

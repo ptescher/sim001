@@ -1,0 +1,13 @@
+# What stands beyond the map's square, seen from the park: San Francisco, the bridges, the islands
+# and the hills round the bay. Two squares of coarse ground, in metres north/east of home: a finer
+# one (40 m) with San Francisco, the Golden Gate and the Berkeley hills, and a wide one (100 m).
+# `cargo run --release -p visualization_mapbuild --bin mapfar -- berkeley` makes the rasters and
+# buildings.txt from these; landmarks.txt is written by hand. All of them are in git.
+near_centre_n=-3000
+near_centre_e=-5000
+near_size_m=32000
+near_px=800
+wide_centre_n=0
+wide_centre_e=0
+wide_size_m=80000
+wide_px=800
