@@ -71,7 +71,7 @@ pub mod vegetation;
 pub mod village;
 pub mod wildlife;
 
-pub use visualization_world::{environment, realsite, terrain};
+pub use visualization_world::{environment, realsite, surface, terrain};
 
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;

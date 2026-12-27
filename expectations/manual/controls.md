@@ -29,6 +29,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | F11 | Full screen |
 | G / T | Start a pylon race or a game of tag. The same key stops it. |
 | B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II and the Seeker 3 on Betaflight, without a radio, B arms and disarms. |
+| F | Turtle mode of the Air65 II and the Seeker 3 on Betaflight, without a radio |
 | J | Station: change between ArduPilot and Direct control |
 | Esc | Close help, the controller overlay or the calibration wizard |
 | Cmd+Q | Quit |
@@ -51,6 +52,7 @@ On macOS the sim reads the controller directly over USB or Bluetooth. It uses Mo
 | L / R | ArduPilot arm, ArduPilot mode |
 | HOME | Controller layout overlay |
 | D-pad up | Auto-zoom in the line-of-sight view |
+| D-pad right | Turtle mode of a quadcopter on Betaflight |
 
 ## RadioMaster TX15
 
@@ -88,10 +90,12 @@ The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the mo
 | --- | --- | --- |
 | CH5 (AUX1) | SA | Arms the whoop from 1700 to 2100 µs. The throttle must be closed. |
 | CH6 (AUX2) | SB | ANGLE from 900 to 1300 µs, HORIZON from 1300 to 1700 µs, and ACRO above 1700 µs |
-| CH7 (AUX3) | SC | Nothing in the sim (turtle mode on the real whoop) |
+| CH7 (AUX3) | SC | Turtle mode from 1700 to 2100 µs, when you arm the whoop: see [[Turning the whoop over after a crash]] |
 | CH8 (AUX4) | SD | The beeper from 1700 to 2100 µs: the HUD shows BEEPER |
 
-The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6` or `radio.ch8` of `controls.cfg`.
+In turtle mode the motors stop by themselves when the whoop is over. The simulated Betaflight has `crashflip_rate = 30` for this. Betaflight has 0 if you do not change it: the motors then push for as long as the stick is out, and the whoop can go on round to its back. To get the same on your real whoop, enter `set crashflip_rate = 30` and `save` in the CLI of Betaflight Configurator.
+
+The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6`, `radio.ch7` or `radio.ch8` of `controls.cfg`.
 
 The sim starts in the view from the pilot box. Press C twice for the FPV view. If you gave P2 to the view, you can turn it all the way up instead. P2 changes the view only when you turn it.
 

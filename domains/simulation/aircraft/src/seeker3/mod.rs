@@ -73,6 +73,7 @@ pub fn params() -> AircraftParams {
         contacts,
         contact_stiffness: 2500.0,
         contact_damping: 45.0,
+        survives: None,
         servo_rate: 600.0 * crate::t1s_ranger::geom::DEG,
         battery_cells: 4.0,
         battery_hv: false,
@@ -126,6 +127,8 @@ pub fn betaflight_params() -> AircraftParams {
     p.fuselage_cda = Vec3::new(0.005, 0.0085, 0.003);
     // Softer feet than the ArduPilot one's: it is easier to turn, and would shake itself over.
     (p.contact_stiffness, p.contact_damping) = (2000.0, 11.0);
+    // A carbon frame on grass: an estimate.
+    p.survives = Some(12.0);
     p.battery_capacity_mah = 850.0;
     p.battery_resistance = 0.035;
     p.flight_controller = false;

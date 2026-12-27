@@ -10450,6 +10450,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "image",
+ "simulation_aircraft",
  "simulation_physics",
  "visualization_mappack",
 ]

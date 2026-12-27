@@ -6,7 +6,7 @@
 //! contacts are), not a jump in speed, so an autopilot's accelerometers feel what happens to it.
 
 use crate::{Obstacle, Shape};
-use glam::Vec3;
+use glam::{Quat, Vec2, Vec3};
 
 /// Meeting the branches faster than this, square on (m/s), is a crash; so is the trunk.
 pub const BRANCHES_CRASH: f32 = 6.0;
@@ -29,6 +29,7 @@ pub fn obstacle(foot: Vec3, height: f32, conifer: bool) -> Obstacle {
 /// they swallow (1: all of it). By the aircraft's own mass, so that a whoop and a plane bounce alike.
 const BRANCHES_SPRING: f32 = 14.0;
 const TRUNK_SPRING: f32 = 40.0;
+const WALL_SPRING: f32 = 80.0;
 const DAMPING: f32 = 0.3;
 /// Twigs dragging along the airframe slow it by this much of its speed past them each second, and
 /// turn it by this much (rad/s² for each m/s²).
@@ -117,22 +118,65 @@ pub struct Push {
 }
 
 /// The push of the tree `o` on an aircraft at `pos` moving at `vel`, reaching `reach` m round it;
-/// or the speed (m/s) of a hit hard enough to be a crash.
-pub fn push(o: &Obstacle, pos: Vec3, vel: Vec3, reach: f32) -> Result<Push, f32> {
+/// or the speed (m/s) of a hit hard enough to be a crash (`survives`: the aircraft's own limit).
+pub fn push(o: &Obstacle, pos: Vec3, vel: Vec3, reach: f32, survives: Option<f32>) -> Result<Push, f32> {
     let mut all = Push::default();
     for t in touches(o, pos, reach) {
-        let inward = -vel.dot(t.out);
         let (spring, crash) = if t.trunk { (TRUNK_SPRING, TRUNK_CRASH) } else { (BRANCHES_SPRING, BRANCHES_CRASH) };
-        if inward > crash {
+        all.add(&t, vel, spring, survives.unwrap_or(crash))?;
+    }
+    Ok(all)
+}
+
+impl Push {
+    /// Against `t`, which springs back at `spring` (rad/s): or the speed of a hit faster than `most`.
+    fn add(&mut self, t: &Touch, vel: Vec3, spring: f32, most: f32) -> Result<(), f32> {
+        let inward = -vel.dot(t.out);
+        if inward > most {
             return Err(inward);
         }
         let along = vel + t.out * inward;
         let drag = -along * DRAG;
-        all.accel += t.out * (spring * spring * t.depth + 2.0 * DAMPING * spring * inward).max(0.0) + drag;
+        self.accel += t.out * (spring * spring * t.depth + 2.0 * DAMPING * spring * inward).max(0.0) + drag;
         // The twigs hold the side of the airframe that is in them.
-        all.turn += (-t.out).cross(drag) * TURN;
+        self.turn += (-t.out).cross(drag) * TURN;
+        Ok(())
     }
-    Ok(all)
+}
+
+/// The push of the wall of a building, for an aircraft that survives it at up to `most` (m/s).
+pub fn push_off_wall(o: &Obstacle, pos: Vec3, vel: Vec3, reach: f32, most: f32) -> Result<Push, f32> {
+    let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
+    let mut push = Push::default();
+    let far = o.radius + reach;
+    if side.length_squared() >= far * far {
+        return Ok(push);
+    }
+    let (out, gap) = match o.shape {
+        Shape::Block { half, yaw } => off_block(side, half, yaw),
+        _ => (side.normalize_or(Vec3::X), side.length() - o.radius),
+    };
+    if gap < reach {
+        push.add(&Touch { out, depth: reach - gap, trunk: false }, vel, WALL_SPRING, most)?;
+    }
+    Ok(push)
+}
+
+/// The way out of a box from `side` of its middle, and how far it is to its nearest wall (m; below 0
+/// inside).
+fn off_block(side: Vec3, half: Vec2, yaw: f32) -> (Vec3, f32) {
+    let turn = Quat::from_rotation_y(yaw);
+    let at = turn.inverse() * side;
+    let past = Vec2::new(at.x.abs() - half.x, at.z.abs() - half.y);
+    let beside = past.max(Vec2::ZERO);
+    let (way, gap) = if beside != Vec2::ZERO {
+        (beside.normalize(), beside.length())
+    } else if past.x > past.y {
+        (Vec2::X, past.x)
+    } else {
+        (Vec2::Y, past.y)
+    };
+    (turn * Vec3::new(way.x.copysign(at.x), 0.0, way.y.copysign(at.z)), gap)
 }
 
 #[cfg(test)]
@@ -186,12 +230,31 @@ mod tests {
 
     #[test]
     fn a_hard_hit_is_a_crash() {
-        let p = air65::params();
+        let p = t1s_ranger::params();
         for o in [spruce(), aspen()] {
             let mut s = flying(&p, Vec3::new(4.0, 9.0, 0.0), Vec3::new(-10.0, 0.0, 0.0));
             fly(&p, &mut s, o, 0.5);
             assert_eq!(s.phase, Phase::Crashed);
             assert!(s.crash_reason.starts_with("Hit a tree"), "{}", s.crash_reason);
+        }
+    }
+
+    /// The whoop survives that hit, and the trunk: it falls out of the tree on the side it came from.
+    #[test]
+    fn a_whoop_survives_a_hard_hit() {
+        let p = air65::params();
+        for (o, from, speed) in [
+            (spruce(), Vec3::new(4.0, 9.0, 0.0), 14.0),
+            (aspen(), Vec3::new(4.0, 9.0, 0.0), 14.0),
+            (aspen(), Vec3::new(1.0, 2.5, 0.0), 10.0),
+        ] {
+            let mut s = flying(&p, from, Vec3::X * -speed);
+            let (away, _) = fly(&p, &mut s, o, 0.8);
+            assert_eq!(s.phase, Phase::Flying, "{:?} at {speed}: {}", o.shape, s.crash_reason);
+            assert!(away > 0.2 && s.pos.x > 0.0, "{:?} at {speed}: back at {away:.1} m/s, {}", o.shape, s.pos);
+            let mut s = flying(&p, from, Vec3::X * -20.0);
+            fly(&p, &mut s, o, 0.8);
+            assert_eq!(s.phase, Phase::Crashed, "{:?} at 20", o.shape);
         }
     }
 
@@ -230,6 +293,8 @@ mod tests {
     #[test]
     fn the_trunk_is_harder_than_the_branches() {
         let p = air65::params();
+        // (The limits of an airframe that is not a whoop's.)
+        let p = AircraftParams { survives: None, ..p };
         let mut s = flying(&p, Vec3::new(1.0, 2.5, 0.0), Vec3::new(-5.0, 0.0, 0.0));
         fly(&p, &mut s, aspen(), 0.4);
         assert_eq!(s.phase, Phase::Crashed, "5 m/s into the bare trunk");

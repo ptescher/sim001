@@ -111,7 +111,7 @@ On a Retina display, ray-tracing cost scales with pixel count. The 3D view there
 
 ## Flying
 
-The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
+The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. The Air65 II and the Seeker 3 on Betaflight survive most crashes: fly on, or turn them over with turtle mode (SC, or `F`). Press `R` to pick it back up at once and `V` to fit a fresh pack.
 
 | Key | Action |
 | --- | --- |
@@ -119,6 +119,7 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | Q/E | rudder (V-tail mix + differential thrust) |
 | Shift/Ctrl, 1-5, 0 | throttle up/down, preset 20-100%, cut |
 | M | flight mode: MANUAL / ANGLE (self-level) / ACRO (rate); on the Air65 II without a radio: ANGLE / HORIZON / ACRO |
+| F | turtle mode on the Air65 II and the Seeker 3 on Betaflight without a radio: turn it over after a crash |
 | L / X | low-high rates / differential thrust on-off |
 | C / Z | camera: line-of-sight from the pilot box, chase, FPV (nose cam, 20° up) / LOS auto-zoom |
 | O | sound on / off (`--mute` starts with it off) |
