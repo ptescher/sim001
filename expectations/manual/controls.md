@@ -18,6 +18,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | X | Differential thrust on and off |
 | C | Camera: line of sight, chase, FPV |
 | Z | Auto-zoom in the line-of-sight view |
+| O | Sound on and off |
 | [ and ], comma and full stop, / | Wind speed, wind direction, turbulence |
 | F5 / F6 | Render resolution down and up |
 | P | Pause |

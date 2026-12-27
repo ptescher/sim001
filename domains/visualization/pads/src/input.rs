@@ -59,6 +59,8 @@ pub enum Action {
     ApMode,
     Recharge,
     Zoom,
+    /// The sound on or off.
+    Sound,
     ToggleProfile,
     /// ArduPilot mode: switch between ArduPilot flying the plane and the sticks flying it
     /// directly through the sim's own flight modes.
@@ -546,6 +548,7 @@ pub fn read_input(
         (KeyCode::KeyJ, Action::ControlSource),
         (KeyCode::KeyV, Action::Recharge),
         (KeyCode::KeyZ, Action::Zoom),
+        (KeyCode::KeyO, Action::Sound),
         (KeyCode::Escape, Action::Dismiss),
         (KeyCode::KeyG, Action::Race),
         (KeyCode::KeyT, Action::Tag),

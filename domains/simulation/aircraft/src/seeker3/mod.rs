@@ -52,6 +52,9 @@ pub fn params() -> AircraftParams {
             reaction: if ccw { -0.008 } else { 0.008 },
             rotor_inertia: 0.0,
             tip_speed: 180.0,
+            // 4000 KV * 15.2 V * ~0.75 loaded.
+            full_rps: 760.0,
+            blades: 3,
         })
         .collect();
     // Feet under the motors: it sits level on a pad.

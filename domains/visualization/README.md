@@ -19,6 +19,7 @@ photos (see [Looking like a photo](#looking-like-a-photo)).
 | `visualization_world` | [world/](world) | The place: ground heights, water, trees and buildings, for the procedural Alpine Valley or a real place from a map pack. The physics flies over it too, so it has no renderer in it (only `glam`) |
 | `visualization_mapbuild` | [mapbuild/](mapbuild) | `mapbuild`: builds a real place's map pack from USGS lidar and imagery and OSM. |
 | `visualization_engine` | [engine/](engine) | The Bevy view: terrain, forest, grass, water, clouds, sky and haze, the winter village's holiday lights (`festive`), the planes, the cameras (line of sight, chase, nose), the loading screen, and pictures from set views (`capture`). `EnginePlugin`, then fill in `Scene` before `EngineSet::Draw` |
+| `visualization_sound` | [sound/](sound) | What the view sounds like: propellers (at the real rate of their blades, with Doppler), wind, crashes and beeps, all synthesized from the same `Scene`, with no sound files. `SoundPlugin`, beside `EnginePlugin`. `cargo run --release -p visualization_sound --example flyby -- flyby.wav` writes a sample |
 | `visualization_telemetry` | [telemetry/](telemetry) | A real plane's MAVLink (`HOME_POSITION`, `GLOBAL_POSITION_INT`, `ATTITUDE`) turned into where the view draws it. No Bevy, so it runs in tests. The acceptance test of [Watching a real plane](../../expectations/05-visualization) runs here |
 | `visualization_viewer` | [viewer/](viewer) | `sim001_view`: the engine and the telemetry together, in a window |
 

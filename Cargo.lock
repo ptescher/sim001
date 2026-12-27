@@ -8132,6 +8132,7 @@ dependencies = [
  "visualization_battlefield",
  "visualization_engine",
  "visualization_pads",
+ "visualization_sound",
  "visualization_world",
 ]
 
@@ -8884,6 +8885,7 @@ dependencies = [
  "visualization_battlefield",
  "visualization_engine",
  "visualization_pads",
+ "visualization_sound",
 ]
 
 [[package]]
@@ -10402,6 +10404,15 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
+]
+
+[[package]]
+name = "visualization_sound"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "simulation_aircraft",
+ "visualization_engine",
 ]
 
 [[package]]
