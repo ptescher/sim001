@@ -22,7 +22,7 @@ cd domains/teleoperation/console && cargo run --release -- --station
 This one command brings up the whole simulator station. It runs every prerequisite first, in the terminal, and stops with a clear message if one fails:
 
 1. **Builds the sim** (`cargo build --release` in the repo root; a no-op when it's up to date). `--no-build` skips it.
-2. **Exports the terrain map** to `domains/teleoperation/console/assets/` if it's missing (about 8 s).
+2. **Exports the terrain map** to `assets/maps/valley/` in the repo root, if it's missing or the terrain has changed (about 8 s).
 3. **Starts Docker Desktop** if the daemon isn't running. With a native ArduPlane (`ardupilot/build_native.sh`, or an app bundle) it skips steps 3 to 5's Docker work and starts one ArduPlane process per plane instead (yours on tcp:5760, one for each computer pilot), stopped when the console closes.
 4. **Builds the ArduPlane SITL image** from `ardupilot/Dockerfile`. The first time takes about 15 minutes. After that the build is cached, takes seconds, and picks up changes to `t1s.parm`.
 5. **Starts the SITL container**, or reboots it if it's already running, so ArduPilot starts together with the new sim. A container from an older image is replaced so new parameters take effect. ArduPilot's flight logs (`.BIN`, one per boot) are kept in `logs/sitl/` in the repo. Open them in [UAV Log Viewer](https://plot.ardupilot.org) or MAVExplorer.
@@ -62,8 +62,8 @@ To use the feed without `--station`, run the sim with `--ardupilot --feed` and t
 ## Run
 
 ```bash
-# once: export the map + height grid from the sim (about 8 s, writes domains/teleoperation/console/assets/)
-cargo run --release -- --export-map domains/teleoperation/console/assets
+# once: export the map + height grid from the sim (about 8 s, writes assets/maps/valley/)
+cargo run --release -- --export-map assets/maps/valley
 
 # the usual stack
 cargo run --release -- --ardupilot      # sim as physics backend
@@ -80,7 +80,7 @@ Options:
 
 - `--connect ADDR`: any rust-mavlink address. The default is `tcpout:127.0.0.1:5760`. Use `udpin:0.0.0.0:14550` for MAVProxy `--out`. SITL's port 5760 takes one client, so close QGroundControl first or give it another port.
 - `--origin LAT,LON,ALT`: SITL's `--home`, which is the sim's pilot box. Map positions are metres from this point. The default matches `ardupilot/start.sh`.
-- `--assets DIR`: where the exported map lives (default `domains/teleoperation/console/assets`). Without it the map falls back to a 100 m grid.
+- `--assets DIR`: where the exported map lives (default `assets/maps/<place>` in the repo root). Without it the map falls back to a 100 m grid.
 - `--no-radio`: with `--station`, connect to ArduPilot directly. Without it the console takes all its telemetry from the sim's TX15 stand-in on port 5750, which relays ArduPilot's MAVLink at the speed of a telemetry link and adds the other aircraft that the plane's radios hear. They show on the tactical map as cyan planes, dim when they have been quiet. See [domains/communication](../../communication/README.md).
 - `--station`, `--layout single`, `--raytrace`: see above. `--sensor` opens the feed window and `--feed HOST:PORT` sets the feed address.
 - `--expect [SUITE] [--docs DIR]`: runs the acceptance tests in `expectations/` against the console and exits. The driver sends real mouse events into the console window (to where each button is painted) and reads the state back, so it needs a vehicle: use `--station --expect`. With `--docs`, it writes the manual with screenshots (macOS `screencapture`, which needs the Screen Recording permission) and merges the results with the sim's. Tests that need the mission file, terrain check, survey grid, measuring or the sim window stay "not supported yet".

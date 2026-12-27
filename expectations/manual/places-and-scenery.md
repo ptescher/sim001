@@ -59,7 +59,7 @@ Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:
 - `cypress`: Cypress Island Airfield, WA
 - `berkeley`: the Park at the Berkeley Waterfront, CA
 
-Choose one with `--map NAME`. In the station, `cd domains/teleoperation/console && cargo run --release -- --station --map cypress` builds the map pack the first time. The station then starts ArduPilot with home at the pilot box of that place, and the tactical map shows its aerial photo. In `sim001_view`, use `--map NAME` so the scenery matches the real field. See [[Watching a real plane]].
+Choose one with `--map NAME`. In the station, `cd domains/teleoperation/console && cargo run --release -- --station --map cypress` downloads the place, if [[The launcher]] has not done it yet. The station then starts ArduPilot with home at the pilot box of that place, and the tactical map shows its aerial photo. In `sim001_view`, use `--map NAME` so the scenery matches the real field. See [[Watching a real plane]].
 
 To add a place, see `maps/README.md` in the repository. It has the data, the licenses and the steps.
 

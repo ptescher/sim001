@@ -17,6 +17,6 @@ Find your problem in the first column.
 | The plane will not throw | Hold the throttle above 55 %, or press Space. During a pause (P), the plane waits. |
 | I crashed | The sim resets the plane after 20 seconds. To start again immediately, press R. Press V to fit a fresh battery. |
 | The mission does nothing in AUTO | Press UPLOAD first, and arm the plane. A hand launch waits for your throw: see [[Takeoff and return]]. |
-| A map or a place is missing | Run the station with `--map NAME`: it builds the map pack the first time. |
+| CYPRESS or BERKELEY says *NOT DOWNLOADED* | The launcher downloads the real places from public servers when it starts, and a server did not answer. Pick the place and click LAUNCH to try again. What is there already is not downloaded twice. See [[Downloading the real places]]. |
 
 If your problem is not here, look in the glossary for the word, or press H in the sim for the keys.

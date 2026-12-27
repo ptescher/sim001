@@ -59,7 +59,7 @@ pub fn ports() -> Ports {
 
 /// The map pack's metadata (home position etc.), if `name` has been built.
 pub fn pack_meta(name: &str) -> Option<visualization_mappack::PackMeta> {
-    visualization_mappack::PackMeta::read(&repo_root().join("maps").join(name).join("build")).ok()
+    visualization_mappack::PackMeta::read(&visualization_mappack::folders::pack_dir(name)).ok()
 }
 
 /// Repository root (the sim's crate), three levels above this crate (domains/teleoperation/console).
@@ -69,6 +69,15 @@ pub fn repo_root() -> PathBuf {
         return PathBuf::from(home);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// The tactical map of a place: a real place's is in its pack, and the Alpine Valley's is exported
+/// under the resources, so that it is the same folder from cargo, from the launcher and in a bundle.
+pub fn map_dir(root: &Path, map: Option<&str>) -> PathBuf {
+    match map {
+        Some(name) => visualization_mappack::folders::console_dir(name),
+        None => root.join("assets/maps/valley"),
+    }
 }
 
 /// Where the sim's working files go (controls.cfg, flight logs): the checkout, or the user's data folder in an app bundle.
@@ -389,31 +398,31 @@ pub fn prepare(opts: &Options, assets: &Path) -> Result<(), String> {
 
     if let Some(name) = &opts.map {
         step(2, total, &format!("map pack for {name}"));
-        if pack_meta(name).is_some() && assets.join("terrain_map.txt").exists() {
-            println!("  maps/{name}/build (present)");
-        } else {
-            // Downloads USGS lidar + NAIP photos + OSM (a few minutes the first time).
-            println!(
-                "  building maps/{name} (USGS 3DEP lidar, NAIP photos, OpenStreetMap): a few minutes the first time"
-            );
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            run(
-                Command::new(cargo)
-                    .args(["run", "--release", "-p", "visualization_mapbuild", "--", name])
-                    .current_dir(&root),
-                "building the map pack",
-            )?;
+        // Downloads USGS lidar + NAIP photos + OSM the first time (a few minutes), unless the
+        // launcher has.
+        let mut build = match std::env::var_os("SIM001_BIN") {
+            Some(bin) => Command::new(PathBuf::from(bin).join(if cfg!(windows) { "mapbuild.exe" } else { "mapbuild" })),
+            None => {
+                let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+                c.args(["run", "--release", "-p", "visualization_mapbuild", "--"]);
+                c
+            }
+        };
+        let made = run(build.arg(name).arg("--if-changed").current_dir(&root), "building the map pack");
+        if let Err(e) = made {
+            use visualization_mappack::{PackState, folders, pack_state};
+            if pack_state(&root.join("maps"), name, &folders::pack_dir(name)) == PackState::Missing {
+                return Err(e);
+            }
+            println!("  {e}: flying the pack there is");
         }
     } else {
         step(2, total, "terrain map for the tactical display");
-        if assets.join("terrain_map.png").exists() && assets.join("terrain_map.txt").exists() {
-            println!("  {} (present)", assets.display());
-        } else {
-            run(
-                Command::new(sim_binary()).arg("--export-map").arg(assets).current_dir(&root),
-                "exporting the terrain map",
-            )?;
-        }
+        // The sim leaves a map of today's terrain as it is.
+        run(
+            Command::new(sim_binary()).arg("--export-map").arg(assets).arg("--if-changed").current_dir(&root),
+            "exporting the terrain map",
+        )?;
     }
 
     let native = native_arduplane();
@@ -701,6 +710,13 @@ pub fn exit(code: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_place_has_its_map_in_one_folder() {
+        let home = Path::new("/home");
+        assert_eq!(map_dir(home, None), home.join("assets/maps/valley"));
+        assert_eq!(map_dir(home, Some("cypress")), visualization_mappack::folders::pack_dir("cypress").join("console"));
+    }
 
     /// Your autopilot talks to the console on tcp:5760. Each computer pilot's is an instance of
     /// its own (so its physics port is 9002 + 10·N), publishes no port, and logs on its own.

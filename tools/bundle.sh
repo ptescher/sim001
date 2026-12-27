@@ -82,33 +82,30 @@ mkdir -p "$RES/betaflight"; cp -R betaflight/. "$RES/betaflight/"
 
 echo "== resources: maps, ArduPilot's files, docs, terrain map"
 mkdir -p "$RES/maps"
+# The packs of the real places are not in the bundle: the launcher downloads them (mapbuild).
 for m in maps/*/; do
   n=$(basename "$m")
   mkdir -p "$RES/maps/$n"
   cp "$m"map.txt "$m"preview.jpg "$RES/maps/$n/" 2>/dev/null || true
-  # The built pack, without the download cache.
-  [ -d "$m/build" ] && rsync -a --exclude cache "$m/build" "$RES/maps/$n/"
 done
 cp maps/README.md "$RES/maps/" 2>/dev/null || true
 mkdir -p "$RES/ardupilot"; find ardupilot -maxdepth 1 -type f -exec cp {} "$RES/ardupilot/" \;
 rsync -a --exclude results docs/ "$RES/docs/"
-mkdir -p "$RES/assets"
-# The real places' maps (mapbuild); the Alpine Valley's is exported below.
-[ ! -d domains/teleoperation/console/assets ] || rsync -a --exclude '/terrain_*' domains/teleoperation/console/assets/ "$RES/assets/"
 # The maps drawn from the 3D world: the station's Alpine Valley, and the three places of Towers. They are
 # exported afresh, straight into the bundle: the checkout keeps the ones it has when the terrain
 # changes, and the installed app must not write into itself.
 echo "== exporting the maps"
-T="$ROOT/$RES/domains/teleoperation/command/assets"
-mkdir -p "$T/alpine" "$T/alpine-winter"
+M="$ROOT/$RES/assets/maps"
+T="$M/towers"
+mkdir -p "$M/valley" "$T/valley" "$T/alpine" "$T/alpine-winter"
 pids=""
-"$SIM" --export-map "$ROOT/$RES/assets" & pids="$pids $!"
+"$SIM" --export-map "$M/valley" & pids="$pids $!"
 VIEW=target/release/towers_view$exe
-"$VIEW" --export-map "$T" & pids="$pids $!"
+"$VIEW" --export-map "$T/valley" & pids="$pids $!"
 "$VIEW" --export-map "$T/alpine" --place alpine & pids="$pids $!"
 "$VIEW" --export-map "$T/alpine-winter" --place alpine-winter & pids="$pids $!"
 for p in $pids; do wait "$p"; done
-for d in "$RES/assets" "$T" "$T/alpine" "$T/alpine-winter"; do
+for d in "$M/valley" "$T/valley" "$T/alpine" "$T/alpine-winter"; do
   for f in terrain_map.png terrain_map.txt terrain_height.bin; do
     [ -s "$d/$f" ] || { echo "the map export left no $d/$f" >&2; exit 1; }
   done

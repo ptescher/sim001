@@ -67,6 +67,12 @@ Vocabulary:
     Shows: open: the log has slid up over the lower part of the LAUNCH screen
     Shows: closed: the log is one line at the bottom of the window, LOG ▴ and the state of the program
 
+  # The packs of CYPRESS and BERKELEY, which the launcher downloads.
+  State: the real places are missing | downloading | ready
+    Shows: missing: under the pictures of CYPRESS and BERKELEY it says NOT DOWNLOADED
+    Shows: downloading: under the pictures of CYPRESS and BERKELEY it says DOWNLOADING
+    Shows: ready: under the pictures of CYPRESS and BERKELEY there is only the name
+
   # The program that the launcher started, as the log shows it: its name, its state, and its
   # command line in the first line of the log.
   State: the program in the log is nothing | the simulator | the ground station | the Towers game | the radio wizard | the manual build
@@ -116,6 +122,8 @@ Vocabulary:
     Shows: missing: the controller line says "No controls.cfg"
     Shows: mapped: the controller line says "controls.cfg maps" and the number of channels
 
+  Event: the launcher starts
+    Say: start the launcher
   Event: the pilot launches
     Say: click LAUNCH
   Event: the pilot stops the program
@@ -145,6 +153,7 @@ Vocabulary:
     And the launch button is LAUNCH
     And the log is closed
     And the controls file is missing
+    And the real places are ready
 
 Background:
   Given the launcher has just opened

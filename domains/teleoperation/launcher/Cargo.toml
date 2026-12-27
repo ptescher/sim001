@@ -13,6 +13,8 @@ hidapi = "2"
 illustration_theme = { path = "../../illustration/theme" }
 # The pictures of the places (no renderer in it).
 visualization_world = { path = "../../visualization/world" }
+# Which real places have been downloaded.
+visualization_mappack = { path = "../../visualization/mappack" }
 # The debug log: the files the console and ArduPlane write, read here (the same code the console writes them with).
 teleoperation_core = { path = "../core" }
 # Acceptance tests (`--expect`): see github.com/ptescher/expectation and expectations/10-launcher.

@@ -57,7 +57,7 @@ sim001_gcs [options]
                      USB serial set to LUA and the t1sfc script running): the sticks, the telemetry and
                      the console's MAVLink all go through the radio
   --origin LAT,LON[,ALT]  SITL --home = the sim's pilot box (default matches ardupilot/start.sh)
-  --assets DIR       output of `sim001 --export-map` (default domains/teleoperation/console/assets)
+  --assets DIR       output of `sim001 --export-map` (default assets/maps/PLACE)
   --expect [SUITE]   run the acceptance tests in SUITE (default ../../../expectations) against this console
                      by clicking it, and exit; needs a vehicle, so use it with --station
   --only TEXT        with --expect: run only the tests whose title contains TEXT
@@ -83,11 +83,8 @@ fn main() {
     });
     let map = arg("--map");
     let mut origin = arg("--origin").and_then(|s| Origin::parse(&s)).unwrap_or(Origin::SITL_DEFAULT);
-    // A real place's map lives in domains/teleoperation/console/assets/<name>; the Alpine Valley's in domains/teleoperation/console/assets.
-    let assets = arg("--assets").map(PathBuf::from).unwrap_or_else(|| match &map {
-        Some(m) => default_assets().join(m),
-        None => default_assets(),
-    });
+    let assets =
+        arg("--assets").map(PathBuf::from).unwrap_or_else(|| station::map_dir(&station::repo_root(), map.as_deref()));
     let layout_mode = if arg("--layout").as_deref() == Some("single") { Mode::Single } else { Mode::Auto };
     // The tests' TX15 is the console's own, on the flight computer's serial line.
     let hosted = (radio_port.is_some() && flag("--expect") && arg("--tx15-serial").is_none()).then(|| {
@@ -145,7 +142,7 @@ fn main() {
     match &terrain {
         Some(t) => println!("terrain map {} ({:.0} m square)", t.png.display(), t.size_m),
         None => println!(
-            "no terrain map in {} (run `cargo run --release -- --export-map domains/teleoperation/console/assets` in the sim)",
+            "no terrain map in {} (run `cargo run --release -- --export-map assets/maps/valley` in the sim)",
             assets.display()
         ),
     }
@@ -287,13 +284,4 @@ fn window_options(title: &'static str, bounds: Bounds<gpui::Pixels>, min: (f32, 
         focus: true,
         ..Default::default()
     }
-}
-
-/// `domains/teleoperation/console/assets` whether run from the repo root or from the console's directory.
-fn default_assets() -> PathBuf {
-    if let Some(home) = std::env::var_os("SIM001_HOME") {
-        return PathBuf::from(home).join("assets");
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-    if manifest.exists() { manifest } else { PathBuf::from("domains/teleoperation/console/assets") }
 }

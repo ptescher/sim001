@@ -1,8 +1,11 @@
 //! Real-world map packs: `maps/<name>/map.txt` (hand-edited site config) and
-//! `maps/<name>/build/` (made by `domains/visualization/mapbuild` from USGS lidar, NAIP imagery and OSM).
+//! the pack, in the user's data folder (see [`folders`]), made by `domains/visualization/mapbuild` from
+//! USGS lidar, NAIP imagery and OSM.
 //!
 //! Geometry in a pack is in metres north / east of *home* (the pilot box, which is also
 //! ArduPilot's home). Heights are metres above mean sea level.
+
+pub mod folders;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,10 +67,6 @@ impl MapConfig {
             conifer_fraction: get(&kv, "conifer_fraction", &file).unwrap_or(0.5),
             dir,
         })
-    }
-
-    pub fn build_dir(&self) -> PathBuf {
-        self.dir.join("build")
     }
 
     pub fn geo(&self) -> Geo {
@@ -157,7 +156,44 @@ pub mod cover {
     pub const BUILDING: u8 = 4;
 }
 
-/// What `domains/visualization/mapbuild` wrote, in `build/pack.txt`.
+/// The version of the packs: a pack of another one can't be read. Change it with what `mapbuild`
+/// writes, or how it makes it.
+const FORMAT: u32 = 1;
+
+/// The end of the stamp of a pack that `mapbuild` could not get everything for.
+pub const INCOMPLETE: &str = "-incomplete";
+
+/// What the pack of a place is made from: the version of the packs, and its `map.txt`.
+pub fn source_stamp(maps_dir: &Path, name: &str) -> std::io::Result<String> {
+    let text = std::fs::read(maps_dir.join(name).join("map.txt"))?;
+    // FNV-1a.
+    let hash = text.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    Ok(format!("f{FORMAT}-{hash:016x}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackState {
+    /// There is none that can be flown.
+    Missing,
+    /// It can be flown, but `mapbuild` would make another now.
+    Old,
+    Current,
+}
+
+/// The state of the pack in `pack` of the place `maps_dir/name`.
+pub fn pack_state(maps_dir: &Path, name: &str, pack: &Path) -> PackState {
+    let text = std::fs::read_to_string(pack.join(PackMeta::FILE)).unwrap_or_default();
+    let made_from = parse_kv(&text).remove("source").unwrap_or_default();
+    if source_stamp(maps_dir, name).is_ok_and(|s| s == made_from) {
+        PackState::Current
+    } else if made_from.starts_with(&format!("f{FORMAT}-")) {
+        PackState::Old
+    } else {
+        PackState::Missing
+    }
+}
+
+/// What `domains/visualization/mapbuild` wrote, in `pack.txt`.
 #[derive(Clone, Debug)]
 pub struct PackMeta {
     pub title: String,
@@ -173,6 +209,8 @@ pub struct PackMeta {
     /// `ortho_core.jpg`: the higher-resolution photo around home.
     pub core: Square,
     pub credits: String,
+    /// What it was made from (see [`source_stamp`]).
+    pub source: String,
 }
 
 impl PackMeta {
@@ -186,7 +224,7 @@ impl PackMeta {
         self.height.write(&mut s, "height");
         self.wide.write(&mut s, "wide");
         self.core.write(&mut s, "core");
-        s.push_str(&format!("credits={}\n", self.credits));
+        s.push_str(&format!("credits={}\nsource={}\n", self.credits, self.source));
         std::fs::write(dir.join(Self::FILE), s)
     }
 
@@ -204,6 +242,7 @@ impl PackMeta {
             wide: Square::read(&kv, "wide", &file)?,
             core: Square::read(&kv, "core", &file)?,
             credits: kv.get("credits").cloned().unwrap_or_default(),
+            source: kv.get("source").cloned().unwrap_or_default(),
         })
     }
 }
@@ -318,5 +357,32 @@ mod tests {
         write_boxes(&dir.join("b.txt"), &boxes).unwrap();
         assert_eq!(read_boxes(&dir.join("b.txt")), boxes);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_pack_is_current_until_its_map_or_the_format_changes() {
+        let root = std::env::temp_dir().join(format!("sim001_pack_state_{}", std::process::id()));
+        let (maps, pack) = (root.join("maps"), root.join("pack"));
+        std::fs::create_dir_all(maps.join("field")).unwrap();
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(maps.join("field/map.txt"), "size_m=5000").unwrap();
+        let state = || pack_state(&maps, "field", &pack);
+        let made = |source: &str| std::fs::write(pack.join(PackMeta::FILE), format!("source={source}\n")).unwrap();
+        assert_eq!(state(), PackState::Missing);
+        let source = source_stamp(&maps, "field").unwrap();
+        made(&source);
+        assert_eq!(state(), PackState::Current);
+        // OpenStreetMap was down: it can be flown, and is made again when there is a chance.
+        made(&format!("{source}{INCOMPLETE}"));
+        assert_eq!(state(), PackState::Old);
+        made(&source);
+        std::fs::write(maps.join("field/map.txt"), "size_m=6000").unwrap();
+        assert_eq!(state(), PackState::Old);
+        // Another format can't be read, nor one from before packs had a stamp.
+        made("f0-1234");
+        assert_eq!(state(), PackState::Missing);
+        std::fs::write(pack.join(PackMeta::FILE), "title=Field\n").unwrap();
+        assert_eq!(state(), PackState::Missing);
+        std::fs::remove_dir_all(root).ok();
     }
 }

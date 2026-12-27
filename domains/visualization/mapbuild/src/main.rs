@@ -1,19 +1,23 @@
-//! Builds a real-world map pack for sim001.
+//! Builds real-world map packs for sim001.
 //!
-//!   cargo run --release -p visualization_mapbuild -- cypress
+//!   cargo run --release -p visualization_mapbuild -- cypress [berkeley ...] [--if-changed]
 //!
 //! Reads `maps/<name>/map.txt`, downloads USGS 3DEP lidar elevation, USGS NAIP imagery (colour
-//! and near-infrared) and OpenStreetMap runways/buildings, and writes `maps/<name>/build/`:
+//! and near-infrared) and OpenStreetMap runways/buildings, and writes the pack in the
+//! user's data folder (`visualization_mappack::folders`):
 //! `height.f32`, `ortho_wide.jpg`, `ortho_core.jpg`, `landcover.png`, `trees.bin`,
 //! `buildings.txt`, `runway.txt`, `pack.txt`, plus the ground station's map in
-//! `domains/teleoperation/console/assets/<name>/`. Trees are grown where the photo shows canopy.
+//! `console/`. Trees are grown where the photo shows canopy. What it downloads is kept in the user's
+//! cache folder. With `--if-changed` it leaves a pack that is up to date as it is.
 
 mod fetch;
 
 use fetch::{Mosaic, Request};
 use image::{GrayImage, RgbImage};
 use std::path::{Path, PathBuf};
-use visualization_mappack::{self as mappack, MapConfig, PackBox, PackMeta, PackTree, Square, cover};
+use visualization_mappack::{
+    self as mappack, MapConfig, PackBox, PackMeta, PackState, PackTree, Square, cover, folders,
+};
 
 /// Elevation grid spacing, wide photo and core photo resolutions (m/px), core size (m).
 const HEIGHT_M: f32 = 2.0;
@@ -25,23 +29,70 @@ const MAX_TREES: usize = 60_000;
 
 fn main() {
     let args = cli::args(&cli::doc(include_str!("main.rs")));
-    let Some(name) = args.get(1) else {
-        eprintln!("usage: mapbuild <map name>   (a directory in maps/ with a map.txt)");
+    let names: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).collect();
+    if names.is_empty() {
+        eprintln!("usage: mapbuild <map name>... [--if-changed]   (directories in maps/ with a map.txt)");
         std::process::exit(2);
-    };
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().expect("repo root");
-    if let Err(e) = build(&root, name) {
-        eprintln!("mapbuild: {e}");
+    }
+    // In an app bundle the launcher says where the resources are (SIM001_HOME).
+    let maps = std::env::var_os("SIM001_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .join("maps");
+    fetch::set_cache(folders::cache_dir());
+    let mut failed = false;
+    for name in names {
+        if args.iter().any(|a| a == "--if-changed")
+            && mappack::pack_state(&maps, name, &folders::pack_dir(name)) == PackState::Current
+        {
+            println!("{name}: up to date");
+            continue;
+        }
+        if let Err(e) = build(&maps, name) {
+            eprintln!("mapbuild: {name}: {e}");
+            failed = true;
+        }
+    }
+    if failed {
         std::process::exit(1);
     }
 }
 
-fn build(root: &Path, name: &str) -> Result<(), String> {
+/// An empty folder beside the pack to write the new one in, without what a stopped run left there.
+fn part_dir(pack: &Path) -> Result<PathBuf, String> {
+    let parent = pack.parent().ok_or("the pack has no folder")?;
+    let prefix = format!(".{}.", pack.file_name().unwrap_or_default().to_string_lossy());
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        // Another mapbuild may be at work on a young one.
+        if e.file_name().to_string_lossy().starts_with(&prefix) && old.is_some_and(|t| t.as_secs() > 3600) {
+            std::fs::remove_dir_all(e.path()).ok();
+        }
+    }
+    let part = parent.join(format!("{prefix}{}", std::process::id()));
+    std::fs::remove_dir_all(&part).ok();
+    std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    Ok(part)
+}
+
+/// Puts the finished `part` in the place of `pack`.
+fn swap_in(part: &Path, pack: &Path) -> Result<(), String> {
+    let old = part.with_extension("old");
+    std::fs::rename(pack, &old).ok();
+    let done = std::fs::rename(part, pack).map_err(|e| format!("{}: {e}", pack.display()));
+    if done.is_err() {
+        std::fs::rename(&old, pack).ok();
+    }
+    std::fs::remove_dir_all(old).ok();
+    done
+}
+
+fn build(maps: &Path, name: &str) -> Result<(), String> {
     let t0 = std::time::Instant::now();
-    let cfg = MapConfig::load(&root.join("maps"), name)?;
-    let out = cfg.build_dir();
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    fetch::set_cache(out.join("cache"));
+    let cfg = MapConfig::load(maps, name)?;
+    let mut source = mappack::source_stamp(maps, name).map_err(|e| e.to_string())?;
+    let pack = folders::pack_dir(name);
     let geo = cfg.geo();
     println!(
         "{}: {:.0} m square around {:.5}, {:.5}; home {:.5}, {:.5}",
@@ -80,12 +131,14 @@ fn build(root: &Path, name: &str) -> Result<(), String> {
         Ok(v) => v,
         Err(e) => {
             eprintln!("  OpenStreetMap unavailable ({e}); continuing without runway/buildings");
+            source.push_str(mappack::INCOMPLETE);
             vec![]
         }
     };
     println!("  OpenStreetMap: {} features", osm.len());
 
     println!("processing");
+    let out = part_dir(&pack)?;
     // Elevation onto the metric grid.
     let heights = resample(&height_sq, |n, e| {
         let (lat, lon) = geo.to_ll(n as f64, e as f64);
@@ -219,17 +272,12 @@ fn build(root: &Path, name: &str) -> Result<(), String> {
         credits:
             "Elevation: USGS 3DEP. Imagery: USGS/USDA NAIP. Runway and buildings: (c) OpenStreetMap contributors, ODbL."
                 .into(),
+        source,
     };
     meta.write(&out).map_err(|e| e.to_string())?;
-
-    write_gcs_assets(
-        &root.join("domains/teleoperation/console/assets").join(name),
-        &meta,
-        &wide,
-        &height_at,
-        runways.first(),
-    )?;
-    println!("done in {:.0} s: {}", t0.elapsed().as_secs_f32(), out.display());
+    write_gcs_assets(&out.join("console"), &meta, &wide, &height_at, runways.first())?;
+    swap_in(&out, &pack)?;
+    println!("done in {:.0} s: {}", t0.elapsed().as_secs_f32(), pack.display());
     Ok(())
 }
 
@@ -661,4 +709,23 @@ home_lat={}\nhome_lon={}\nhome_alt={}\n",
         ));
     }
     std::fs::write(dir.join("terrain_map.txt"), txt).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_pack_takes_the_place_of_the_old_one_and_leaves_nothing_behind() {
+        let root = std::env::temp_dir().join(format!("sim001_mapbuild_{}", std::process::id()));
+        let pack = root.join("maps/field");
+        for text in ["first", "second"] {
+            let part = part_dir(&pack).unwrap();
+            std::fs::write(part.join("pack.txt"), text).unwrap();
+            swap_in(&part, &pack).unwrap();
+            assert_eq!(std::fs::read_to_string(pack.join("pack.txt")).unwrap(), text);
+            assert_eq!(std::fs::read_dir(root.join("maps")).unwrap().count(), 1);
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
 }

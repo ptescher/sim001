@@ -15,7 +15,7 @@ This page tells you what a computer needs to run SIM001, and how to install it. 
 2. On macOS, unzip it and open `SIM001.app`. The app is not notarized, so the first time macOS says that it cannot check it. Open System Settings, then Privacy & Security, and click Open Anyway.
 3. On Linux, unpack the archive and run `sim001_launcher` in its folder.
 
-The app opens [[The launcher]]. The app holds the launcher, the sim, the ground station, ArduPlane SITL, the maps and this manual, so you need nothing else.
+The app opens [[The launcher]]. The app holds the launcher, the sim, the ground station, ArduPlane SITL and this manual. The first time it opens, it downloads the two real places, CYPRESS and BERKELEY (about 150 MB). You can fly in the other places at once, also with no network. See [[Downloading the real places]].
 
 Your radio settings (`controls.cfg`) and the flight logs go to your data folder. On macOS this is `~/Library/Application Support/SIM001`. The first run copies the example radio settings there.
 

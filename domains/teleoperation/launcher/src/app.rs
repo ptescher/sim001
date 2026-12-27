@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use teleoperation_core::debug::{self, Level, LogFile};
+use visualization_mappack::{PackState, folders};
 
 thread_local! {
     /// Where each button was last painted, by id, so `--expect` can click it the way a person
@@ -308,6 +309,33 @@ pub struct Launcher {
     pub log_open: bool,
     /// How many times it has slid up: each slide is an animation of its own.
     log_slides: usize,
+    /// The program that downloads the real places, once it has been needed.
+    fetch: Option<Job>,
+    /// The real places that can be flown.
+    ready: Vec<String>,
+}
+
+/// Whether a real place can be flown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pack {
+    Missing,
+    Downloading,
+    Ready,
+}
+
+impl Pack {
+    /// What it says under the name of the place.
+    fn caption(self) -> Option<&'static str> {
+        match self {
+            Pack::Missing => Some("NOT DOWNLOADED"),
+            Pack::Downloading => Some("DOWNLOADING"),
+            Pack::Ready => None,
+        }
+    }
+}
+
+fn pack_state(name: &str) -> PackState {
+    visualization_mappack::pack_state(&layout().home.join("maps"), name, &folders::pack_dir(name))
 }
 
 /// A picture under Place: its name, as on screen, and its button's id.
@@ -390,7 +418,7 @@ fn card(id: &'static str, title: &'static str, sub: &'static str, on: bool) -> S
 }
 
 /// A picture under Place, with its name, framed green when it is picked.
-fn tile(id: &str, name: &str, on: bool) -> Stateful<Div> {
+fn tile(id: &str, name: &str, caption: Option<&'static str>, on: bool) -> Stateful<Div> {
     let id: SharedString = id.to_string().into();
     let pic = match picture(&id) {
         Some(p) => img(p).w(px(176.0)).h(px(99.0)).object_fit(ObjectFit::Cover).into_any_element(),
@@ -415,7 +443,8 @@ fn tile(id: &str, name: &str, on: bool) -> Stateful<Div> {
                 .text_size(px(12.0))
                 .bg(c(if on { ACTIVE_FILL } else { CONTROL }))
                 .text_color(c(if on { GREEN } else { WHITE }))
-                .child(name.to_string()),
+                .child(name.to_string())
+                .children(caption.map(|t| div().text_size(px(11.0)).text_color(c(AMBER)).child(t))),
         )
         .child(recorded(id))
 }
@@ -514,7 +543,7 @@ impl Launcher {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         maps.sort();
-        Launcher {
+        let mut launcher = Launcher {
             choices: Choices { serial: controllers::serial_radios(), ..Choices::default() },
             maps,
             devices: controllers::connected(),
@@ -527,6 +556,56 @@ impl Launcher {
             expanded: HashSet::new(),
             log_open: false,
             log_slides: 0,
+            fetch: None,
+            ready: vec![],
+        };
+        launcher.fetch_places();
+        launcher
+    }
+
+    /// Notes which real places can be flown.
+    pub fn look_for_places(&mut self) {
+        self.ready = self.maps.iter().filter(|m| pack_state(m) != PackState::Missing).cloned().collect();
+    }
+
+    /// Downloads the real places that are missing or out of date, in the background: the launcher
+    /// does it when it starts.
+    pub fn fetch_places(&mut self) {
+        self.look_for_places();
+        if self.fetch.as_ref().is_some_and(Job::running)
+            || self.maps.iter().all(|m| pack_state(m) == PackState::Current)
+        {
+            return;
+        }
+        let mut flags = self.maps.clone();
+        flags.push("--if-changed".into());
+        let (program, args, dir) = self.program("mapbuild", "domains/visualization/mapbuild", flags);
+        match Job::start("Real places", &program, &args, &dir) {
+            Ok(j) => self.fetch = Some(j),
+            Err(e) => self.notice = format!("The real places were not downloaded: {e}"),
+        }
+    }
+
+    /// Ends the download, if one runs.
+    pub fn stop_fetch(&mut self) {
+        if let Some(mut j) = self.fetch.take() {
+            j.kill();
+        }
+    }
+
+    /// Each real place, and whether it can be flown.
+    pub fn packs(&self) -> Vec<(String, Pack)> {
+        self.maps.iter().map(|m| (m.clone(), self.pack(m))).collect()
+    }
+
+    /// Whether the real place `name` can be flown.
+    pub fn pack(&self, name: &str) -> Pack {
+        if self.ready.iter().any(|m| m == name) {
+            Pack::Ready
+        } else if self.fetch.as_ref().is_some_and(Job::running) {
+            Pack::Downloading
+        } else {
+            Pack::Missing
         }
     }
 
@@ -543,6 +622,13 @@ impl Launcher {
             }
             cx.notify();
         }
+        if let Some(j) = self.fetch.as_mut().filter(|j| j.running()) {
+            j.poll();
+            if j.exit.is_some_and(|s| !s.success()) {
+                self.notice = "A real place was not downloaded. Pick it and click LAUNCH to try again.".into();
+            }
+            self.look_for_places();
+        }
         // Repaint for the rows that read last frame's measure (see `fit`).
         cx.notify();
         if let Some(j) = &mut self.job {
@@ -557,6 +643,7 @@ impl Launcher {
     }
 
     pub fn shutdown(&mut self) {
+        self.stop_fetch();
         if let Some(j) = &mut self.job {
             j.stop();
             std::thread::sleep(Duration::from_millis(300));
@@ -604,6 +691,10 @@ impl Launcher {
             Err(e) => self.notice = e,
         }
         // The log slides up with what the program prints (or why it didn't start).
+        self.slide_log_up();
+    }
+
+    fn slide_log_up(&mut self) {
         if !self.log_open {
             self.log_open = true;
             self.log_slides += 1;
@@ -629,6 +720,20 @@ impl Launcher {
     }
 
     fn launch(&mut self) {
+        if let Some(name) = self.choices.map.clone().filter(|_| self.choices.target != Target::Towers)
+            && self.pack(&name) != Pack::Ready
+        {
+            self.fetch_places();
+            if self.pack(&name) == Pack::Downloading {
+                self.notice = format!("{} is still downloading. LAUNCH when it is there.", name.to_uppercase());
+            }
+            if self.pack(&name) != Pack::Ready {
+                // The log slides up with why nothing starts, and how far the download is.
+                self.job = None;
+                self.slide_log_up();
+                return;
+            }
+        }
         let title = self.choices.title();
         let (program, args, dir) = match self.choices.target {
             Target::Sim => self.program("sim001", "", self.choices.sim_args()),
@@ -793,7 +898,8 @@ impl Launcher {
                 id => self.choices.map.as_deref() == id.strip_prefix("map-"),
             };
             let id = t.id.clone();
-            tiles = tiles.child(tile(&t.id, &t.name, on).on_click(cx.listener(move |this, _, _, cx| {
+            let caption = t.id.strip_prefix("map-").filter(|m| *m != "none").and_then(|m| self.pack(m).caption());
+            tiles = tiles.child(tile(&t.id, &t.name, caption, on).on_click(cx.listener(move |this, _, _, cx| {
                 let c = &mut this.choices;
                 if let Some(p) = TowersPlace::ALL.into_iter().find(|p| p.id() == id) {
                     c.towers_place = p;
@@ -993,7 +1099,12 @@ impl Launcher {
 
     fn output_panel(&self, tabs: Div) -> Div {
         let (title, status, color, lines) = match &self.job {
-            None => ("Nothing running".to_string(), String::new(), GREY, vec![]),
+            None => {
+                // The download of the real places, if there has been one.
+                let lines = self.fetch.as_ref().map(|j| j.log.lock().unwrap().clone()).unwrap_or_default();
+                let from = lines.len().saturating_sub(40);
+                ("Nothing running".to_string(), String::new(), GREY, lines[from..].to_vec())
+            }
             Some(j) => {
                 let (s, col) = match j.exit {
                     None if j.stopping => ("stopping".to_string(), AMBER),
@@ -1057,10 +1168,7 @@ impl Launcher {
                     .child(div().text_color(c(colour)).child(state))
                     .child(recorded("log-open".into()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.log_open {
-                            this.log_open = true;
-                            this.log_slides += 1;
-                        }
+                        this.slide_log_up();
                         cx.notify();
                     })),
             )

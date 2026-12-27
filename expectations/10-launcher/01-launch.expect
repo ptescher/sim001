@@ -107,6 +107,7 @@ Feature: Launching
 
   Expectation: The place goes to the program
     Given the place choice is CYPRESS
+    And the real places are ready
     When the pilot launches
     Then the place of the started program is Cypress
 
