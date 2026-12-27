@@ -52,8 +52,7 @@ fn main() {
         visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
     }
     if let Some(name) = arg("--map") {
-        let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let maps = visualization_mappack::Dirs::from_env(&checkout).maps_with(&name);
+        let maps = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../maps");
         if let Err(e) = terrain::load_site(&maps, &name) {
             eprintln!("--map {name}: {e}");
             std::process::exit(1);

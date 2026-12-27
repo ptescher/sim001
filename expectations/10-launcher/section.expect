@@ -50,8 +50,9 @@ Vocabulary:
     Set: click the picture of {value} under Place
     Shows: the picture of {value} has a green frame
   # The map pack of a real place (the tests have the pack of Cypress from the start).
-  State: the Berkeley map is missing | downloaded
+  State: the Berkeley map is missing | downloading | downloaded
     Shows: missing: the picture of BERKELEY says NOT DOWNLOADED
+    Shows: downloading: the picture of BERKELEY says DOWNLOADING
     Shows: downloaded: the picture of BERKELEY has only its name
   # FLY and GROUND STATION offer a picture of each place; TOWERS offers the places a game of
   # Towers is played in: its own valley and the Alpine Valley, in summer or in winter.
@@ -125,6 +126,8 @@ Vocabulary:
     Shows: missing: the controller line says "No controls.cfg"
     Shows: mapped: the controller line says "controls.cfg maps" and the number of channels
 
+  Event: the launcher starts
+    Say: start the launcher
   Event: the pilot launches
     Say: click LAUNCH
   Event: the pilot stops the program
@@ -153,7 +156,7 @@ Vocabulary:
     And the place choice is ALPINE VALLEY
     And the place pictures are the places
     And the ray tracing choice is off
-    And the Berkeley map is missing
+    And the Berkeley map is downloading
     And the progress bar is hidden
     And the program in the log is nothing
     And the program is idle

@@ -10,8 +10,8 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, HAND_FLOWN, Launcher, Target, TowersPlace, TowersSeat};
-use crate::job::{layout, map_built, maps};
+use crate::app::{self, HAND_FLOWN, Launcher, Pack, Target, TowersPlace, TowersSeat};
+use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
 use expectation_story::Status as TestStatus;
@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
+use visualization_mappack::folders;
 
 /// The process exit code once the run is over (0 when everything that could run passed).
 pub static EXIT: AtomicI32 = AtomicI32::new(0);
@@ -108,6 +109,7 @@ const SETTABLE: &[&str] = &[
 ];
 
 const EVENTS: &[&str] = &[
+    "the launcher starts",
     "the pilot launches",
     "the pilot stops the program",
     "the pilot sets up the controller",
@@ -164,7 +166,8 @@ struct Seen {
     /// The job's title, command line and whether it still runs.
     job: Option<(String, String, bool)>,
     mapped: bool,
-    berkeley: bool,
+    /// Whether Berkeley can be flown.
+    berkeley: Pack,
     progress: bool,
 }
 
@@ -184,7 +187,7 @@ impl Seen {
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
-            berkeley: map_built("berkeley"),
+            berkeley: l.pack("berkeley"),
             progress: l.job.as_ref().is_some_and(|j| j.progress().is_some()),
             log_open: l.log_open,
             places: l.place_tiles().into_iter().map(|t| t.name).collect(),
@@ -312,7 +315,11 @@ impl Seen {
             "the drone cameras of the started game" => s(if self.has("--no-cameras") { "off" } else { "on" }),
             "the ray tracing of the started program" => s(if self.has("--raytrace") { "on" } else { "off" }),
             "the controls file" => s(if self.mapped { "mapped" } else { "missing" }),
-            "the berkeley map" => s(if self.berkeley { "downloaded" } else { "missing" }),
+            "the berkeley map" => s(match self.berkeley {
+                Pack::Missing => "missing",
+                Pack::Downloading => "downloading",
+                Pack::Ready => "downloaded",
+            }),
             "the progress bar" => s(if self.progress { "shown" } else { "hidden" }),
             other => Err(format!("can't observe {other}")),
         }
@@ -404,17 +411,30 @@ impl LauncherDriver {
             .map_err(|e| format!("couldn't write controls.cfg: {e}"))
     }
 
+    /// The pack of `name` there or not, with nothing downloading.
+    fn put_map(&self, name: &'static str, there: bool) -> Result<(), String> {
+        self.call(move |l, _, cx| {
+            l.stop_fetch();
+            let put = Self::write_map(name, there);
+            l.look_for_places();
+            cx.notify();
+            put
+        })?
+    }
+
     /// The pack of `name` as `mapbuild` leaves it (only what says that it is there), or no pack.
-    fn put_map(name: &str, there: bool) -> Result<(), String> {
-        let pack = maps().build_dir(name);
+    fn write_map(name: &str, there: bool) -> Result<(), String> {
+        let pack = folders::pack_dir(name);
         let _ = std::fs::remove_dir_all(&pack);
         if !there {
             return Ok(());
         }
-        let console = pack.join(visualization_mappack::CONSOLE_DIR);
-        std::fs::create_dir_all(&console)
-            .and_then(|()| std::fs::write(console.join("terrain_map.txt"), ""))
-            .and_then(|()| std::fs::write(pack.join(visualization_mappack::PackMeta::FILE), ""))
+        let stamp =
+            visualization_mappack::source_stamp(&layout().home.join("maps"), name).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&pack)
+            .and_then(|()| {
+                std::fs::write(pack.join(visualization_mappack::PackMeta::FILE), format!("source={stamp}\n"))
+            })
             .map_err(|e| format!("couldn't write the map of {name}: {e}"))
     }
 
@@ -497,12 +517,12 @@ impl LauncherDriver {
 impl Driver for LauncherDriver {
     fn reset(&mut self) -> Result<(), String> {
         let _ = std::fs::remove_file(Self::controls_cfg());
-        Self::put_map("berkeley", false)?;
-        Self::put_map("cypress", true)?;
         self.call(|l, _, cx| {
             l.reset();
             cx.notify();
         })?;
+        self.put_map("berkeley", false)?;
+        self.put_map("cypress", true)?;
         std::thread::sleep(SETTLE);
         Ok(())
     }
@@ -539,7 +559,15 @@ impl Driver for LauncherDriver {
                     cx.notify();
                 })
             }
-            "the berkeley map" => Self::put_map("berkeley", want == "downloaded"),
+            "the berkeley map" => {
+                self.put_map("berkeley", want == "downloaded")?;
+                if want == "downloading" {
+                    self.call(|l, _, _| l.fetch_places())?;
+                }
+                self.until(&format!("the Berkeley map to be {want}"), |s| {
+                    s.read("the Berkeley map").is_ok_and(|v| text(&v) == want)
+                })
+            }
             // What runs: a fresh launcher runs nothing; a program is started as a person would.
             "the program" | "the program in the log" | "the launch button" | "the progress bar" => {
                 let now = self.seen()?;
@@ -575,6 +603,8 @@ impl Driver for LauncherDriver {
 
     fn perform(&mut self, event: &Event) -> Result<(), String> {
         match event.text.to_lowercase().as_str() {
+            // What the launcher does as it opens its window (`Launcher::new`).
+            "the launcher starts" => self.call(|l, _, _| l.fetch_places()),
             // The log slides up as the program starts: let it, before the screenshot.
             "the pilot launches" => self.click_button("launch".into()).and_then(|()| self.slide()),
             // A program that does not leave on Ctrl-C is ended after 3 s (`Job::poll`).
@@ -593,7 +623,7 @@ impl Driver for LauncherDriver {
             }
             // The stand-in ends when the pack is there, as `mapbuild` does (see `job::stand_in`).
             "the map download finishes" => {
-                Self::put_map("berkeley", true)?;
+                Self::write_map("berkeley", true)?;
                 self.until("the program after the download", |s| {
                     s.busy && s.job.as_ref().is_some_and(|(title, ..)| !title.starts_with("Map of"))
                 })
@@ -639,6 +669,8 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         Ok(a) => a.with_coverage(),
         Err(e) => {
             eprint!("{e}");
+            // The launcher has started its download already.
+            let _ = window.update(cx, |l, _, _| l.shutdown());
             std::process::exit(1);
         }
     };

@@ -13,7 +13,7 @@ Besides the procedural Alpine Valley, the sim can fly real places built from fre
 cd domains/teleoperation/console && cargo run --release -- --station --map cypress
 ```
 
-In the launcher, pick the place and click LAUNCH: it downloads the map the first time, with a progress bar, then starts. The station also builds the map pack the first time, which takes a few minutes to download. It starts ArduPilot SITL with its home at the place's pilot box, then opens the sim, the sensor feed and the console on that map. The sim can also fly a map on its own: `cargo run --release -- --map berkeley`.
+The launcher downloads the map packs in the background when it starts, which takes a few minutes the first time. If you click LAUNCH before the place is there, it downloads that place first, with a progress bar, then starts. The station also downloads the place if the launcher has not. It starts ArduPilot SITL with its home at the place's pilot box, then opens the sim, the sensor feed and the console on that map. The sim can also fly a map on its own: `cargo run --release -- --map berkeley`.
 
 ## Where the data comes from
 
@@ -54,11 +54,19 @@ Trees and land cover aren't downloaded. `domains/visualization/mapbuild` derives
    cargo run --release -p visualization_mapbuild -- <name>
    ```
 
-   This writes `maps/<name>/build/` (git-ignored), with the ground station's map in `build/console/`. From the app bundle, the pack goes to `maps/<name>/build/` in the user's data folder. Downloads are cached in `build/cache/`, so re-runs take seconds and a flaky server can't lose data. NAIP and 3DEP cover the US only.
+   This writes the pack in your data folder, with the ground station's map in its `console/`. Downloads are cached in your cache folder, so re-runs take seconds and a flaky server can't lose data. `--if-changed` leaves a pack that is up to date as it is. NAIP and 3DEP cover the US only.
 
    The USGS servers are often slow, and their gateway answers 504 to a picture that takes more than 40 s to draw. A tile that times out is fetched as four smaller ones (and those as four again). Any other failure is retried up to six times, with a longer wait each time. If it still stops, run it again: it goes on from what it has.
 
-3. Check `build/landcover_preview.png` against `build/ortho_wide.jpg`. Brown is ground, green trees, blue water, grey paved, red buildings. If trees or water are off for the region, `MAPBUILD_PROBE="lat,lon;lat,lon"` prints the vegetation statistics around known spots to tune the thresholds in `classify()`.
+   | | Packs | Downloads |
+   | --- | --- | --- |
+   | macOS | `~/Library/Application Support/SIM001/maps/<name>/` | `~/Library/Caches/SIM001/maps/` |
+   | Linux | `~/.local/share/sim001/maps/<name>/` | `~/.cache/sim001/maps/` |
+   | Windows | `%LOCALAPPDATA%\SIM001\maps\<name>\` | `%LOCALAPPDATA%\SIM001\Cache\maps\` |
+
+   All checkouts and the app share them. `SIM001_MAPS` puts them somewhere else. A pack is made again when its `map.txt` changes, or when the version of the packs does (`FORMAT` in `domains/visualization/mappack/src/lib.rs`: change it with what `mapbuild` makes).
+
+3. Check the pack's `landcover_preview.png` against its `ortho_wide.jpg`. Brown is ground, green trees, blue water, grey paved, red buildings. If trees or water are off for the region, `MAPBUILD_PROBE="lat,lon;lat,lon"` prints the vegetation statistics around known spots to tune the thresholds in `classify()`.
 
 ## What's in a pack
 

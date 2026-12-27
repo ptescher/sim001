@@ -1,7 +1,7 @@
 #!/bin/sh
 # The places' pictures (1280x720), for the launcher and the loading screen: each place from one
 # view, with the 3D views' --capture. Run from the top of the repository after a release build of
-# sim001_view and towers_view; Cypress and Berkeley need their map packs (maps/NAME/build).
+# sim001_view and towers_view; Cypress and Berkeley need their map packs (mapbuild NAME).
 # Name the places to take only those: capture.sh winter cypress
 set -e
 out=$(mktemp -d)

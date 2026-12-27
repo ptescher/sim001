@@ -4,7 +4,7 @@
 //!   cargo run --release --bin sim001 -- --raytrace   ray-traced lighting (Bevy Solari)
 //!   cargo run --release --bin sim001 -- --ardupilot  physics backend for ArduPilot SITL (JSON, UDP 9002)
 //!   cargo run --release --bin sim001 -- --selftest   headless flight-model checks
-//!   cargo run --release -- --export-map domains/teleoperation/console/assets   map + heights for the ground station
+//!   cargo run --release -- --export-map assets/maps/valley [--if-changed]   map + heights for the ground station
 //!   cargo run --release --bin sim001 -- --ardupilot --feed  also stream the sensor camera (TCP 5600)
 //!   --battlefield                               serve the ground station's battlefield: the 3D picture of the field
 //!                                               from its camera (TCP 5620, see visualization_battlefield)
@@ -94,9 +94,9 @@ fn main() {
     if let Some(dir) = args
         .iter()
         .position(|a| a == "--export-map")
-        .map(|i| args.get(i + 1).map_or("domains/teleoperation/console/assets", |s| s.as_str()))
+        .map(|i| args.get(i + 1).map_or("assets/maps/valley", |s| s.as_str()))
     {
-        mapgen::export(dir);
+        mapgen::export(dir, flag("--if-changed"));
         return;
     }
     // Which version of the Alpine Valley: chosen before anything asks about the ground.
@@ -109,7 +109,7 @@ fn main() {
     }
     // A real place, from a map pack: must be loaded before anything asks about the ground.
     if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
-        let maps = visualization_mappack::Dirs::from_env(&sitl::resource_root()).maps_with(name);
+        let maps = sitl::resource_root().join("maps");
         if let Err(e) = terrain::load_site(&maps, name) {
             eprintln!(
                 "--map {name}: {e}\nThe launcher downloads it when you pick the place, or: cargo run --release -p visualization_mapbuild -- {name}"
