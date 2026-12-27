@@ -8,6 +8,7 @@ Feature: Rewind
     is in your hand again. The 10 s count back from the crash, not from the time when you press
     the key. Press it before the reset countdown ends, because a reset starts a new flight.
     Given the plane is crashed
+    And the takeoff steps are hidden
     And the throttle is 0 %
     When the pilot rewinds
     Then the plane is in hand

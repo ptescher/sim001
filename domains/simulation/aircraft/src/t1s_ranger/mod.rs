@@ -127,6 +127,9 @@ pub fn params() -> AircraftParams {
         reaction: 0.0,
         // ~33,600 rpm on a 3.8 inch prop.
         tip_speed: 170.0,
+        full_rps: 560.0,
+        // (HEEWING does not say; two is an assumption.)
+        blades: 2,
     };
 
     let contacts = vec![

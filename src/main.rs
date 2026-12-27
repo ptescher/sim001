@@ -26,6 +26,7 @@
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
 //!   --ap-port PORT                              with --ardupilot: the SITL's JSON physics port (default 9002)
 //!   --feed-size WxH                             with --feed: the sensor camera's picture (default 320x240)
+//!   --mute                                      start with the sound off (O switches it)
 //!   --shots [dir]                               take the scripted screenshots (into dir)
 //!   --calibrate                                 start with the controller calibration open
 //!   --debug-input                               log every gamepad event
@@ -56,7 +57,9 @@ mod script;
 mod selftest;
 mod sim;
 mod sitl;
+mod sound;
 mod takeoff;
+mod takeoff_panel;
 mod test_radio;
 
 use bevy::prelude::*;
@@ -281,6 +284,12 @@ fn main() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
     app.add_plugins(EnginePlugin { raytracing, title: aircraft.title.into(), liveries, tips: TIPS.to_vec() });
+    // (Pictures and tests need no sound, and nobody wants to hear them.)
+    app.add_plugins(visualization_sound::SoundPlugin {
+        mute: flag("--mute"),
+        silent: shots,
+        own: Some(visualization_sound::Props::of(&params)),
+    });
     app.insert_resource(SharedSim(core.clone()))
         .init_resource::<hud::HudState>()
         .init_resource::<pad_overlay::PadOverlayState>()
@@ -294,11 +303,18 @@ fn main() {
         .add_systems(Update, take_obstacles.run_if(resource_added::<Obstacles>))
         .add_systems(
             Update,
-            (sim_update.run_if(in_state(loading::AppState::Running)), publish_scene).chain().in_set(SimSet::Logic),
+            (sim_update.run_if(in_state(loading::AppState::Running)), publish_scene, sound::sim_sounds)
+                .chain()
+                .in_set(SimSet::Logic),
         )
         .add_systems(
             Update,
-            (hud::update_hud, pad_overlay::update_pad_overlay, radio_overlay::update_radio_overlay)
+            (
+                hud::update_hud,
+                pad_overlay::update_pad_overlay,
+                radio_overlay::update_radio_overlay,
+                takeoff_panel::update_takeoff_panel,
+            )
                 .chain()
                 .in_set(SimSet::Visual),
         );
@@ -416,6 +432,7 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     hud::spawn_hud(&mut commands);
+    takeoff_panel::spawn_takeoff_panel(&mut commands);
     pad_overlay::spawn_pad_overlay(&mut commands);
     radio_overlay::spawn_radio_overlay(&mut commands);
 }

@@ -16,9 +16,6 @@ use visualization_engine::RenderSettings;
 pub struct OsdText;
 #[derive(Component)]
 pub struct CenterText;
-/// The steps to take off, under the centre text.
-#[derive(Component)]
-pub struct StepsText;
 #[derive(Component)]
 pub struct HelpText;
 #[derive(Component)]
@@ -31,8 +28,9 @@ pub struct StickDot(pub u8);
 #[derive(Resource, Default)]
 pub struct HudState {
     pub show_help: bool,
-    /// The middle of the HUD lists the steps to take off.
+    /// The middle of the HUD shows the steps to take off (see [`crate::takeoff_panel`]).
     pub steps_shown: bool,
+    pub steps: takeoff::List,
     /// Whether the plane has taken off.
     pub watch: takeoff::Watch,
     notice: String,
@@ -50,6 +48,7 @@ CONTROLS (keyboard)
   B                the whoop: arm / disarm (with the throttle closed)
   L                low/high rates       X  differential thrust
   C                camera (LOS / chase / FPV)   Z  LOS auto-zoom
+  O                sound on / off
   G                pylon race   T  tag   (the same key again stops the game)
   [ ]  wind speed   , .  wind direction   /  turbulence
   F5 / F6 render resolution down / up (F7: automatic)
@@ -98,22 +97,6 @@ pub fn spawn_hud(commands: &mut Commands) {
             ..default()
         },
     ));
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: percent(38.0),
-            left: percent(0.0),
-            right: percent(0.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        })
-        .with_child((
-            StepsText,
-            Text::default(),
-            font(22.0),
-            TextColor(color(P.caution)),
-            TextLayout::justify(Justify::Left),
-        ));
     commands.spawn((
         NoticeText,
         Text::default(),
@@ -241,13 +224,13 @@ pub fn update_hud(
     settings: Res<RenderSettings>,
     diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
     render_scale: Res<crate::camera::RenderScale>,
+    sound: Res<visualization_sound::Sound>,
     mut hud: ResMut<HudState>,
     mut texts: ParamSet<(
         Single<&mut Text, With<OsdText>>,
         Single<&mut Text, With<CenterText>>,
         Single<&mut Text, With<NoticeText>>,
         Single<(&mut Text, &mut Visibility), With<RawText>>,
-        Single<&mut Text, With<StepsText>>,
     )>,
     mut help: Single<&mut Visibility, (With<HelpText>, Without<RawText>)>,
     mut dots: Query<(&StickDot, &mut Node)>,
@@ -324,7 +307,7 @@ pub fn update_hud(
         diagnostics.get(&bevy::diagnostic::FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0)
     );
     let osd = format!(
-        "{mode_line}\n{input_line}\nCAM {}{} | {}\n\
+        "{mode_line}\n{input_line}\nCAM {}{} | {}{}\n\
 THR {:3.0}%   AS {:4.1} m/s   GS {:4.1} m/s\n\
 ALT {:5.1} m  VS {:+4.1} m/s  DIST {:4.0} m\n\
 ATT roll {:+4.0} deg  pitch {:+4.0} deg  hdg {:03.0} deg\n\
@@ -333,6 +316,7 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
         cam.mode.label(),
         if cam.auto_zoom && cam.mode == crate::camera::CamMode::LineOfSight { " (auto-zoom)" } else { "" },
         render_line,
+        if sound.on { "" } else { " | sound off" },
         thr * 100.0,
         s.airspeed,
         gs,
@@ -378,7 +362,7 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "STALL".into();
                 } else if stalled == 1 && s.airspeed > 1.0 {
                     center = "TIP STALL".into();
-                } else if cell < 3.45 && s.current > 1.0 {
+                } else if cell < crate::sound::LOW_CELL && s.current > 1.0 {
                     center = "LOW BATTERY".into();
                 } else if agl > 120.0 {
                     center = "ABOVE 120 m".into();
@@ -390,16 +374,13 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
     }
     // Before the flight: the steps to take off. They go when the plane flies.
     let ready = matches!(s.phase, Phase::Held | Phase::Flying) && s.carry.is_none() && c.launch_progress() == 0.0;
-    let mut steps = String::new();
     hud.steps_shown =
         ready && !hud.watch.flown && countdown.is_none() && c.may_launch() && !c.paused && input.wizard.is_none();
     if hud.steps_shown {
-        if c.uart_quiet && input.profile.is_none() {
-            steps = format!("{QUIET}\n\n");
-        }
-        steps += &takeoff::text(&c, &hud.watch, hands(&c, &input));
+        let hands = hands(&c, &input);
+        let quiet = (c.uart_quiet && input.profile.is_none()).then_some(QUIET);
+        hud.steps = takeoff::List::of(&c, &hud.watch, hands, quiet);
     }
-    **texts.p4() = Text::new(steps);
     **texts.p1() = Text::new(center);
 
     if !input.notice.is_empty() && input.notice != hud.notice {
