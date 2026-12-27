@@ -106,3 +106,24 @@ Story: Setting up your radio
     Then the program in the log is the radio wizard
     When the radio wizard saves controls.cfg and closes
     Then the controls file is mapped
+
+Story: Flying at a real place
+  As a pilot
+  I want to fly at a place that I know
+  So that I practise where I fly for real
+
+  You pick the Berkeley waterfront. Its map is not on your computer yet, so the launcher downloads
+  it, and then starts the sim there. The next time, the sim starts immediately.
+
+  Scenario: Download Berkeley, then fly there
+    When the launch target is FLY
+    And the place choice is BERKELEY
+    Then the Berkeley map is missing
+    When the pilot launches
+    Then the program in the log is the map download
+    And the progress bar is shown
+    When the map download finishes
+    Then the program in the log is the simulator
+    And the place of the started program is Berkeley
+    When the pilot stops the program
+    Then the program is stopped

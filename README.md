@@ -32,6 +32,8 @@ Choose what to fly with `--aircraft`:
   cargo run --release --bin sim001 -- --aircraft air65
   ```
 
+- **`seeker3-betaflight`:** the DeepSpace Seeker 3, a 3 inch quadcopter on the same Betaflight, with a 4S 850 mAh battery. (`seeker3` is the one of Towers, on ArduPilot.)
+
 - **`t1s-ranger`:** the plain T1-S. It has only a receiver and two ESCs, no flight controller, so it has no ArduPilot, no console and one flight mode (MANUAL). Fly it from the keyboard or a radio:
 
   ```bash
@@ -106,7 +108,7 @@ On a Retina display, ray-tracing cost scales with pixel count. The 3D view there
 
 ## Flying
 
-The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. The middle of the HUD lists the steps to take off, with the names of the switches, until the plane flies. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
+The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
 
 | Key | Action |
 | --- | --- |
@@ -170,7 +172,7 @@ On macOS the sim reads the controller directly over HID (USB or Bluetooth), the 
 | ZL / ZR | throttle cut / throttle up | L / R | ArduPilot arm / ArduPilot mode |
 | HOME | controller layout overlay | D-pad up | LOS auto-zoom |
 
-An on-screen controller diagram shows what every button and stick does, with live labels for the current mode, rates and camera, buttons that light up when pressed, and moving stick dots. It appears when a gamepad is the active controller, hides when you launch, and HOME toggles it.
+An on-screen controller diagram shows what every button and stick does, with live labels for the current mode, rates and camera, buttons that light up when pressed, and moving stick dots. HOME shows and hides it, and it hides when you launch.
 
 Set `gamepad.stick_mode = 1` in `controls.cfg` for Mode 1.
 
@@ -260,4 +262,6 @@ cargo run --release --bin sim001 -- --aircraft t1s-vtol --direct --expect --docs
 
 The domains' own tests (what the radios tell the station, the flight computer and the TX15's screen, the view of a real plane) run with no window, and `SIM001_DOCS=docs cargo test --release -p communication_radio -p aviation_computer -p visualization_telemetry --test acceptance` puts their results and pictures in the docs beside the others. The TX15's screen is drawn as an SVG from the same layout as its widget. Each runner keeps its own results in `docs/results/`, and the docs merge them. Every runner has a budget of `SIM001_SUITE_BUDGET` seconds (120): it stops starting tests when the budget is spent and marks the rest failed (or "not supported yet", if its driver could not run them anyway), still writes its results, and `tasks docs` kills it 30 s later, so the suites can run side by side on a big box and all be over in two minutes (the league is an exception, with 900 s: it plays about 12 500 games, see `LEAGUE_SECS` in `tools/tasks/src/docs.rs`; so are the runs of the sim, with 240 s (a window, and a hover tutorial of ~70 s), and the Towers commander app, with 420 s, since the 3D view of each game takes about 2.5 minutes to load, see `COMMAND_SECS`). Other time limits: `SIM001_EXPECT_TIMEOUT` (the sim's, 100 s a test, never past the suite's budget) and `SIM001_EXPECT_SPEED` (how much faster than real time the sim runs for them, 8).
 
-The run takes a few minutes and keeps the window on top, because screenshots need it visible. Connected controllers are ignored, so the keys behave the same every time. `cargo test` checks the suite without a window. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on Linux only: `cargo fmt`, `expectation check`, clippy, and `cargo nextest run --profile ci`, every test target but the league's acceptance suite (see [.config/nextest.toml](.config/nextest.toml)). The system behind this is [expectation](https://github.com/ptescher/expectation). The repo is one Cargo workspace laid out as workspace → domain → module (see [domains/README.md](domains/README.md)).
+**The TX15's models on its own firmware (optional).** EdgeTX Companion has the TX15's firmware as a simulator. With [Companion 2.12](https://edgetx.org) in `/Applications` on a Mac, `cargo test --release -p sim001_tasks firmware -- --ignored` puts the models and widgets of the repository on an SD card (a folder), switches that radio on, moves its switches, buttons and sticks, and checks the channels that it sends and the warnings that it gives. It takes about half a minute, with no window. `SIM001_PICTURES=dir` saves the radio's screens. It does not test the cable or the radio link. `cargo test` and CI leave these tests out.
+
+The run of the sim's suite takes a few minutes and keeps the window on top, because screenshots need it visible. Connected controllers are ignored, so the keys behave the same every time. `cargo test` checks the suite without a window. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on Linux only: `cargo fmt`, `expectation check`, clippy, and `cargo nextest run --profile ci`, every test target but the league's acceptance suite (see [.config/nextest.toml](.config/nextest.toml)). The system behind this is [expectation](https://github.com/ptescher/expectation). The repo is one Cargo workspace laid out as workspace → domain → module (see [domains/README.md](domains/README.md)).

@@ -1,8 +1,8 @@
 //! On-screen RadioMaster TX15 diagram: both gimbals with live stick positions, the arm switch
 //! and the six positions of the mode channel, with the one the radio is on lit.
 //!
-//! Shown automatically when a radio becomes the active controller, hidden once the plane
-//! flies, toggled with H / F1 (the pad overlay's keys; the radio has no HOME button).
+//! Shown and hidden with H / F1 (the pad overlay's keys; the radio has no HOME button), and
+//! hidden once the plane flies.
 
 use crate::SharedSim;
 use crate::input::{Action, PilotInput, Profile};
@@ -40,8 +40,7 @@ pub struct FcPart;
 
 #[derive(Resource, Default)]
 pub struct RadioOverlayState {
-    visible: bool,
-    was_radio: bool,
+    pub visible: bool,
     was_flown: bool,
 }
 
@@ -132,7 +131,7 @@ pub fn spawn_radio_overlay(commands: &mut Commands) {
         commands
             .spawn((
                 FcPart,
-                Text::new("MODE (CH8: SA + SB)"),
+                Text::new("MODE (CH8: buttons 1 to 6)"),
                 small.clone(),
                 TextColor(MUTED),
                 Node { position_type: PositionType::Absolute, left: px(x0), top: px(38.0), ..default() },
@@ -216,10 +215,6 @@ pub fn update_radio_overlay(
         let names: Vec<&'static str> = (0..6).map(|i| c.rc_mode_name(i)).collect();
         (c.arm_switch_is_on(), slot, names)
     };
-    if is_radio && !state.was_radio {
-        state.visible = true;
-    }
-    state.was_radio = is_radio;
     if hud.watch.flown && !state.was_flown {
         state.visible = false;
     }

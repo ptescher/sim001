@@ -4,19 +4,46 @@
 use crate::betaflight_sitl;
 use crate::sim::{SimCore, takeoff_height};
 use crate::{betaflight, terrain};
+use bevy::input::gamepad::GamepadButton;
 use simulation_physics::Phase;
 
 /// What the pilot flies with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Hands {
+    #[default]
     Keyboard,
     Gamepad,
     Radio,
 }
 
+/// Where the throttle stick of a radio goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Down,
+    Middle,
+    Up,
+}
+
+/// What the pilot moves for a step: the picture lights it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Any one of these keys.
+    Keys(&'static [&'static str]),
+    Pad(GamepadButton),
+    /// The radio's throttle stick.
+    Throttle(Level),
+    /// The radio's switch SA, on or off.
+    Sa(bool),
+    /// The radio's button SE on the shoulder, in (on) or out.
+    Se(bool),
+    /// A button of the six on the front of the radio, from 1.
+    Mode(u8),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub done: bool,
+    pub control: Control,
     pub text: String,
 }
 
@@ -72,6 +99,28 @@ fn ardupilot_armed(c: &SimCore) -> bool {
     c.ap.vehicle().is_some_and(|(armed, _)| armed)
 }
 
+/// What the HUD shows before a flight.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct List {
+    pub hands: Hands,
+    /// What is in the way of the steps, over them.
+    pub note: String,
+    pub steps: Vec<Step>,
+}
+
+impl List {
+    pub fn of(c: &SimCore, watch: &Watch, hands: Hands, quiet: Option<&str>) -> Self {
+        let wait = wait(c, hands == Hands::Radio).map(|why| format!("WAIT: {why}"));
+        let note = quiet.map(String::from).into_iter().chain(wait).collect::<Vec<_>>().join("\n");
+        Self { hands, note, steps: steps(c, watch, hands) }
+    }
+
+    /// The control of the next step.
+    pub fn next(&self) -> Option<Control> {
+        self.steps.iter().find(|s| !s.done).map(|s| s.control)
+    }
+}
+
 /// What to wait for before the steps can work, if anything.
 fn wait(c: &SimCore, radio: bool) -> Option<String> {
     if let Some(link) = &c.whoop_link {
@@ -98,12 +147,14 @@ fn wait(c: &SimCore, radio: bool) -> Option<String> {
 /// The steps from here to the air.
 pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
     let mut steps: Vec<Step> = vec![];
-    let mut step = |done: bool, text: &str| steps.push(Step { done, text: text.into() });
+    let mut step = |done: bool, (text, control): (&str, Control)| {
+        steps.push(Step { done, control, text: text.into() });
+    };
     let closed = c.sticks.throttle < betaflight::CLOSED;
     let close = match hands {
-        Hands::Keyboard => "Throttle closed: press 0",
-        Hands::Gamepad => "Throttle closed: press ZL",
-        Hands::Radio => "Throttle stick all the way down",
+        Hands::Keyboard => ("Throttle closed: press 0", Control::Keys(&["0"])),
+        Hands::Gamepad => ("Throttle closed: press ZL", Control::Pad(GamepadButton::LeftTrigger2)),
+        Hands::Radio => ("Throttle stick all the way down", Control::Throttle(Level::Down)),
     };
 
     if c.params.betaflight.is_some() {
@@ -115,17 +166,24 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
             // (B is a push button: one press does both.)
             None => c.arm_switch && hands == Hands::Radio,
         };
+        let sa = |on| match (hands, on) {
+            (Hands::Radio, true) => ("Flip SA (arm, CH5) ON", Control::Sa(true)),
+            (Hands::Radio, false) => ("Flip SA (arm, CH5) OFF", Control::Sa(false)),
+            _ => arm_key(hands),
+        };
         step(closed || c.armed, close);
         if off_first && !c.armed {
-            step(false, if hands == Hands::Radio { "Flip SA (arm, CH5) OFF" } else { arm_key(hands) });
+            step(false, sa(false));
         }
-        step(c.armed, if hands == Hands::Radio { "Flip SA (arm, CH5) ON" } else { arm_key(hands) });
+        step(c.armed, sa(true));
         step(
             false,
             match hands {
-                Hands::Keyboard => "Lift off: press 3, or hold Shift",
-                Hands::Gamepad => "Lift off: hold ZR",
-                Hands::Radio => "Lift off: throttle stick slowly up, to about the middle",
+                Hands::Keyboard => ("Lift off: press 3, or hold Shift", Control::Keys(&["3", "Shift"])),
+                Hands::Gamepad => ("Lift off: hold ZR", Control::Pad(GamepadButton::RightTrigger2)),
+                Hands::Radio => {
+                    ("Lift off: throttle stick slowly up, to about the middle", Control::Throttle(Level::Middle))
+                }
             },
         );
         return steps;
@@ -140,34 +198,39 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
         let own = matches!(mode, "AUTO" | "TAKEOFF" | "GUIDED");
         if hovers && !own {
             let first = c.rc_mode_name(0);
-            step(
-                matches!(mode, "QHOVER" | "QLOITER" | "QSTABILIZE"),
-                &match hands {
-                    Hands::Radio if c.radio_mode.is_some() || c.uart_rc.is_some() => {
-                        format!("Mode {first}: press button 1 on the front of the radio")
-                    }
-                    Hands::Gamepad => format!("Mode {first}: press R until the HUD says {first}"),
-                    _ => format!("Mode {first}: press N until the HUD says {first}"),
-                },
-            );
+            let (text, control) = match hands {
+                Hands::Radio if c.radio_mode.is_some() || c.uart_rc.is_some() => {
+                    (format!("Mode {first}: press button 1 on the front of the radio"), Control::Mode(1))
+                }
+                Hands::Gamepad => (
+                    format!("Mode {first}: press R until the HUD says {first}"),
+                    Control::Pad(GamepadButton::RightTrigger),
+                ),
+                _ => (format!("Mode {first}: press N until the HUD says {first}"), Control::Keys(&["N"])),
+            };
+            step(matches!(mode, "QHOVER" | "QLOITER" | "QSTABILIZE"), (&text, control));
         }
         // A radio with no arm channel mapped leaves the arming to the key.
         let switch = hands == Hands::Radio && c.radio_arm.is_some();
         let arm_by = if hands == Hands::Radio { Hands::Keyboard } else { hands };
         if !armed && watch.refused(c.state.time) {
-            step(false, if switch { "Arm switch SE (CH5) OFF" } else { off_key(arm_by) });
+            step(false, if switch { ("Arm switch SE (CH5) OFF", Control::Se(false)) } else { off_key(arm_by) });
         }
-        step(armed, if switch { "Arm switch SE (CH5) ON" } else { arm_key(arm_by) });
+        step(armed, if switch { ("Arm switch SE (CH5) ON", Control::Se(true)) } else { arm_key(arm_by) });
         if own && hovers {
             return steps;
         }
         step(
             false,
             match (hovers, own, hands) {
-                (true, _, Hands::Keyboard) => "Take off: press 4, or hold Shift",
-                (true, _, Hands::Gamepad) => "Take off: hold ZR",
-                (true, _, Hands::Radio) => "Take off: throttle stick up, past the middle",
-                (false, true, _) => "Throw it: press SPACE. The motors start after the throw",
+                (true, _, Hands::Keyboard) => ("Take off: press 4, or hold Shift", Control::Keys(&["4", "Shift"])),
+                (true, _, Hands::Gamepad) => ("Take off: hold ZR", Control::Pad(GamepadButton::RightTrigger2)),
+                (true, _, Hands::Radio) => {
+                    ("Take off: throttle stick up, past the middle", Control::Throttle(Level::Up))
+                }
+                (false, true, _) => {
+                    ("Throw it: press SPACE. The motors start after the throw", Control::Keys(&["Space"]))
+                }
                 (false, false, _) => throw(hands),
             },
         );
@@ -182,49 +245,35 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
         false,
         match (c.state.phase == Phase::Held, hands) {
             (true, _) => throw(hands),
-            (false, Hands::Gamepad) => "Throw it: press B",
-            (false, _) => "Throw it: press SPACE",
+            (false, Hands::Gamepad) => ("Throw it: press B", Control::Pad(GamepadButton::South)),
+            (false, _) => ("Throw it: press SPACE", Control::Keys(&["Space"])),
         },
     );
     steps
 }
 
-fn arm_key(hands: Hands) -> &'static str {
-    if hands == Hands::Gamepad { "Arm: press L" } else { "Arm: press B" }
+fn arm_key(hands: Hands) -> (&'static str, Control) {
+    if hands == Hands::Gamepad {
+        ("Arm: press L", Control::Pad(GamepadButton::LeftTrigger))
+    } else {
+        ("Arm: press B", Control::Keys(&["B"]))
+    }
 }
 
-fn off_key(hands: Hands) -> &'static str {
-    if hands == Hands::Gamepad { "Arm switch off: press L" } else { "Arm switch off: press B" }
+fn off_key(hands: Hands) -> (&'static str, Control) {
+    if hands == Hands::Gamepad {
+        ("Arm switch off: press L", Control::Pad(GamepadButton::LeftTrigger))
+    } else {
+        ("Arm switch off: press B", Control::Keys(&["B"]))
+    }
 }
 
-fn throw(hands: Hands) -> &'static str {
+fn throw(hands: Hands) -> (&'static str, Control) {
     match hands {
-        Hands::Keyboard => "Throw it: press 4 (throttle above 55 %)",
-        Hands::Gamepad => "Throw it: hold ZR (throttle above 55 %)",
-        Hands::Radio => "Throw it: throttle stick up, past 55 %",
+        Hands::Keyboard => ("Throw it: press 4 (throttle above 55 %)", Control::Keys(&["4"])),
+        Hands::Gamepad => ("Throw it: hold ZR (throttle above 55 %)", Control::Pad(GamepadButton::RightTrigger2)),
+        Hands::Radio => ("Throw it: throttle stick up, past 55 %", Control::Throttle(Level::Up)),
     }
-}
-
-/// The list, as the HUD shows it: an arrow at the next step, and OK at the ones done.
-pub fn text(c: &SimCore, watch: &Watch, hands: Hands) -> String {
-    let mut lines = vec![];
-    if let Some(why) = wait(c, hands == Hands::Radio) {
-        lines.push(format!("WAIT: {why}\n"));
-    }
-    lines.push("TO TAKE OFF".to_string());
-    let steps = steps(c, watch, hands);
-    let next = steps.iter().position(|s| !s.done);
-    for (i, s) in steps.iter().enumerate() {
-        let mark = if s.done {
-            "OK  "
-        } else if next == Some(i) {
-            ">>  "
-        } else {
-            ""
-        };
-        lines.push(format!("{mark}{}. {}", i + 1, s.text));
-    }
-    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -256,32 +305,60 @@ mod tests {
         assert_eq!(next(&c, &w, Hands::Gamepad), "Arm: press L");
         c.set_arm_switch(true);
         assert!(next(&c, &w, Hands::Radio).starts_with("Lift off"));
-        assert!(text(&c, &w, Hands::Radio).contains("OK  2. Flip SA"));
+        assert_eq!(steps(&c, &w, Hands::Radio).iter().map(|s| s.done).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    /// Each step knows the control that the picture lights: on the radio, the gamepad or a key.
+    #[test]
+    fn each_step_has_the_control_to_draw() {
+        let next = |c: &SimCore, w: &Watch, hands| steps(c, w, hands).into_iter().find(|s| !s.done).unwrap().control;
+        let (mut c, w) = (sim("air65", false), Watch::default());
+        c.sticks.throttle = 0.5;
+        assert_eq!(next(&c, &w, Hands::Radio), Control::Throttle(Level::Down));
+        assert_eq!(next(&c, &w, Hands::Gamepad), Control::Pad(GamepadButton::LeftTrigger2));
+        assert_eq!(next(&c, &w, Hands::Keyboard), Control::Keys(&["0"]));
+        c.sticks.throttle = 0.0;
+        assert_eq!(next(&c, &w, Hands::Radio), Control::Sa(true));
+        assert_eq!(next(&c, &w, Hands::Gamepad), Control::Pad(GamepadButton::LeftTrigger));
+        assert_eq!(next(&c, &w, Hands::Keyboard), Control::Keys(&["B"]));
+        c.set_arm_switch(true);
+        assert_eq!(next(&c, &w, Hands::Radio), Control::Throttle(Level::Middle));
+        assert_eq!(next(&c, &w, Hands::Keyboard), Control::Keys(&["3", "Shift"]));
+
+        let mut c = sim("t1s-vtol", true);
+        c.radio_mode = Some(1500);
+        c.ap.gcs = Some((Instant::now(), false, "FBWA".into()));
+        assert_eq!(next(&c, &w, Hands::Radio), Control::Mode(1));
+        c.ap.gcs = Some((Instant::now(), false, "QHOVER".into()));
+        // No arm channel is mapped on this radio: the key arms.
+        assert_eq!(next(&c, &w, Hands::Radio), Control::Keys(&["B"]));
+        c.radio_arm = Some(false);
+        assert_eq!(next(&c, &w, Hands::Radio), Control::Se(true));
     }
 
     #[test]
     fn betaflights_own_reasons_come_as_a_wait() {
         let (mut c, w) = (sim("air65", false), Watch::default());
         c.whoop_link = Some(Default::default());
-        assert!(text(&c, &w, Hands::Radio).starts_with("WAIT: Betaflight is starting"));
+        assert_eq!(wait(&c, true).unwrap(), "Betaflight is starting");
         let report = |refuses| betaflight_sitl::Report { armed: false, mode: crate::sim::FlightMode::Angle, refuses };
         c.whoop_reports(report(1 << 8));
-        assert!(text(&c, &w, Hands::Radio).starts_with("WAIT: It is not level"));
+        assert!(wait(&c, true).unwrap().starts_with("It is not level"));
         c.arm_switch = true;
         c.whoop_reports(report(betaflight_sitl::SWITCH));
-        assert!(text(&c, &w, Hands::Radio).starts_with("TO TAKE OFF"), "a step, not a wait");
+        assert_eq!(wait(&c, true), None, "a step, not a wait");
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SA (arm, CH5) OFF");
     }
 
     #[test]
     fn the_vtols_steps_are_ardupilots() {
         let (mut c, mut w) = (sim("t1s-vtol", true), Watch::default());
-        assert!(text(&c, &w, Hands::Radio).contains("Waiting for ArduPilot"));
+        assert!(wait(&c, true).unwrap().contains("Waiting for ArduPilot"));
         c.ap.connected = true;
         c.ap.watch.rc = Some([1500; 8]);
-        assert!(text(&c, &w, Hands::Radio).contains("getting ready"));
+        assert!(wait(&c, true).unwrap().contains("getting ready"));
         c.ap.prearm_ok = true;
-        assert!(text(&c, &w, Hands::Radio).starts_with("TO TAKE OFF"));
+        assert_eq!(wait(&c, true), None);
         (c.radio_arm, c.radio_mode) = (Some(false), Some(1500));
         c.ap.gcs = Some((Instant::now(), false, "FBWA".into()));
         assert_eq!(next(&c, &w, Hands::Radio), "Mode QHOVER: press button 1 on the front of the radio");

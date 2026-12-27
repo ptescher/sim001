@@ -162,6 +162,8 @@ pub fn steps(root: &Path) -> Vec<Step> {
     out.push(sim_step("the Seeker 3 on its own", &["--aircraft", "seeker3"]));
     // The Air65 II whoop, on the sim's own Betaflight: no ArduPilot.
     out.push(sim_step("the Air65 II on its own", &["--aircraft", "air65"]));
+    // The Seeker 3 on the same Betaflight: the whoop's tests run on either.
+    out.push(sim_step("the Seeker 3 on Betaflight", &["--aircraft", "seeker3-betaflight"]));
     // The sim with a flight controller: it flies from its sticks while ArduPilot steps the physics beside it.
     out.push(sim_step("the sim with a flight controller", &["--aircraft", "t1s-vtol", "--direct"]));
 
@@ -329,6 +331,7 @@ mod tests {
                 "the VTOL on its own",
                 "the Seeker 3 on its own",
                 "the Air65 II on its own",
+                "the Seeker 3 on Betaflight",
                 "the sim with a flight controller",
                 "the launcher",
                 "the Towers commander app",
@@ -396,6 +399,7 @@ mod tests {
                 | "the VTOL on its own"
                 | "the Seeker 3 on its own"
                 | "the Air65 II on its own"
+                | "the Seeker 3 on Betaflight"
                 | "the sim with a flight controller" => SIM_SECS,
                 _ => SUITE_SECS,
             };

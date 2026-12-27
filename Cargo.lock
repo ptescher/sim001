@@ -8892,6 +8892,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_pads",
  "visualization_sound",
 ]
@@ -9597,6 +9598,8 @@ dependencies = [
  "sim001_cli",
  "suite_budget",
  "teleoperation_core",
+ "visualization_mappack",
+ "visualization_world",
 ]
 
 [[package]]
@@ -10380,6 +10383,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "illustration_theme",
+ "image",
  "libc",
  "simulation_aircraft",
  "simulation_physics",
@@ -10443,6 +10447,7 @@ dependencies = [
  "teleoperation_shared",
  "visualization_battlefield",
  "visualization_engine",
+ "visualization_mappack",
  "visualization_telemetry",
 ]
 

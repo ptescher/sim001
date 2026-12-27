@@ -1,5 +1,6 @@
 # The BETAFPV Air65 II. These tests fly it on the sim's own small Betaflight (src/betaflight.rs), in the
 # sim's time. The real one (src/betaflight_sitl.rs) has a test of its own there.
+# The Seeker 3 on Betaflight runs the same tests (`--aircraft seeker3-betaflight`).
 # Run with `--aircraft air65 --expect`: no ArduPilot, so it runs as fast as the plain T1-S.
 
 Section: Flying a whoop
@@ -10,6 +11,9 @@ Section: Flying a whoop
 
   Fly it with a radio, and use the sim to practise for the real whoop. The radio connects over
   USB: see [[Setting up your radio]]. Start with [[Your first whoop flight]].
+
+  The DeepSpace Seeker 3 also flies on Betaflight, with the same switches and modes: see
+  [[The Seeker 3 on Betaflight]].
 
 Vocabulary:
   State: the whoop is armed | disarmed

@@ -8,6 +8,7 @@ use simulation_physics::Obstacle;
 use std::sync::OnceLock;
 
 static SITE: OnceLock<Option<RealSite>> = OnceLock::new();
+static MAP_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 static ARENA: OnceLock<Arena> = OnceLock::new();
 
 /// The valley of Towers: flat ground inside a circle, a lake, and a forest that is cut open by
@@ -77,8 +78,16 @@ pub fn alpine() -> bool {
 /// Loads a real place from `maps/<name>/build`. Call once, before anything asks about the
 /// ground; without it the sim flies the Alpine Valley.
 pub fn load_site(maps_dir: &std::path::Path, name: &str) -> Result<(), String> {
-    let site = RealSite::load(&maps_dir.join(name).join("build"))?;
-    SITE.set(Some(site)).map_err(|_| "a site is already loaded".to_string())
+    let dir = maps_dir.join(name);
+    let site = RealSite::load(&dir.join("build"))?;
+    SITE.set(Some(site)).map_err(|_| "a site is already loaded".to_string())?;
+    let _ = MAP_DIR.set(dir);
+    Ok(())
+}
+
+/// The real place's folder (`maps/<name>`), if one is flown.
+pub fn map_dir() -> Option<&'static std::path::Path> {
+    MAP_DIR.get().map(|d| d.as_path())
 }
 
 /// The real place being flown, if any.
@@ -91,7 +100,8 @@ pub fn site_title() -> String {
     if arena().is_some() {
         return "Towers Valley".to_string();
     }
-    real().map_or_else(|| "Alpine Valley".to_string(), |r| r.meta.title.clone())
+    let alpine = if crate::environment::winter() { "Alpine Winter" } else { "Alpine Valley" };
+    real().map_or_else(|| alpine.to_string(), |r| r.meta.title.clone())
 }
 
 const ALPINE_PILOT_POS: Vec3 = Vec3::new(10.0, 0.0, 20.0);
