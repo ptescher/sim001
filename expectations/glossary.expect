@@ -56,7 +56,8 @@ Term: Hand launch
   launch the T1-S Ranger in this way, and also the plane in the sim.
 
 Term: HUD
-  The text on the view of the sim. The top line shows the flight mode, the rates and
+  The text on the view of the sim. It goes away in the FPV view of a quadcopter that flies on
+  the real Betaflight, because you then see what Betaflight shows in the goggles. The top line shows the flight mode, the rates and
   differential thrust. The
   lines below it show the controller, the view, the throttle, the speeds, the height, the
   attitude, the battery and the wind. Messages such as CRASHED and PAUSED (P) appear in the

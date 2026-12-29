@@ -127,6 +127,7 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | O | sound on / off (`--mute` starts with it off) |
 | `[` `]` `,` `.` `/` | wind speed, wind direction, turbulence |
 | F5 / F6 | render resolution down / up (default ≈1920 px wide) |
+| F8 | the sim's own readings in the FPV view of a quadcopter on the real Betaflight, which shows Betaflight's OSD |
 | P, H/F1, F2, F3, F4 | pause, help, radio calibration, raw controller axes, radio/gamepad profile |
 | G / T | start a pylon race / a game of tag against computer pilots (the same key again stops it) |
 | K | trick lessons, then the games CALL-OUTS and FREESTYLE, then off |

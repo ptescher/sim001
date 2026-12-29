@@ -25,6 +25,8 @@ stamp=$(cat "$ROOT"/betaflight/patches/*.patch | git hash-object --stdin)
 if [ "$(cat .git/sim001-patches 2>/dev/null)" != "$stamp" ]; then
   git checkout -q -- src
   git apply "$ROOT"/betaflight/patches/*.patch
+  # A patch can change the compiler's flags, and make does not see that.
+  make TARGET=SITL clean >/dev/null
   echo "$stamp" > .git/sim001-patches
 fi
 make TARGET=SITL -j"$(getconf _NPROCESSORS_ONLN)"

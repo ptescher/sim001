@@ -809,6 +809,31 @@ mod tests {
                 bevy::ui::IsDefaultUiCamera,
                 RenderTarget::Image(image.clone().into()),
             ));
+            // The whoop is seen from its camera, in the goggles.
+            let goggles = name.starts_with("whoop");
+            let mut c = c;
+            if goggles {
+                let mut osd = crate::osd::Osd::new("");
+                for (row, col, text) in [
+                    (1u8, 12u8, b"AIR65".as_slice()),
+                    (1, 24, b"AIR"),
+                    (13, 1, b"\x04 45"),
+                    (13, 23, b"  42\x07"),
+                    (14, 1, b"\x914.11\x06"),
+                    (14, 12, b"\x9c00:42"),
+                    (14, 23, b" 6.70\x9a"),
+                ] {
+                    osd.take(&[&[3, row, col, 0], text].concat());
+                }
+                osd.take(&[4]);
+                c.whoop_link = Some(Default::default());
+                c.whoop_link.as_mut().unwrap().osd = Some(osd);
+                app.init_resource::<CamState>()
+                    .init_resource::<crate::hud::HudState>()
+                    .insert_resource(crate::osd::Font::load(std::path::Path::new("")))
+                    .add_plugins(crate::osd::plugin);
+                app.world_mut().resource_mut::<CamState>().mode = CamMode::Fpv;
+            }
             app.insert_resource(SharedSim(std::sync::Arc::new(std::sync::Mutex::new(c))));
             crate::games::plugin(&mut app);
             app.add_plugins(plugin);
@@ -827,6 +852,11 @@ mod tests {
                 }
                 if i == 200 {
                     app.world_mut().spawn(Screenshot::image(image.clone())).observe(save_to_disk(file.clone()));
+                }
+                if goggles {
+                    // Betaflight is there.
+                    let sim = app.world().resource::<SharedSim>().0.clone();
+                    sim.lock().unwrap().whoop_link.as_mut().unwrap().osd.as_mut().unwrap().take(&[0]);
                 }
                 app.update();
                 std::thread::sleep(std::time::Duration::from_millis(5));

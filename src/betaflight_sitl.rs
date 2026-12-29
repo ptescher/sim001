@@ -5,9 +5,11 @@
 //! Betaflight runs on its own clock, so the physics run in real time on a thread here. Each step
 //! sends it the gyro, the accelerometer and the radio's channels over UDP, and takes the newest
 //! motor outputs. What it is doing (armed or not, the mode, why it does not arm) comes over MSP, the
-//! protocol of Betaflight Configurator, on UART4. UART1 is free for Configurator.
+//! protocol of Betaflight Configurator, on UART4, and what it draws in the goggles (see `osd`) on
+//! UART5. UART1 is free for Configurator.
 
 use crate::betaflight;
+use crate::osd::Osd;
 use crate::sim::{FlightMode, SimCore};
 use bevy::math::{Mat3, Quat, Vec3};
 use simulation_physics::FlightState;
@@ -63,6 +65,8 @@ pub struct Link {
     pub aux: Option<visualization_pads::input::AuxChannels>,
     /// The TCP port for Betaflight Configurator.
     pub configurator: u16,
+    /// What Betaflight draws in the goggles.
+    pub osd: Option<Osd>,
 }
 
 impl Link {
@@ -83,7 +87,7 @@ pub fn settings(base: &str, pilot: Option<&str>) -> String {
     const KEEP: [&str; 9] =
         ["aux", "adjrange", "feature", "set", "profile", "rateprofile", "simplified_tuning", "map", "rxrange"];
     // The sim's own way in, and the hardware that is not there.
-    const NOT: [&str; 15] = [
+    const NOT: [&str; 17] = [
         "_uart",
         "_hardware",
         "motor_pwm_protocol",
@@ -97,6 +101,8 @@ pub fn settings(base: &str, pilot: Option<&str>) -> String {
         "vbat",
         "battery_meter",
         "current_meter",
+        "force_battery",
+        "osd_displayport",
         "blackbox",
         // Which way the props turn is the simulated airframe's.
         "yaw_motors_reversed",
@@ -105,7 +111,9 @@ pub fn settings(base: &str, pilot: Option<&str>) -> String {
     for line in pilot.unwrap_or_default().lines().map(str::trim) {
         let mut words = line.split_whitespace();
         let (first, second) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let hardware = first == "set" && NOT.iter().any(|n| second.contains(n));
+        // (`osd_vbat_pos` is a place on the goggles, and no hardware.)
+        let place = second.starts_with("osd_") && second.ends_with("_pos");
+        let hardware = first == "set" && !place && NOT.iter().any(|n| second.contains(n));
         let feature = first == "feature" && !["AIRMODE", "-AIRMODE", "ANTI_GRAVITY", "-ANTI_GRAVITY"].contains(&second);
         if KEEP.contains(&first) && !hardware && !feature {
             out.push_str(line);
@@ -137,6 +145,8 @@ fn state_packet(s: &FlightState, time: f64, still: bool) -> Vec<u8> {
         .chain(velocity)
         .chain(position)
         .chain([101_325.0])
+        // (A Betaflight without patch 0005 reads up to here.)
+        .chain([s.voltage, s.current, s.used_mah].map(f64::from))
         .flat_map(f64::to_le_bytes)
         .collect()
 }
@@ -156,6 +166,7 @@ fn motors(packet: &[u8]) -> Option<[f32; 4]> {
 mod msp {
     pub const STATUS: u8 = 101;
     pub const BOX_IDS: u8 = 119;
+    pub const DISPLAYPORT: u8 = 182;
 
     pub fn request(command: u8) -> [u8; 6] {
         [b'$', b'M', b'<', 0, command, command]
@@ -241,7 +252,7 @@ impl Ports {
     fn free() -> Option<Ports> {
         (0..20).map(|i| Ports { udp: 9101 + 10 * i, tcp: 5760 + 40 * i }).find(|p| {
             (0..4).all(|n| UdpSocket::bind(("0.0.0.0", p.udp + n)).is_ok())
-                && [1, 4].iter().all(|n| TcpListener::bind(("0.0.0.0", p.tcp + n)).is_ok())
+                && [1, 4, 5].iter().all(|n| TcpListener::bind(("0.0.0.0", p.tcp + n)).is_ok())
         })
     }
 }
@@ -287,6 +298,7 @@ impl Drop for Process {
 pub struct Running {
     process: Process,
     motors: UdpSocket,
+    osd: Osd,
 }
 
 /// The one that flies, kept until the sim stops.
@@ -302,6 +314,11 @@ pub fn start(binary: &Path, dir: &Path, settings: &str) -> Result<Running, Strin
     let fail = |what: &str, e: std::io::Error| format!("Betaflight: {what}: {e}");
     let binary = binary.canonicalize().map_err(|e| fail("no build", e))?;
     std::fs::create_dir_all(dir).map_err(|e| fail("its folder", e))?;
+    let osd = Osd::new(settings);
+    // Another build does not know what this one saved, or knows more: it gets the settings again.
+    let built = std::fs::metadata(&binary).and_then(|m| Ok((m.len(), m.modified()?)));
+    let built = built.map(|(len, at)| (len, at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()));
+    let settings = &format!("# build {built:?}\n{settings}");
     let loaded = dir.join("settings.txt");
     if std::fs::read_to_string(&loaded).ok().as_deref() != Some(settings) || !dir.join("eeprom.bin").exists() {
         let _ = std::fs::remove_file(dir.join("eeprom.bin"));
@@ -335,21 +352,26 @@ pub fn start(binary: &Path, dir: &Path, settings: &str) -> Result<Running, Strin
     let motors = UdpSocket::bind(("127.0.0.1", ports.udp + 1)).map_err(|e| fail("its port", e))?;
     motors.set_nonblocking(true).map_err(|e| fail("its port", e))?;
     let process = Process::start(&binary, dir, ports).map_err(|e| fail("it does not start", e))?;
-    Ok(Running { process, motors })
+    Ok(Running { process, motors, osd })
 }
 
 /// Flies the whoop of `core` with it, until the sim stops.
 pub fn fly(core: Arc<Mutex<SimCore>>, running: Running) {
-    let Running { process, motors } = running;
+    let Running { process, motors, osd } = running;
     let ports = process.ports;
     *KEPT.lock().unwrap() = Some(process);
-    core.lock().unwrap().whoop_link = Some(Link { configurator: ports.tcp + 1, ..Default::default() });
+    core.lock().unwrap().whoop_link = Some(Link { configurator: ports.tcp + 1, osd: Some(osd), ..Default::default() });
     println!("Betaflight flies it. Betaflight Configurator connects to tcp://127.0.0.1:{}", ports.tcp + 1);
     let watched = core.clone();
     std::thread::Builder::new()
         .name("betaflight-msp".into())
         .spawn(move || watch(&watched, ports.tcp + 4))
         .expect("spawn Betaflight's MSP thread");
+    let goggles = core.clone();
+    std::thread::Builder::new()
+        .name("betaflight-osd".into())
+        .spawn(move || look(&goggles, ports.tcp + 5))
+        .expect("spawn Betaflight's OSD thread");
     std::thread::Builder::new()
         .name("betaflight".into())
         .spawn(move || run(&core, &motors, ports.udp))
@@ -439,6 +461,26 @@ fn watch(core: &Mutex<SimCore>, port: u16) {
     }
 }
 
+/// Takes what Betaflight draws in the goggles. It sends it unasked.
+fn look(core: &Mutex<SimCore>, port: u16) {
+    loop {
+        if let Ok(mut line) = TcpStream::connect(("127.0.0.1", port)) {
+            let (mut heard, mut buf) = (vec![], [0u8; 2048]);
+            while let Ok(n @ 1..) = line.read(&mut buf) {
+                heard.extend_from_slice(&buf[..n]);
+                while let Some((command, payload)) = msp::take(&mut heard) {
+                    if command == msp::DISPLAYPORT
+                        && let Some(osd) = core.lock().unwrap().whoop_link.as_mut().and_then(|l| l.osd.as_mut())
+                    {
+                        osd.take(&payload);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 impl SimCore {
     /// The radio's channels as Betaflight's receiver gets them: AETR, and the switches.
     pub fn whoop_channels(&self) -> [u16; 16] {
@@ -501,6 +543,11 @@ mod tests {
                     set roll_srate = 60\nsave\n";
         assert_eq!(settings("base\n", Some(pilot)), kept);
         assert_eq!(settings("base\n", None), "base\nsave\n");
+        // The goggles show what the pilot put there. Where it is sent is the sim's.
+        let goggles = "feature OSD\nset osd_vbat_pos = 2465\nset vcd_video_system = HD\nset vbat_scale = 109\n\
+                       set osd_displayport_device = MAX7456\nset osd_uart = NONE";
+        let kept = "base\nset osd_vbat_pos = 2465\nset vcd_video_system = HD\nsave\n";
+        assert_eq!(settings("base\n", Some(goggles)), kept);
         // Which way the props turn is the simulated airframe's: the other way round it spins.
         assert_eq!(settings("base\n", Some("set yaw_motors_reversed = ON")), "base\nsave\n");
     }
@@ -537,7 +584,8 @@ mod tests {
         (s.rot, s.specific_force, s.omega) = (Quat::IDENTITY, Vec3::Y * 9.8, Vec3::new(1.0, 2.0, 3.0));
         let packet = state_packet(&s, 5.0, false);
         let f: Vec<f64> = packet.chunks(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect();
-        assert_eq!((packet.len(), f[0]), (144, 5.0));
+        assert_eq!((packet.len(), f[0]), (168, 5.0));
+        assert_eq!(f[18..], [s.voltage, s.current, s.used_mah].map(f64::from), "and the battery");
         assert_eq!(f[1..4], [-3.0, 1.0, -2.0]);
         assert!((f[6] + 9.8).abs() < 1e-5 && f[4].abs() + f[5].abs() < 1e-5);
     }
@@ -771,6 +819,21 @@ mod tests {
         let ground = core.lock().unwrap().domain.state.pos.y;
         core.lock().unwrap().set_arm_switch(true);
         until("armed", 2, &|c| c.domain.armed);
+        // The goggles show what Betaflight draws: its name, the mode, the simulated battery and its clock.
+        until("the OSD", 3, &|c| {
+            let osd = c.whoop_link.as_ref().unwrap().osd.as_ref().unwrap();
+            let volts = format!("{:.1}", c.domain.state.voltage);
+            osd.live()
+                && osd.row(1).contains("AIR65")
+                && osd.row(1).contains("ANGL")
+                && osd.row(14).contains("00:0")
+                && osd.row(14).contains(&volts)
+        });
+        {
+            let c = core.lock().unwrap();
+            let osd = c.whoop_link.as_ref().unwrap().osd.as_ref().unwrap();
+            (0..osd.rows).for_each(|row| println!("|{}|", osd.row(row)));
+        }
         core.lock().unwrap().domain.sticks.throttle = 0.55;
         until("up", 4, &|c| c.domain.state.pos.y > ground + 2.0);
         core.lock().unwrap().domain.sticks.throttle = 0.42;

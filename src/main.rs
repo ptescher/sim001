@@ -50,6 +50,7 @@ mod flight_computer;
 mod games;
 mod hud;
 mod input;
+mod osd;
 mod overlay;
 mod pad_overlay;
 mod placement;
@@ -334,7 +335,8 @@ fn main() {
                 .in_set(SimSet::Visual),
         );
     games::plugin(&mut app);
-    app.add_plugins(overlay::plugin);
+    app.insert_resource(osd::Font::load(&sitl::data_dir(root)));
+    app.add_plugins((overlay::plugin, osd::plugin));
     let home = arg("--home")
         .and_then(|s| {
             let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
