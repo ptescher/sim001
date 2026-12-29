@@ -177,3 +177,95 @@ fn a_motor_turned_backwards_pushes_the_other_way() {
         assert!(volts.is_finite() && s.spool.iter().all(|f| *f > 0.0), "{volts} V");
     }
 }
+
+/// A box from `lo` to `hi` up, `half` its sides: what a room is made of.
+fn slab(at: Vec2, half: Vec2, lo: f32, hi: f32) -> Obstacle {
+    let pos = Vec3::new(at.x, 0.5 * (lo + hi), at.y);
+    Obstacle { pos, radius: half.length(), top: hi, bottom: lo, shape: Shape::Block { half, yaw: 0.0 } }
+}
+
+/// A room's walls are thin: at any speed a small quadcopter survives, it comes back into the room, and does
+/// not go through to the next one.
+#[test]
+fn a_small_quad_does_not_go_through_a_thin_wall() {
+    let wall = slab(Vec2::X * 2.0, Vec2::new(0.07, 3.0), 0.0, 2.6);
+    for p in quads() {
+        for speed in [0.5, 3.0, 8.0, p.survives.unwrap() - 0.5] {
+            let mut s = falling(&p, 1.5, Vec3::X * speed);
+            s.pos.x = 1.85;
+            for _ in 0..300 {
+                coast(&p, &mut s, &Flat, &[wall], 0.001);
+                assert!(s.pos.x < 2.0, "{speed} m/s: through the wall, at {}", s.pos);
+            }
+            assert!(s.phase == Phase::Flying && s.vel.x < 0.0, "{speed} m/s: {} {}", s.vel, s.crash_reason);
+        }
+    }
+}
+
+/// A ceiling pushes it down: it neither goes through to the floor above, nor is lifted onto it.
+#[test]
+fn a_ceiling_stops_a_small_quad() {
+    let floor_above = slab(Vec2::ZERO, Vec2::splat(4.0), 2.6, 2.8);
+    for p in quads() {
+        for speed in [2.0, 6.0, p.survives.unwrap() - 0.5] {
+            let mut s = falling(&p, 2.2, Vec3::Y * speed);
+            let mut highest = 0.0f32;
+            for _ in 0..1500 {
+                coast(&p, &mut s, &Flat, &[floor_above], 0.001);
+                highest = highest.max(s.pos.y);
+            }
+            assert!(highest < 2.7, "{speed} m/s: {highest} m up, in the ceiling");
+            assert!(s.phase == Phase::Flying && s.pos.y < 1.0, "{speed} m/s: it falls back: {}", s.pos);
+        }
+        let mut s = falling(&p, 2.2, Vec3::Y * (p.survives.unwrap() + 2.0));
+        coast(&p, &mut s, &Flat, &[floor_above], 0.2);
+        assert!(s.crash_reason.starts_with("Hit an obstacle"), "{:?} {}", s.phase, s.pos);
+    }
+}
+
+/// It can lie on a table and fly under it: just under the top, the table does not lift it onto it.
+#[test]
+fn a_small_quad_flies_under_a_table_and_lies_on_it() {
+    let table = slab(Vec2::ZERO, Vec2::new(1.0, 0.5), 0.70, 0.76);
+    for p in quads() {
+        let mut s = falling(&p, 0.55, Vec3::ZERO);
+        coast(&p, &mut s, &Flat, &[table], 0.05);
+        assert!(s.pos.y < 0.55 && s.vel.y < 0.0, "under it, it falls: {} {}", s.pos, s.vel);
+        for drop in [0.9, 2.0] {
+            let mut s = falling(&p, drop, Vec3::ZERO);
+            coast(&p, &mut s, &Flat, &[table], 4.0);
+            assert!(s.phase == Phase::Flying && s.on_ground, "from {drop} m: {}", s.crash_reason);
+            assert!((0.75..0.86).contains(&s.pos.y), "from {drop} m it lies on the table: {}", s.pos);
+        }
+    }
+}
+
+/// Of two surfaces under it, a whoop lies on the upper one: the cushion, not the bench below it.
+#[test]
+fn a_small_quad_lies_on_the_upper_of_two_boxes() {
+    let bench = slab(Vec2::ZERO, Vec2::splat(1.0), -0.5, 0.4);
+    let cushion = slab(Vec2::ZERO, Vec2::splat(0.5), 0.4, 0.8);
+    for p in quads() {
+        for boxes in [[bench, cushion], [cushion, bench]] {
+            let mut s = falling(&p, 1.1, Vec3::ZERO);
+            coast(&p, &mut s, &Flat, &boxes, 3.0);
+            assert!(s.phase == Phase::Flying && s.pos.y > 0.79, "{} {}", s.pos, s.crash_reason);
+        }
+    }
+}
+
+/// However hard it lands, what is to be seen of a small quadcopter stays out of the ground.
+#[test]
+fn a_hard_landing_does_not_push_a_small_quad_into_the_ground() {
+    for p in quads() {
+        for (lean, down) in [(0.0, 4.0), (0.0, 9.0), (0.7, 6.0), (2.6, 9.0)] {
+            let mut s = falling(&p, 0.3, Vec3::Y * -down);
+            s.rot = Quat::from_rotation_z(lean);
+            for _ in 0..1500 {
+                coast(&p, &mut s, &Flat, &[], 0.001);
+                let low = p.contacts.iter().map(|c| (s.pos + s.rot * c.pos).y).fold(f32::MAX, f32::min);
+                assert!(low > -GIVE - 0.0005, "lean {lean}, {down} m/s: {low}");
+            }
+        }
+    }
+}

@@ -950,6 +950,7 @@ pub fn ground_cover(x: f32, z: f32) -> Cover {
     if visualization_world::village::paved(x, z) > 0.3
         || visualization_world::village::path(x, z) > 0.3
         || visualization_world::village::indoors(x, z)
+        || visualization_world::clubhouse::covers(x, z)
         || visualization_world::farms::track(x, z) > 0.6
         || visualization_world::trails::path(x, z) > 0.5
         || visualization_world::railway::bed(x, z) > 0.2

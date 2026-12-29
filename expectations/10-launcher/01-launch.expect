@@ -126,6 +126,16 @@ Feature: Launching
     When the pilot launches
     Then the place of the started program is the Alpine Valley in winter
 
+  Expectation: ALPINE CLUBHOUSE starts the whoop indoors
+    Under Place, ALPINE CLUBHOUSE is there for the two quadcopters on Betaflight only: the planes
+    need more room. See [[Flying indoors]].
+    Given the launch target is FLY
+    And the flight controller choice is WITHOUT ARDUPILOT
+    And the hand-flown plane choice is AIR65 II (WHOOP)
+    And the place choice is ALPINE CLUBHOUSE
+    When the pilot launches
+    Then the place of the started program is the Alpine Clubhouse
+
   Expectation: ALPINE WINTER goes to the station
     Given the launch target is GROUND STATION
     And the place choice is ALPINE WINTER

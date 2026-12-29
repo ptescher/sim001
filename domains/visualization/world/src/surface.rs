@@ -3,7 +3,7 @@
 //! [`terrain::ground_height`] is the shape of the land, exact at every point. What is drawn is not
 //! quite that: the land is a mesh of triangles, up to 6 m across on the far mountains, and other
 //! things lie on it: the lake's water or its ice, and in winter the snow that has bridged the
-//! stream, the snow over the railway's track and the plough's banks. An aircraft must stop at what
+//! stream, the snow over the railway's track and the plough's banks, and the clubhouse's floor. An aircraft must stop at what
 //! the pilot sees, so the physics asks [`height`] here, and the renderer draws from the same
 //! functions ([`Chunk::vertex`], `stream::covered`, `railway::laid`, `snowbanks::bank`).
 
@@ -157,6 +157,9 @@ pub fn height(x: f32, z: f32) -> f32 {
     if !terrain::alpine() {
         return land;
     }
+    if let Some(floor) = crate::clubhouse::floor(x, z) {
+        return floor;
+    }
     let winter = crate::environment::winter();
     let snow = if winter { [crate::stream::covered(x, z), crate::snowbanks::bank(x, z)] } else { [None; 2] };
     snow.into_iter().chain([crate::railway::laid(x, z, winter)]).flatten().fold(land, f32::max)
@@ -168,6 +171,9 @@ fn in_lake(x: f32, z: f32, land: f32) -> bool {
 
 /// The way up from that surface: over half a metre each way, as wide as a small aircraft.
 pub fn normal(x: f32, z: f32) -> Vec3 {
+    if crate::clubhouse::floor(x, z).is_some() {
+        return Vec3::Y;
+    }
     let e = 0.5;
     Vec3::new(height(x - e, z) - height(x + e, z), 2.0 * e, height(x, z - e) - height(x, z + e)).normalize()
 }

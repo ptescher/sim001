@@ -59,8 +59,8 @@ pub struct Choices {
     pub no_build: bool,
     /// `None` is the Alpine Valley.
     pub map: Option<String>,
-    /// Without a map: the Alpine Valley in summer (`valley`) or in winter (`winter`): the sim's
-    /// `--scene`.
+    /// Without a map: the Alpine Valley in summer (`valley`) or in winter (`winter`), or indoors in
+    /// its clubhouse (`clubhouse`, see [`Choices::scene_flown`]): the sim's `--scene`.
     pub scene: &'static str,
     /// Station only: the TX15 on its serial line carries the sticks, telemetry and MAVLink.
     pub use_serial: bool,
@@ -170,9 +170,20 @@ impl Choices {
     fn place_args(&self) -> Vec<String> {
         match &self.map {
             Some(m) => vec!["--map".into(), m.clone()],
-            None if self.scene != "valley" => vec!["--scene".into(), self.scene.into()],
+            None if self.scene_flown() != "valley" => vec!["--scene".into(), self.scene_flown().into()],
             None => vec![],
         }
+    }
+
+    /// Whether the picked plane can fly indoors: a small quadcopter that the sim flies by itself.
+    pub fn flies_indoors(&self) -> bool {
+        let small = matches!(self.hand_flown, "air65" | "seeker3-betaflight");
+        self.target == Target::Sim && !self.flight_controller && small
+    }
+
+    /// The scene to fly in: with a plane that does not fly indoors, the clubhouse's valley.
+    pub fn scene_flown(&self) -> &'static str {
+        if self.scene == "clubhouse" && !self.flies_indoors() { "winter" } else { self.scene }
     }
 
     /// The real place whose map the program needs. Towers has places of its own.
@@ -355,14 +366,18 @@ pub struct PlaceTile {
     pub id: String,
 }
 
-/// The pictures under Place: the Alpine Valley in summer and in winter and each real place (`maps`), or,
-/// for TOWERS, the places the game is played in.
-pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
+/// The pictures under Place for what is picked: the Alpine Valley in summer and in winter, its
+/// clubhouse for a plane that flies indoors, and each real place (`maps`), or, for TOWERS, the places
+/// the game is played in.
+pub fn place_tiles(picked: &Choices, maps: &[String]) -> Vec<PlaceTile> {
     let tile = |name: &str, id: &str| PlaceTile { name: name.into(), id: id.into() };
-    if target == Target::Towers {
+    if picked.target == Target::Towers {
         return TowersPlace::ALL.iter().map(|p| tile(p.name(), p.id())).collect();
     }
     let mut t = vec![tile("ALPINE VALLEY", "map-none"), tile("ALPINE WINTER", "scene-winter")];
+    if picked.flies_indoors() {
+        t.push(tile("ALPINE CLUBHOUSE", "scene-clubhouse"));
+    }
     t.extend(maps.iter().map(|m| PlaceTile { name: m.to_uppercase(), id: format!("map-{m}") }));
     t
 }
@@ -370,12 +385,13 @@ pub fn place_tiles(target: Target, maps: &[String]) -> Vec<PlaceTile> {
 /// The picture of a place, by its tile's id: the ones built in, or a real place's own
 /// (`maps/NAME/preview.jpg`). Each is read once.
 fn picture(id: &str) -> Option<Arc<Image>> {
-    use visualization_world::picture::{TOWERS, VALLEY, WINTER, of_map};
+    use visualization_world::picture::{CLUBHOUSE, TOWERS, VALLEY, WINTER, of_map};
     static PICTURES: Mutex<BTreeMap<String, Option<Arc<Image>>>> = Mutex::new(BTreeMap::new());
     let read = || {
         let jpeg = match id {
             "map-none" | "towers-alpine" => VALLEY.to_vec(),
             "scene-winter" | "towers-winter" => WINTER.to_vec(),
+            "scene-clubhouse" => CLUBHOUSE.to_vec(),
             "place-towers" => TOWERS.to_vec(),
             _ => of_map(&layout().home.join("maps").join(id.strip_prefix("map-")?))?,
         };
@@ -701,7 +717,7 @@ impl Launcher {
 
     /// The pictures under Place, for what is picked now.
     pub fn place_tiles(&self) -> Vec<PlaceTile> {
-        place_tiles(self.choices.target, &self.maps)
+        place_tiles(&self.choices, &self.maps)
     }
 
     /// STOP: ends the program, and the log slides down (the line at the bottom says how it ended).
@@ -945,8 +961,9 @@ impl Launcher {
         for t in self.place_tiles() {
             let on = match t.id.as_str() {
                 _ if towers => self.choices.towers_place.id() == t.id,
-                "map-none" => self.choices.map.is_none() && self.choices.scene == "valley",
-                "scene-winter" => self.choices.map.is_none() && self.choices.scene == "winter",
+                "map-none" => self.choices.map.is_none() && self.choices.scene_flown() == "valley",
+                "scene-winter" => self.choices.map.is_none() && self.choices.scene_flown() == "winter",
+                "scene-clubhouse" => self.choices.map.is_none() && self.choices.scene_flown() == "clubhouse",
                 id => self.choices.map.as_deref() == id.strip_prefix("map-"),
             };
             let id = t.id.clone();
@@ -961,6 +978,7 @@ impl Launcher {
                 match id.as_str() {
                     "map-none" => (c.map, c.scene) = (None, "valley"),
                     "scene-winter" => (c.map, c.scene) = (None, "winter"),
+                    "scene-clubhouse" => (c.map, c.scene) = (None, "clubhouse"),
                     m => c.map = m.strip_prefix("map-").map(str::to_string),
                 }
                 cx.notify();
@@ -1454,17 +1472,18 @@ mod tests {
     #[test]
     fn towers_shows_its_places_and_the_others_every_place() {
         let maps = vec!["berkeley".to_string(), "cypress".to_string()];
-        let names = |t| place_tiles(t, &maps).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let at = |target| Choices { target, ..Choices::default() };
+        let names = |t| place_tiles(&at(t), &maps).into_iter().map(|p| p.name).collect::<Vec<_>>();
         let every = ["ALPINE VALLEY", "ALPINE WINTER", "BERKELEY", "CYPRESS"];
         assert_eq!(names(Target::Station), every);
         assert_eq!(names(Target::Sim), every);
         assert_eq!(names(Target::Towers), ["THE VALLEY OF TOWERS", "ALPINE VALLEY", "ALPINE WINTER"]);
-        let ids: Vec<String> = place_tiles(Target::Sim, &maps).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = place_tiles(&at(Target::Sim), &maps).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["map-none", "scene-winter", "map-berkeley", "map-cypress"]);
-        let ids: Vec<String> = place_tiles(Target::Towers, &maps).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = place_tiles(&at(Target::Towers), &maps).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["place-towers", "towers-alpine", "towers-winter"]);
         assert!(ids.iter().all(|id| picture(id).is_some()), "each place of Towers has its picture");
-        for t in place_tiles(Target::Sim, &maps) {
+        for t in place_tiles(&at(Target::Sim), &maps) {
             assert!(picture(&t.id).is_some(), "{} has its picture", t.name);
         }
         assert!(picture("map-nowhere").is_none(), "a place without a picture has a plain tile");
@@ -1494,6 +1513,30 @@ mod tests {
         // A real place has no winter: its map wins.
         let c = Choices { scene: "winter", map: Some("cypress".into()), ..Choices::default() };
         assert_eq!(c.sim_args(), ["--aircraft", "t1s-vtol", "--map", "cypress"]);
+    }
+
+    #[test]
+    fn the_clubhouse_is_for_the_small_quads() {
+        let whoop = Choices {
+            target: Target::Sim,
+            flight_controller: false,
+            hand_flown: "air65",
+            scene: "clubhouse",
+            ..Choices::default()
+        };
+        let offered = |c: &Choices| place_tiles(c, &[]).iter().any(|t| t.id == "scene-clubhouse");
+        assert!(offered(&whoop) && picture("scene-clubhouse").is_some());
+        assert_eq!(whoop.sim_args(), ["--aircraft", "air65", "--scene", "clubhouse"]);
+        assert!(offered(&Choices { hand_flown: "seeker3-betaflight", ..whoop.clone() }));
+        // A plane, or a quadcopter with ArduPilot, starts in the valley outside.
+        for c in [
+            Choices { hand_flown: HAND_FLOWN[0].0, ..whoop.clone() },
+            Choices { flight_controller: true, ..whoop.clone() },
+            Choices { target: Target::Station, ..whoop.clone() },
+        ] {
+            assert!(!offered(&c));
+            assert_eq!(c.place_args(), ["--scene", "winter"]);
+        }
     }
 
     #[test]
