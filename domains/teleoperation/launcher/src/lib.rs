@@ -66,12 +66,12 @@ pub fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![Menu::new("SIM001 Launcher").items(vec![MenuItem::action("Quit", Quit)])]);
-        let bounds = Bounds::centered(None, size(px(1100.0), px(840.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1240.0), px(860.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Below this the panels would run off the window: the left column is 520 wide.
-                window_min_size: Some(size(px(900.0), px(560.0))),
+                // Below this the text on the pictures would not fit.
+                window_min_size: Some(size(px(900.0), px(640.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("SIM001 Launcher".into()),
                     appears_transparent: true,

@@ -1,5 +1,5 @@
 Feature: Launching
-  Pick what to start on the LAUNCH screen, then click LAUNCH. GROUND STATION starts the sim,
+  Pick what to start on the MODE step. GROUND STATION starts the sim,
   ArduPilot SITL and the console together. FLY starts the sim alone. WITH ARDUPILOT
   flies the T1-S VTOL. WITHOUT ARDUPILOT flies the plain T1-S Ranger in the sim, or the
   Air65 II or the Seeker 3 on Betaflight ([[Flying a whoop]]). In the
@@ -11,13 +11,14 @@ Feature: Launching
   ([[The commander and a pilot]]). SPECTATOR shows the whole game of two computer commanders, with
   no fog.
   DRONE CAMERAS turns the 3D view of the game, and the pictures from the drones, on or off.
-  The launcher opens on the station with ArduPilot, in the Alpine Valley. Under Place, each
-  place has a picture. The Alpine Valley has a ski town with a chairlift up the slope behind it.
+  The launcher opens with the station, ArduPilot and the Alpine Valley picked. On the PLACE step,
+  each place has a picture. The Alpine Valley has a ski town with a chairlift up the slope behind it.
   ALPINE WINTER is the same valley on a December afternoon: snow, the sun behind the peaks, and
   the houses lit up for the holidays. The other places are real ones, from their map packs. A game
   of Towers is played in the valley made for it, THE VALLEY OF TOWERS, or in the Alpine Valley, in
   summer or in winter ([[Towers in the Alpine Valley]]), so TOWERS shows a picture of each.
 
+  [[Going through the steps]] shows how to get from one step to the next, and
   [[Running and stopping a program]] tells you what LAUNCH does next.
 
   Expectation: FLY picks the sim alone
