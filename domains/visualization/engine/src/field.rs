@@ -240,6 +240,9 @@ pub fn spawn_world(
     crate::railway::spawn_railway(commands, meshes, materials, images);
     crate::paragliding::spawn_paragliding(commands, meshes, materials, images);
     crate::wildlife::spawn_wildlife(commands, meshes, materials, images);
+    if festive {
+        crate::rooms::string_lights(&mut bulbs);
+    }
     crate::festive::spawn_bulbs(commands, meshes, materials, &bulbs);
 
     // ---- field furniture: pylons, pilot, windsock ----

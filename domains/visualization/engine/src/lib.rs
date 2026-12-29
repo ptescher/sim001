@@ -54,6 +54,7 @@ pub mod railway;
 pub mod recreation;
 pub mod rocks;
 pub mod rooftops;
+pub mod rooms;
 pub mod scatter;
 pub mod scenery;
 pub mod seawall;
@@ -74,6 +75,8 @@ pub mod village;
 pub mod whoop;
 pub mod wildlife;
 
+/// The clubhouse as it is built; [`rooms`] draws it.
+pub use visualization_world::clubhouse;
 pub use visualization_world::{environment, realsite, surface, terrain};
 
 use bevy::light::atmosphere::ScatteringMedium;
@@ -236,6 +239,8 @@ impl Plugin for EnginePlugin {
                     .chain()
                     .in_set(EngineSet::Draw),
             );
+        let rooms = (rooms::light_rooms, rooms::adapt_cameras).after(camera::park_main_camera);
+        app.add_systems(Update, rooms.in_set(EngineSet::Draw));
         app.add_systems(Update, (piste::move_chairs, piste::runs::move_snowcat).in_set(EngineSet::Draw));
         app.add_systems(Update, lakeside::move_lakeside.in_set(EngineSet::Draw));
         app.add_systems(Update, (recreation::move_rounders, recreation::move_sledders).in_set(EngineSet::Draw));
@@ -253,6 +258,7 @@ impl Plugin for EnginePlugin {
         snow::snow_plugin(app);
         rooftops::rooftops_plugin(app);
         shade::shade_plugin(app);
+        app.add_plugins(rooms::shadows::ShadowsPlugin);
     }
 }
 

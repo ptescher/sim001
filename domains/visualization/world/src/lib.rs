@@ -4,6 +4,7 @@
 
 #![allow(clippy::type_complexity)]
 
+pub mod clubhouse;
 pub mod environment;
 pub mod far;
 pub mod farms;

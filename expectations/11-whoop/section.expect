@@ -45,6 +45,15 @@ Vocabulary:
     Say: fly slowly into the branches of a tree
   Event: the whoop flies fast into a tree
     Say: fly into a tree at full speed
+  State: the place of the whoop is indoors | outdoors
+    Shows: indoors: the whoop is in a room of the clubhouse
+    Shows: outdoors: the whoop is outside, over the snow or the grass
+  Event: the whoop flies into a wall of the clubhouse
+    Say: fly in the clubhouse, and touch a wall
+  Event: the whoop climbs into a ceiling of the clubhouse
+    Say: climb in the clubhouse until the whoop touches the ceiling
+  Event: the whoop flies out through the terrace door
+    Say: fly out of the great room of the clubhouse through the open door
 
   Phrase: the whoop has just started
     Say: start the sim with the Air65 II. In [[The launcher]], click FLY, then WITHOUT ARDUPILOT, then AIR65 II (WHOOP), then LAUNCH. (From source, you can instead run `cargo run --release --bin sim001 -- --aircraft air65`.) The whoop is on the ground in front of you, there is no wind, and you see it from the pilot box. Press C twice for the view from its camera

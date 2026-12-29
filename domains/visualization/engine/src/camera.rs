@@ -146,6 +146,8 @@ pub fn spawn_camera(
     let p = terrain::pilot_pos();
     let mut cam = commands.spawn((
         MainCamera,
+        // It draws to an image, so Bevy has to be told whose view the lamps' shadows are for.
+        bevy::camera::ShadowLodOrigin,
         Camera3d::default(),
         RenderTarget::Image(image.into()),
         Projection::Perspective(PerspectiveProjection { fov: 50f32.to_radians(), near: 0.05, ..default() }),
@@ -552,8 +554,7 @@ pub fn update_camera(
 
     let target_fov = match cs.mode {
         CamMode::LineOfSight => {
-            let p = terrain::pilot_pos();
-            let eye = Vec3::new(p.x, terrain::ground_height(p.x, p.z) + 1.7, p.z);
+            let eye = terrain::pilot_stand().pos + Vec3::Y * 1.7;
             t.translation = eye;
             let look = pos - eye;
             if look.length() > 0.5 {
@@ -591,6 +592,8 @@ pub fn update_camera(
             cs.chase_pos = cs.chase_pos.lerp(desired, k);
             let ground = terrain::ground_height(cs.chase_pos.x, cs.chase_pos.z) + clear;
             cs.chase_pos.y = cs.chase_pos.y.max(ground);
+            // Indoors it stays on this side of the walls.
+            cs.chase_pos = crate::clubhouse::in_sight(pos, cs.chase_pos);
             t.translation = cs.chase_pos;
             t.look_at(pos + Vec3::Y * over, Vec3::Y);
             60.0

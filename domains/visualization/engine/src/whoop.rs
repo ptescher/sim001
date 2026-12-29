@@ -10,7 +10,7 @@
 use crate::prop::Prop;
 use crate::smallparts::SmallParts;
 use bevy::prelude::*;
-use simulation_aircraft::air65::{BOTTOM, LAYOUT, MOTOR_Y, PROP_RADIUS};
+use simulation_aircraft::air65::{BOTTOM, DUCT_RADIUS, LAYOUT, MOTOR_Y, PROP_RADIUS};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -64,8 +64,9 @@ impl Parts {
     }
 }
 
-// The rings: their inside, and how high they stand (mm).
+// The rings: their inside, their outside, and how high they stand (mm).
 const RING_INSIDE: f32 = PROP_RADIUS * 1000.0 + 0.7;
+const RING_OUTSIDE: f32 = DUCT_RADIUS * 1000.0;
 const RING_LOW: f32 = 1.0;
 const RING_TOP: f32 = 5.0;
 /// The middle of the ring's wall.
@@ -118,8 +119,8 @@ fn duct(p: &mut Parts, m: Vec3) {
         (r + 0.1, RING_LOW),
         (r + 0.9, RING_LOW),
         (r + 1.1, 2.6),
-        (r + 1.5, 4.0),
-        (r + 1.6, 4.6),
+        (RING_OUTSIDE - 0.1, 4.0),
+        (RING_OUTSIDE, 4.6),
         (r + 1.3, RING_TOP),
         (r + 0.8, RING_TOP),
         (r + 0.4, 4.5),
@@ -490,13 +491,22 @@ mod tests {
         // At the prop's height there is nothing inside the ring.
         let inside = frame.iter().filter(|p| p.y > 0.0015 && p.y < 0.006).map(from_motor).fold(1.0, f32::min);
         assert!(inside > PROP_RADIUS + 0.0004, "the prop hits the frame {inside} m out");
-        assert!(RING_INSIDE + 1.6 < 1000.0 * x, "the rings run into each other");
+        assert!(RING_OUTSIDE < 1000.0 * x, "the rings run into each other");
         const { assert!(RING_TOP - RING_LOW < 5.0, "a pipe, not a ring") };
         // The rings are joined up: the frame crosses the middle, ahead, behind, left and right.
         for (a, b) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
             let d = Vec3::new(a, 0.0, b);
             assert!(frame.iter().any(|p| p.dot(d) > 0.02 && (*p - d * p.dot(d)).with_y(0.0).length() < 0.002));
         }
+    }
+
+    /// What you see touch a wall is what the physics touches it with.
+    #[test]
+    fn the_rings_reach_as_far_as_the_flight_models_ducts() {
+        use simulation_aircraft::air65::ARM;
+        let out = of(&body(), Kind::Frame).iter().map(|p| p.x.abs()).fold(0.0, f32::max);
+        let duct = ARM + DUCT_RADIUS;
+        assert!((out - duct).abs() < 0.00003, "the rings reach {out} m, the ducts {duct} m");
     }
 
     #[test]

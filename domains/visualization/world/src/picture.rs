@@ -11,6 +11,8 @@ use std::path::Path;
 pub const VALLEY: &[u8] = include_bytes!("../places/valley.jpg");
 /// The Alpine Valley in winter.
 pub const WINTER: &[u8] = include_bytes!("../places/winter.jpg");
+/// The Alpine Valley's clubhouse, from inside.
+pub const CLUBHOUSE: &[u8] = include_bytes!("../places/clubhouse.jpg");
 /// The valley of Towers.
 pub const TOWERS: &[u8] = include_bytes!("../places/towers.jpg");
 
@@ -27,7 +29,17 @@ pub fn of_site() -> Option<Cow<'static, [u8]>> {
     if terrain::real().is_some() {
         return terrain::map_dir().and_then(of_map).map(Cow::from);
     }
-    Some(if environment::winter() { WINTER } else { VALLEY }.into())
+    let here = environment::environment();
+    Some(
+        if here.indoors {
+            CLUBHOUSE
+        } else if environment::winter() {
+            WINTER
+        } else {
+            VALLEY
+        }
+        .into(),
+    )
 }
 
 #[cfg(test)]
@@ -38,6 +50,7 @@ mod tests {
     fn every_place_has_a_wide_picture() {
         let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../maps");
         let mut all = vec![("valley", VALLEY.to_vec()), ("winter", WINTER.to_vec()), ("towers", TOWERS.to_vec())];
+        all.push(("clubhouse", CLUBHOUSE.to_vec()));
         for name in ["cypress", "berkeley"] {
             all.push((name, of_map(&maps.join(name)).unwrap_or_else(|| panic!("{name} has no preview.jpg"))));
         }

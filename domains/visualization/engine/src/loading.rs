@@ -29,6 +29,7 @@ pub struct WorldBuild {
     vegetation: VegetationBuild,
     /// The coarse terrain the winter sun's shadows are cast from.
     sun_terrain: Option<(Mesh, crate::shade::ShadeMap)>,
+    rooms: Option<crate::rooms::Rooms>,
 }
 
 #[derive(Default)]
@@ -103,7 +104,13 @@ pub fn loading_plugin(app: &mut App) {
     );
 }
 
-fn start_loading(mut commands: Commands, mut images: ResMut<Assets<Image>>, title: Res<Title>) {
+fn start_loading(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    title: Res<Title>,
+    settings: Res<crate::RenderSettings>,
+) {
+    let raytracing = settings.raytracing;
     let shared = Arc::new(Mutex::new(Shared { stage: "Starting".into(), ..default() }));
     let worker = shared.clone();
     std::thread::Builder::new()
@@ -124,6 +131,8 @@ fn start_loading(mut commands: Commands, mut images: ResMut<Assets<Image>>, titl
                 set(0.06 + 0.70 * done as f32 / total as f32, &format!("Baking terrain  {done}/{total}"));
             });
             let sun_terrain = crate::field::long_shadows().then(terrain_render::sun_terrain);
+            set(0.76, "Lighting the clubhouse");
+            let rooms = crate::rooms::build(raytracing);
             let mut step = 0.0;
             let mut vegetation = vegetation::build_vegetation(|stage| {
                 step += 1.0;
@@ -134,7 +143,7 @@ fn start_loading(mut commands: Commands, mut images: ResMut<Assets<Image>>, titl
             let mut g = worker.lock().unwrap();
             g.fraction = 0.88;
             g.stage = "Uploading to the GPU".into();
-            g.result = Some(WorldBuild { terrain, trees, plants, obstacles, vegetation, sun_terrain });
+            g.result = Some(WorldBuild { terrain, trees, plants, obstacles, vegetation, sun_terrain, rooms });
         })
         .expect("spawn world generation thread");
 
@@ -178,6 +187,10 @@ fn advance_loading(
                         Transform::IDENTITY,
                         bevy::camera::visibility::RenderLayers::layer(crate::field::SUN_ONLY),
                     ));
+                }
+                if let Some(rooms) = build.rooms {
+                    let (m, i) = (&mut materials, &mut images);
+                    crate::rooms::spawn(rooms, &mut commands, &mut meshes, m, i, settings.raytracing);
                 }
                 let total = build.terrain.len();
                 loading.phase = Phase::Uploading {

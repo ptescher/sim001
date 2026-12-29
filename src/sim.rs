@@ -1,7 +1,7 @@
 //! Simulation core shared between the render thread and the ArduPilot bridge thread.
 
 use crate::places::{Place, Start};
-use crate::{betaflight, betaflight_sitl, places, surface, terrain};
+use crate::{betaflight, betaflight_sitl, clubhouse, places, surface, terrain};
 use bevy::math::Vec3;
 use recreation_games::pilot::Fbwa;
 use recreation_games::{Clock, Field, Kind, PILOTS, Radio, Session, Surroundings};
@@ -1024,8 +1024,11 @@ fn sitl_json(s: &FlightState, wind: Vec3, rc: &[u16; 8]) -> String {
     simulation_sitl::sensor_json(s, wind, rc, Vec3::new(p.x, terrain::ground_height(p.x, p.z), p.z))
 }
 
-/// Wind at a point: mean wind with a boundary-layer profile plus turbulence.
+/// Wind at a point: mean wind with a boundary-layer profile plus turbulence. There is none indoors.
 pub fn wind_at(w: &WindSettings, pos: Vec3, t: f64) -> Vec3 {
+    if clubhouse::indoors(pos) {
+        return Vec3::ZERO;
+    }
     let to_dir = -Vec3::new(w.from_dir.sin(), 0.0, -w.from_dir.cos());
     let agl = (pos.y - terrain::ground_height(pos.x, pos.z)).max(0.3);
     let profile = (agl / 10.0).powf(0.16).min(1.4);
@@ -1069,6 +1072,15 @@ mod tests {
         assert!(to.normalize().dot(ahead) > 0.95, "straight ahead: {to}");
         let (at, home) = (vtol().state.pos, terrain::start().pos);
         assert_eq!((at.x, at.z), (home.x, home.z), "ArduPilot's home stays");
+    }
+
+    /// The clubhouse keeps the wind out.
+    #[test]
+    fn there_is_no_wind_indoors() {
+        let wind = WindSettings { speed: 6.0, from_dir: 1.0, turbulence: 0.5 };
+        let room = clubhouse::stand().unwrap().pos + Vec3::Y;
+        assert!((0..20).all(|t| wind_at(&wind, room, t as f64) == Vec3::ZERO));
+        assert!(wind_at(&wind, room - Vec3::Z * 20.0, 1.0).length() > 2.0, "there is outside");
     }
 
     /// In a Q mode the throttle stick sets the climb rate, with the middle holding height: a
