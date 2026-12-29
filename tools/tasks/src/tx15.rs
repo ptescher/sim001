@@ -87,7 +87,9 @@ fn install(ours: &Path, card: &Path, names: &[(String, String)], replace: &[Stri
     if !card.join("MODELS").is_dir() || !card.join("RADIO/radio.yml").is_file() {
         return Err(Error::other(format!("{} is not the SD card of an EdgeTX radio", card.display())));
     }
-    let models = models(&ours.join("MODELS"))?;
+    // Companion mirrors a radio's card into our folder: the numbered files are that radio's own.
+    let mut models = models(&ours.join("MODELS"))?;
+    models.retain(|(path, _)| number(path).is_none());
     for from in names.iter().map(|(from, _)| from).chain(replace) {
         if !models.iter().any(|(_, text)| name(text) == *from) {
             return Err(Error::other(format!("there is no model {from} here")));
@@ -379,6 +381,30 @@ mod tests {
         assert_eq!(files(), first);
         assert_eq!(fs::read_to_string(card.join("BACKUP/MODELS/model2.yml")).unwrap(), old);
         fs::remove_dir_all(&card).unwrap();
+    }
+
+    /// Companion mirrors a radio's card into our folder, with that radio's own models.
+    #[test]
+    fn a_radios_own_models_in_our_folder_stay_off_the_card() {
+        let dir = std::env::temp_dir().join(format!("tx15-mirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (ours, card) = (dir.join("ours"), dir.join("card"));
+        for file in FILES {
+            let to = ours.join(file);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, "").unwrap();
+        }
+        fs::create_dir_all(ours.join("MODELS")).unwrap();
+        fs::write(ours.join("MODELS/air65.yml"), model("air65")).unwrap();
+        fs::write(ours.join("MODELS/model1.yml"), "header: \n   name: \"Someone's\"\n").unwrap();
+        fs::create_dir_all(card.join("MODELS")).unwrap();
+        fs::create_dir_all(card.join("RADIO")).unwrap();
+        fs::write(card.join("RADIO/radio.yml"), "").unwrap();
+
+        install(&ours, &card, &[], &[]).unwrap();
+        let names: Vec<_> = models(&card.join("MODELS")).unwrap().iter().map(|(_, t)| name(t)).collect();
+        assert_eq!(names, ["Air65 II"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A model whose controls are not ours stays so, and the task says it. With ours, it says nothing.
