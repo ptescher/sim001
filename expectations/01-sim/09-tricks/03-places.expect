@@ -1,7 +1,13 @@
 Feature: Game places
-  Four blue rings hang in the sky over the field: TAG on the left, and TRICK LESSONS,
-  CALL-OUTS and FREESTYLE on the right. Fly into a ring to start its game as you fly. The
+  Four blue rings hang in the sky over the field: FREESTYLE and TAG on the left, and
+  TRICK LESSONS and CALL-OUTS on the right. Fly into a ring to start its game as you fly. The
   rings go away while you play, and come back when the game is over.
+
+  The ring that you fly toward is bright, and the others are dim. Its name shows how far your
+  plane is from it. A pole goes from each ring to a circle on the ground. When your plane is
+  near a ring, a line goes from the plane to the ground too. In the line-of-sight view, the
+  name then shows FLY OUT when the plane is in front of the ring, and COME BACK when it is
+  behind the ring.
 
   The rings are only on the view of the pilot. Your plane flies through them, and the cameras
   of the [[ground station]] do not show them. When the ground station flies your plane, the
