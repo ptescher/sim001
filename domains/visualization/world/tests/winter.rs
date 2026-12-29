@@ -2,7 +2,7 @@
 //! once in a process, so this is a test file of its own.
 
 use glam::Vec3;
-use simulation_physics::{Environment, FlightState, Phase, Start, Terrain, step};
+use simulation_physics::{Environment, FlightState, Obstacles, Phase, Start, Terrain, step};
 use visualization_world::environment::{self, Season};
 use visualization_world::terrain::{self, WATER_LEVEL, WorldTerrain, ground_height};
 use visualization_world::{railway, stream, village};
@@ -20,7 +20,7 @@ fn dropped(x: f32, z: f32, from: f32) -> FlightState {
     s.pos = Vec3::new(x, from, z);
     let calm = Environment { wind: Vec3::ZERO };
     for _ in 0..3600 {
-        step(&p, &mut s, &Default::default(), &calm, &WorldTerrain, &[], 1.0 / 1200.0);
+        step(&p, &mut s, &Default::default(), &calm, &WorldTerrain, &Obstacles::NONE, 1.0 / 1200.0);
     }
     s
 }

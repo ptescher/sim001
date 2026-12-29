@@ -58,7 +58,7 @@ pub fn run_script(
     let steps = if ap { AP_STEPS } else { STEPS };
     if script.done.is_empty() {
         script.done = vec![false; steps.len()];
-        sim.0.lock().unwrap().mode = FlightMode::Angle;
+        sim.0.lock().unwrap().domain.mode = FlightMode::Angle;
     }
     if !ap {
         // Launch at 75% throttle, then a gentle climbing right bank.
@@ -122,13 +122,13 @@ pub fn log_state(
     info!(
         "t={:.0} phase {:?} {} pos {:.1?} vel {:.1?} rot {:.2?} thr {:.2} mode {:?} ap {} pwm {:?} cam {:?}",
         time.elapsed_secs(),
-        c.state.phase,
-        c.state.crash_reason,
-        c.state.pos,
-        c.state.vel,
-        c.state.rot,
-        c.sticks.throttle,
-        c.mode,
+        c.domain.state.phase,
+        c.domain.state.crash_reason,
+        c.domain.state.pos,
+        c.domain.state.vel,
+        c.domain.state.rot,
+        c.domain.sticks.throttle,
+        c.domain.mode,
         c.ap.status,
         &c.ap.pwm[..5],
         ct

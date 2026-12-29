@@ -70,7 +70,7 @@ mod tests {
     use super::*;
     use glam::Vec3;
     use simulation_aircraft::t1s_ranger;
-    use simulation_physics::{Environment, Flat, Phase, Start, step};
+    use simulation_physics::{Environment, Flat, Obstacles, Phase, Start, step};
 
     const DT: f32 = 1.0 / 400.0;
 
@@ -102,7 +102,7 @@ mod tests {
         let n = (secs / DT) as usize;
         for i in 0..n {
             let c = ap.fly(&s, &d, DT);
-            step(&params, &mut s, &c.mix(), &Environment { wind: Vec3::ZERO }, &Flat, &[], DT);
+            step(&params, &mut s, &c.mix(), &Environment { wind: Vec3::ZERO }, &Flat, &Obstacles::NONE, DT);
             if i + (1.0 / DT) as usize >= n {
                 let (r, p, _) = euler(s.rot);
                 last.push((r.to_degrees(), p.to_degrees()));

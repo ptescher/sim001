@@ -376,15 +376,15 @@ fn run(core: &Mutex<SimCore>, socket: &UdpSocket, udp: u16) {
         }
         let (state, channels) = {
             let mut c = core.lock().unwrap();
-            let paused = c.paused;
+            let paused = c.domain.paused;
             if silent {
-                c.armed = false;
+                c.domain.armed = false;
                 c.whoop_link.iter_mut().for_each(|link| link.report = None);
             }
             if !paused {
                 c.step_whoop(&out, DT);
             }
-            (state_packet(&c.state, time, paused), c.whoop_channels())
+            (state_packet(&c.domain.state, time, paused), c.whoop_channels())
         };
         // (Betaflight may not listen yet.)
         let _ = socket.send_to(&state, ("127.0.0.1", udp + 2));
@@ -446,18 +446,18 @@ impl SimCore {
         let mut rc = match self.uart_rc.filter(|rc| betaflight::receive(rc).is_some()) {
             Some(rc) => rc,
             None => {
-                let s = &self.sticks;
+                let s = &self.domain.sticks;
                 let us = |x: f32| (1500.0 + 500.0 * x.clamp(-1.0, 1.0)).round() as u16;
                 let mut rc = [1000; 16];
                 // CH2 high is the stick forward.
                 rc[..4].copy_from_slice(&[us(s.roll), us(-s.pitch), us(2.0 * s.throttle - 1.0), us(s.yaw)]);
-                rc[4] = if self.arm_switch { 2000 } else { 1000 };
+                rc[4] = if self.domain.arm_switch { 2000 } else { 1000 };
                 rc[5] = match self.wanted_mode() {
                     FlightMode::Angle => 1000,
                     FlightMode::Horizon => 1500,
                     _ => 2000,
                 };
-                rc[6] = if self.turtle { 2000 } else { 1000 };
+                rc[6] = if self.domain.turtle { 2000 } else { 1000 };
                 if let Some(aux) = link.and_then(|l| l.aux) {
                     (rc[4], rc[5], rc[6], rc[7]) = (aux.ch5, aux.ch6, aux.ch7, aux.ch8);
                 }
@@ -472,15 +472,15 @@ impl SimCore {
 
     /// The mode that the pilot asks for. The whoop's own Betaflight takes it at once.
     pub fn wanted_mode(&self) -> FlightMode {
-        self.whoop_link.as_ref().and_then(|l| l.wanted).unwrap_or(self.mode)
+        self.whoop_link.as_ref().and_then(|l| l.wanted).unwrap_or(self.domain.mode)
     }
 
     pub fn whoop_reports(&mut self, r: Report) {
         let Some(link) = &mut self.whoop_link else { return };
         link.report = Some((Instant::now(), r));
         // Betaflight looks at the turtle switch as it arms.
-        self.flipping = r.armed && self.turtle && (self.flipping || !self.armed);
-        (self.armed, self.mode) = (r.armed, r.mode);
+        self.domain.flipping = r.armed && self.domain.turtle && (self.domain.flipping || !self.domain.armed);
+        (self.domain.armed, self.domain.mode) = (r.armed, r.mode);
     }
 }
 
@@ -514,7 +514,7 @@ mod tests {
         c.set_arm_switch(true);
         assert_eq!(c.whoop_channels()[4], 2000);
         c.reset();
-        assert_eq!((c.whoop_channels()[4], c.arm_switch), (1000, false));
+        assert_eq!((c.whoop_channels()[4], c.domain.arm_switch), (1000, false));
         c.set_arm_switch(true);
         assert_eq!(c.whoop_channels()[4], 2000, "one press arms it");
 
@@ -572,22 +572,27 @@ mod tests {
         let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
         let core = Arc::new(Mutex::new(SimCore::new(params, vec![], false, 9002)));
         fly(core.clone(), running);
-        let lean = |c: &SimCore| (c.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+        let lean = |c: &SimCore| (c.domain.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
         let until = |what: &str, secs: u64, ok: &dyn Fn(&SimCore) -> bool| {
             let end = Instant::now() + Duration::from_secs(secs);
             loop {
                 let c = core.lock().unwrap();
                 if ok(&c) {
-                    println!("{what}: height {:.2} lean {:.1} omega {:.1}", c.state.pos.y, lean(&c), c.state.omega);
+                    println!(
+                        "{what}: height {:.2} lean {:.1} omega {:.1}",
+                        c.domain.state.pos.y,
+                        lean(&c),
+                        c.domain.state.omega
+                    );
                     return;
                 }
                 let report = c.whoop_link.as_ref().unwrap().report();
                 let why = format!(
                     "{what}: {report:?} at {} lean {:.1} omega {:.1} motors {:?}",
-                    c.state.pos,
+                    c.domain.state.pos,
                     lean(&c),
-                    c.state.omega,
-                    &c.last_cmd.out[..4]
+                    c.domain.state.omega,
+                    &c.domain.last_cmd.out[..4]
                 );
                 drop(c);
                 if Instant::now() > end {
@@ -597,50 +602,50 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        let sticks = |set: &dyn Fn(&mut crate::sim::Sticks)| set(&mut core.lock().unwrap().sticks);
+        let sticks = |set: &dyn Fn(&mut crate::sim::Sticks)| set(&mut core.lock().unwrap().domain.sticks);
         until("ready", 15, &|c| {
             c.whoop_link.as_ref().unwrap().report().is_some_and(|r| r.refuses == 0 && r.mode == FlightMode::Angle)
         });
-        let ground = core.lock().unwrap().state.pos.y;
+        let ground = core.lock().unwrap().domain.state.pos.y;
         core.lock().unwrap().set_arm_switch(true);
-        until("armed", 2, &|c| c.armed);
+        until("armed", 2, &|c| c.domain.armed);
         sticks(&|s| s.throttle = 0.42);
-        until("up", 6, &|c| c.state.pos.y > ground + 3.0);
-        core.lock().unwrap().state.pos.y += 40.0;
+        until("up", 6, &|c| c.domain.state.pos.y > ground + 3.0);
+        core.lock().unwrap().domain.state.pos.y += 40.0;
         sticks(&|s| s.throttle = 0.32);
         std::thread::sleep(Duration::from_millis(700));
         // A second in the hover: no shake and no spin.
         let (mut worst, mut most) = (0.0f32, 0.0f32);
         for _ in 0..200 {
             let c = core.lock().unwrap();
-            (worst, most) = (worst.max(c.state.omega.length()), most.max(lean(&c)));
+            (worst, most) = (worst.max(c.domain.state.omega.length()), most.max(lean(&c)));
             drop(c);
             std::thread::sleep(Duration::from_millis(5));
         }
-        let climb = core.lock().unwrap().state.vel.y;
+        let climb = core.lock().unwrap().domain.state.vel.y;
         println!("hover: turns at most {worst:.2} rad/s, leans at most {most:.1}, climbs {climb:.1} m/s");
         assert!(worst < 0.6 && most < 5.0, "it is steady: {worst:.2} rad/s, {most:.1} degrees");
         assert!(climb.abs() < 4.0, "a third of the throttle hovers: {climb:.1} m/s");
         sticks(&|s| s.yaw = 0.5);
-        until("turns right", 2, &|c| c.state.omega.y < -1.5);
+        until("turns right", 2, &|c| c.domain.state.omega.y < -1.5);
         // All the way, and let go: it stays armed, and stops without hunting.
         sticks(&|s| s.yaw = 1.0);
-        until("turns fast", 2, &|c| c.state.omega.y < -8.0);
+        until("turns fast", 2, &|c| c.domain.state.omega.y < -8.0);
         sticks(&|s| s.yaw = 0.0);
         std::thread::sleep(Duration::from_millis(500));
         let mut worst = 0.0f32;
         for _ in 0..100 {
-            worst = worst.max(core.lock().unwrap().state.omega.length());
+            worst = worst.max(core.lock().unwrap().domain.state.omega.length());
             std::thread::sleep(Duration::from_millis(5));
         }
         println!("after a turn: at most {worst:.2} rad/s");
-        assert!(core.lock().unwrap().armed && worst < 0.5, "it stops turning: {worst:.2} rad/s");
+        assert!(core.lock().unwrap().domain.armed && worst < 0.5, "it stops turning: {worst:.2} rad/s");
         core.lock().unwrap().apply(&crate::replay::Input::Mode(FlightMode::Acro));
-        until("acro", 2, &|c| c.mode == FlightMode::Acro);
+        until("acro", 2, &|c| c.domain.mode == FlightMode::Acro);
         sticks(&|s| s.roll = 1.0);
-        until("as fast as the factory's rates", 2, &|c| c.state.omega.length().to_degrees() > 560.0);
+        until("as fast as the factory's rates", 2, &|c| c.domain.state.omega.length().to_degrees() > 560.0);
         sticks(&|s| s.roll = 0.0);
-        until("stops rolling", 1, &|c| c.state.omega.length() < 0.5);
+        until("stops rolling", 1, &|c| c.domain.state.omega.length() < 0.5);
         stop();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -660,14 +665,15 @@ mod tests {
             let params = (simulation_aircraft::find(aircraft).unwrap().params)();
             let core = Arc::new(Mutex::new(SimCore::new(params, vec![], false, 9002)));
             fly(core.clone(), running);
-            let up = |c: &SimCore| (c.state.rot * Vec3::Y).y;
+            let up = |c: &SimCore| (c.domain.state.rot * Vec3::Y).y;
             let until = |what: &str, secs: f32, ok: &dyn Fn(&SimCore) -> bool| {
                 let end = Instant::now() + Duration::from_secs_f32(secs);
                 while !ok(&core.lock().unwrap()) {
                     if Instant::now() > end {
                         let c = core.lock().unwrap();
                         let report = c.whoop_link.as_ref().unwrap().report();
-                        let why = format!("{name}, {what}: {report:?} {:.2} up, {:?}", up(&c), &c.last_cmd.out[..4]);
+                        let why =
+                            format!("{name}, {what}: {report:?} {:.2} up, {:?}", up(&c), &c.domain.last_cmd.out[..4]);
                         drop(c);
                         stop();
                         panic!("{why}");
@@ -684,33 +690,33 @@ mod tests {
                 }
                 {
                     let mut c = core.lock().unwrap();
-                    c.state.pos.y += 1.2;
-                    (c.state.vel, c.state.omega) = (Vec3::Y, Vec3::Z * spin);
+                    c.domain.state.pos.y += 1.2;
+                    (c.domain.state.vel, c.domain.state.omega) = (Vec3::Y, Vec3::Z * spin);
                 }
                 std::thread::sleep(Duration::from_millis(1500));
             }
-            until("on its back", 1.0, &|c| c.turned_over() && c.state.vel.length() < 0.05);
+            until("on its back", 1.0, &|c| c.turned_over() && c.domain.state.vel.length() < 0.05);
             core.lock().unwrap().set_turtle_switch(true);
             until("turtle mode takes it as it lies", 3.0, &|c| refuses(c) == Some(0));
             core.lock().unwrap().set_arm_switch(true);
-            until("armed in turtle mode", 2.0, &|c| c.armed && c.flipping);
+            until("armed in turtle mode", 2.0, &|c| c.domain.armed && c.domain.flipping);
             // Hold the stick until it passes its side, and let go. It can tumble on: then once more.
             // Hold the stick to the right, all the way. It goes over, and not on round.
-            core.lock().unwrap().sticks.roll = 1.0;
-            until("goes over", 3.0, &|c| up(c) > 0.95 && c.state.on_ground);
+            core.lock().unwrap().domain.sticks.roll = 1.0;
+            until("goes over", 3.0, &|c| up(c) > 0.95 && c.domain.state.on_ground);
             std::thread::sleep(Duration::from_millis(700));
-            core.lock().unwrap().sticks.roll = 0.0;
+            core.lock().unwrap().domain.sticks.roll = 0.0;
             assert!(up(&core.lock().unwrap()) > 0.9);
             core.lock().unwrap().set_turtle_switch(false);
-            until("disarms with the switch", 2.0, &|c| !c.armed && !c.flipping);
+            until("disarms with the switch", 2.0, &|c| !c.domain.armed && !c.domain.flipping);
             core.lock().unwrap().set_arm_switch(false);
             until("ready again", 5.0, &|c| refuses(c) == Some(0));
             core.lock().unwrap().set_arm_switch(true);
-            until("armed again", 2.0, &|c| c.armed && !c.flipping);
-            let ground = core.lock().unwrap().state.pos.y;
-            core.lock().unwrap().sticks.throttle = 0.6;
-            until("flies on", 4.0, &|c| c.state.pos.y > ground + 1.5 && up(c) > 0.9);
-            assert_eq!(core.lock().unwrap().resets, 0);
+            until("armed again", 2.0, &|c| c.domain.armed && !c.domain.flipping);
+            let ground = core.lock().unwrap().domain.state.pos.y;
+            core.lock().unwrap().domain.sticks.throttle = 0.6;
+            until("flies on", 4.0, &|c| c.domain.state.pos.y > ground + 1.5 && up(c) > 0.9);
+            assert_eq!(core.lock().unwrap().domain.resets, 0);
             stop();
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -729,18 +735,27 @@ mod tests {
         let params = (simulation_aircraft::find("air65").unwrap().params)();
         let core = Arc::new(Mutex::new(SimCore::new(params, vec![], false, 9002)));
         fly(core.clone(), running);
-        let lean = |c: &SimCore| (c.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+        let lean = |c: &SimCore| (c.domain.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
         let until = |what: &str, secs: u64, ok: &dyn Fn(&SimCore) -> bool| {
             let end = Instant::now() + Duration::from_secs(secs);
             loop {
                 let c = core.lock().unwrap();
                 if ok(&c) {
-                    println!("{what}: height {:.2} lean {:.1} omega {:.1}", c.state.pos.y, lean(&c), c.state.omega);
+                    println!(
+                        "{what}: height {:.2} lean {:.1} omega {:.1}",
+                        c.domain.state.pos.y,
+                        lean(&c),
+                        c.domain.state.omega
+                    );
                     return;
                 }
                 let report = c.whoop_link.as_ref().unwrap().report();
-                let why =
-                    format!("{what}: {report:?} at {} lean {:.1}, motors {:?}", c.state.pos, lean(&c), c.last_cmd);
+                let why = format!(
+                    "{what}: {report:?} at {} lean {:.1}, motors {:?}",
+                    c.domain.state.pos,
+                    lean(&c),
+                    c.domain.last_cmd
+                );
                 drop(c);
                 if Instant::now() > end {
                     stop();
@@ -753,57 +768,57 @@ mod tests {
         until("ready", 15, &|c| {
             c.whoop_link.as_ref().unwrap().report().is_some_and(|r| r.refuses == 0 && r.mode == FlightMode::Angle)
         });
-        let ground = core.lock().unwrap().state.pos.y;
+        let ground = core.lock().unwrap().domain.state.pos.y;
         core.lock().unwrap().set_arm_switch(true);
-        until("armed", 2, &|c| c.armed);
-        core.lock().unwrap().sticks.throttle = 0.55;
-        until("up", 4, &|c| c.state.pos.y > ground + 2.0);
-        core.lock().unwrap().sticks.throttle = 0.42;
+        until("armed", 2, &|c| c.domain.armed);
+        core.lock().unwrap().domain.sticks.throttle = 0.55;
+        until("up", 4, &|c| c.domain.state.pos.y > ground + 2.0);
+        core.lock().unwrap().domain.sticks.throttle = 0.42;
         until("level", 2, &|c| lean(c) < 4.0);
         // All the way round, and let go: the nose stops without a wag.
-        core.lock().unwrap().sticks.yaw = 1.0;
-        until("turns fast", 2, &|c| c.state.omega.y < -9.0);
-        core.lock().unwrap().sticks.yaw = 0.0;
+        core.lock().unwrap().domain.sticks.yaw = 1.0;
+        until("turns fast", 2, &|c| c.domain.state.omega.y < -9.0);
+        core.lock().unwrap().domain.sticks.yaw = 0.0;
         hold(400);
         let mut wag = 0.0f32;
         for _ in 0..100 {
-            wag = wag.max(core.lock().unwrap().state.omega.y.abs());
+            wag = wag.max(core.lock().unwrap().domain.state.omega.y.abs());
             hold(5);
         }
         println!("after a turn: at most {wag:.2} rad/s");
-        assert!(core.lock().unwrap().armed && wag < 0.5, "it stops turning: {wag:.2} rad/s");
-        core.lock().unwrap().sticks.pitch = -0.4;
+        assert!(core.lock().unwrap().domain.armed && wag < 0.5, "it stops turning: {wag:.2} rad/s");
+        core.lock().unwrap().domain.sticks.pitch = -0.4;
         // Betaflight leans by the rates' curve (70 at the centre, 670 at the end) and not in proportion:
         // 60° * (0.4 * 70 + 0.4² * 600) / 670 = 11°.
-        until("leans forward", 2, &|c| lean(c) > 9.0 && c.state.vel.length() > 0.5);
+        until("leans forward", 2, &|c| lean(c) > 9.0 && c.domain.state.vel.length() > 0.5);
         hold(300);
         let leant = lean(&core.lock().unwrap());
         assert!((9.0..14.0).contains(&leant), "as far as the stick asks: {leant}");
-        core.lock().unwrap().sticks.pitch = -1.0;
+        core.lock().unwrap().domain.sticks.pitch = -1.0;
         until("full stick", 2, &|c| lean(c) > 54.0);
-        core.lock().unwrap().sticks.pitch = 0.0;
+        core.lock().unwrap().domain.sticks.pitch = 0.0;
         until("levels", 2, &|c| lean(c) < 4.0);
         {
             let mut c = core.lock().unwrap();
             c.apply(&crate::replay::Input::Mode(FlightMode::Acro));
-            c.state.pos.y += 20.0;
+            c.domain.state.pos.y += 20.0;
         }
-        until("acro", 2, &|c| c.mode == FlightMode::Acro);
-        core.lock().unwrap().sticks.roll = 1.0;
+        until("acro", 2, &|c| c.domain.mode == FlightMode::Acro);
+        core.lock().unwrap().domain.sticks.roll = 1.0;
         until("rolls over", 2, &|c| lean(c) > 170.0);
-        core.lock().unwrap().sticks.roll = 0.0;
+        core.lock().unwrap().domain.sticks.roll = 0.0;
         // A crash: the pilot puts it back with the arm switch still on. It stays off until the switch
         // has moved, and then it flies again.
         {
             let mut c = core.lock().unwrap();
             c.whoop_link.as_mut().unwrap().aux =
                 Some(visualization_pads::input::AuxChannels { ch5: 2000, ch6: 1000, ch7: 1000, ch8: 1000 });
-            c.sticks.throttle = 0.0;
+            c.domain.sticks.throttle = 0.0;
             c.reset();
         }
         hold(1000);
-        assert!(core.lock().unwrap().state.pos.y < ground + 0.1, "it is on the ground at once");
-        assert!(!core.lock().unwrap().armed, "put back, it is off");
+        assert!(core.lock().unwrap().domain.state.pos.y < ground + 0.1, "it is on the ground at once");
+        assert!(!core.lock().unwrap().domain.armed, "put back, it is off");
         let switch = |on: bool| {
             let mut c = core.lock().unwrap();
             c.whoop_link.as_mut().unwrap().aux.as_mut().unwrap().ch5 = if on { 2000 } else { 1000 };
@@ -812,20 +827,20 @@ mod tests {
         switch(false);
         until("ready again", 5, &|c| c.whoop_link.as_ref().unwrap().report().is_some_and(|r| r.refuses == 0));
         switch(true);
-        until("armed again", 2, &|c| c.armed);
-        core.lock().unwrap().sticks.throttle = 0.55;
-        until("up again", 4, &|c| c.state.pos.y > ground + 2.0 && lean(c) < 6.0);
+        until("armed again", 2, &|c| c.domain.armed);
+        core.lock().unwrap().domain.sticks.throttle = 0.55;
+        until("up again", 4, &|c| c.domain.state.pos.y > ground + 2.0 && lean(c) < 6.0);
         // Betaflight stops in the air (Configurator's "Save and Reboot" does that): so do the motors,
         // and it starts again. (Its port is still the one that Configurator knows.)
         KEPT.lock().unwrap().as_mut().unwrap().child.kill().unwrap();
-        until("motors stop", 1, &|c| !c.armed && c.last_cmd.out[0] == 0.0);
+        until("motors stop", 1, &|c| !c.domain.armed && c.domain.last_cmd.out[0] == 0.0);
         switch(false);
-        core.lock().unwrap().sticks.throttle = 0.0;
+        core.lock().unwrap().domain.sticks.throttle = 0.0;
         until("back", 10, &|c| c.whoop_link.as_ref().unwrap().report().is_some_and(|r| r.refuses == 0));
         switch(true);
-        until("armed a third time", 2, &|c| c.armed);
+        until("armed a third time", 2, &|c| c.domain.armed);
         switch(false);
-        until("disarmed", 2, &|c| !c.armed);
+        until("disarmed", 2, &|c| !c.domain.armed);
         stop();
         let _ = std::fs::remove_dir_all(dir);
     }

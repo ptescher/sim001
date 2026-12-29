@@ -79,7 +79,7 @@ pub use visualization_world::{environment, realsite, surface, terrain};
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use model::PLANES;
-use simulation_physics::Obstacle;
+use std::sync::Arc;
 
 #[derive(Resource, Clone)]
 pub struct RenderSettings {
@@ -168,7 +168,7 @@ pub struct ViewInput {
 
 /// What the world puts in a plane's way, ready once loading is done. A simulation flies into it.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct Obstacles(pub Vec<Obstacle>);
+pub struct Obstacles(pub Arc<simulation_physics::Obstacles>);
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EngineSet {

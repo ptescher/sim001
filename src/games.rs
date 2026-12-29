@@ -213,7 +213,7 @@ fn update(
     mut panel_text_q: Single<&mut Text, (With<PanelText>, Without<Label>)>,
 ) {
     let c = sim.0.lock().unwrap();
-    let game = c.game.as_ref();
+    let game = c.domain.game.as_ref();
     let course = game.filter(|g| g.kind == Kind::Race).map(|g| &g.course);
     let arena = game.filter(|g| g.kind == Kind::Tag).map(|g| g.arena);
 
@@ -271,7 +271,7 @@ fn update(
             **panel = Visibility::Visible;
             **panel_text_q = Text::new(panel_text(g));
         }
-        None => match &c.tricks {
+        None => match &c.domain.tricks {
             Some(t) => {
                 **panel = Visibility::Visible;
                 **panel_text_q = Text::new(t.panel());

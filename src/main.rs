@@ -207,9 +207,9 @@ fn main() {
     let core = Arc::new(Mutex::new(SimCore::new(params.clone(), vec![], ap_enabled, ap_port)));
     // The places that start the games are for a pilot: not in the scripted pictures, nor for a plane that a
     // ground station flies (it could fly into one).
-    core.lock().unwrap().places_on = !flag("--shots") && !flag("--ardupilot");
+    core.lock().unwrap().domain.places_on = !flag("--shots") && !flag("--ardupilot");
     if ap_enabled {
-        core.lock().unwrap().direct = direct;
+        core.lock().unwrap().domain.direct = direct;
         ardupilot::spawn_bridge(core.clone(), ap_port, ardupilot::Plane::Yours);
         if own_sitl || ap_by_service {
             sitl::watch_heartbeat(core.clone());
@@ -475,18 +475,18 @@ fn publish_scene(sim: Res<SharedSim>, input: Res<PilotInput>, mut scene: ResMut<
     let c = sim.0.lock().unwrap();
     for (i, slot) in scene.vehicles.iter_mut().enumerate() {
         *slot = match i {
-            0 => Some(pose(&c.state, c.params.whoop)),
+            0 => Some(pose(&c.domain.state, c.params.whoop)),
             // With ArduPilot their planes are on the field between games too.
-            i => match &c.game {
+            i => match &c.domain.game {
                 Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state, false)),
-                None => c.parked.get(i - 1).map(|s| pose(s, false)),
+                None => c.domain.parked.get(i - 1).map(|s| pose(s, false)),
             },
         };
     }
     scene.wind = Wind {
-        from_dir: c.wind.from_dir,
-        speed: c.wind.speed,
-        at_sock: c.wind_at(Vec3::new(18.0, 5.0, 6.0), c.state.time),
+        from_dir: c.domain.wind.from_dir,
+        speed: c.domain.wind.speed,
+        at_sock: c.wind_at(Vec3::new(18.0, 5.0, 6.0), c.domain.state.time),
     };
     view.cycle |= input.has(Action::Camera);
     view.toggle_auto_zoom |= input.has(Action::Zoom);
@@ -552,7 +552,7 @@ fn sim_update(
         input.sticks = input::Sticks { roll, pitch, throttle, yaw };
     }
     // (A hook, the tests' stand-in pilot, holds the sticks itself.)
-    if c.hook.is_none() && input.sticks != c.sticks {
+    if c.hook.is_none() && input.sticks != c.domain.sticks {
         put(&mut c, replay::Input::Sticks(input.sticks));
     }
     c.pilot_radio = input.profile == Some(input::Profile::Radio);
@@ -590,7 +590,7 @@ fn sim_update(
             Action::Tag => put(&mut c, replay::Input::Game(recreation_games::Kind::Tag)),
             Action::Tricks => put(&mut c, replay::Input::Tricks),
             Action::Places => {
-                let on = !c.places_on;
+                let on = !c.domain.places_on;
                 put(&mut c, replay::Input::Places(on));
                 input.notice = format!("Game places {}", if on { "shown" } else { "hidden" });
             }
@@ -604,17 +604,17 @@ fn sim_update(
             Action::Turtle if whoop_keys => {
                 // On the ground it goes with a whoop that is disarmed: B arms it after that. In the
                 // air the switch does nothing, and the whoop flies on.
-                if c.state.on_ground {
+                if c.domain.state.on_ground {
                     put(&mut c, replay::Input::ArmSwitch(false));
                 }
-                let on = !c.turtle;
+                let on = !c.domain.turtle;
                 put(&mut c, replay::Input::TurtleSwitch(on));
             }
             Action::ApArm if whoop_keys => {
                 // B is a push button: a try that was refused starts again from off.
                 // The real Betaflight sees the switch only as the channels go to it: one move a press.
                 let linked = c.whoop_link.is_some();
-                let on = if linked { !c.arm_switch } else { !c.armed };
+                let on = if linked { !c.domain.arm_switch } else { !c.domain.armed };
                 put(&mut c, replay::Input::ArmSwitch(false));
                 if on {
                     put(&mut c, replay::Input::ArmSwitch(true));
@@ -628,8 +628,8 @@ fn sim_update(
                 input.notice = "The switches of the radio arm it, pick the mode and switch turtle mode".into();
             }
             // Self-levelling and rate hold are a flight controller's: a plane without one stays in MANUAL.
-            Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => {
-                let next = c.mode.next();
+            Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.domain.direct) => {
+                let next = c.domain.mode.next();
                 put(&mut c, replay::Input::Mode(next));
             }
             Action::Rewind => {
@@ -640,20 +640,20 @@ fn sim_update(
                 };
             }
             Action::ControlSource if c.ap.enabled => {
-                c.direct = !c.direct;
-                input.notice = if c.direct {
-                    format!("DIRECT: sticks fly the plane ({}); ArduPilot only watches", c.mode.label())
+                c.domain.direct = !c.domain.direct;
+                input.notice = if c.domain.direct {
+                    format!("DIRECT: sticks fly the plane ({}); ArduPilot only watches", c.domain.mode.label())
                 } else {
                     "ARDUPILOT flies the plane".into()
                 };
             }
             Action::Rates => {
-                let high = !c.high_rates;
+                let high = !c.domain.high_rates;
                 put(&mut c, replay::Input::Rates(high));
             }
-            Action::Pause => c.paused = !c.paused,
+            Action::Pause => c.domain.paused = !c.domain.paused,
             Action::DiffThrust => {
-                let on = !c.diff_thrust;
+                let on = !c.domain.diff_thrust;
                 put(&mut c, replay::Input::DiffThrust(on));
             }
             Action::Recharge => {
@@ -670,7 +670,7 @@ fn sim_update(
     }
 
     // Wind controls.
-    let mut wind = c.wind;
+    let mut wind = c.domain.wind;
     if keys.just_pressed(KeyCode::BracketRight) {
         wind.speed = (wind.speed + 1.0).min(15.0);
     }
@@ -686,7 +686,7 @@ fn sim_update(
     if keys.just_pressed(KeyCode::Slash) {
         wind.turbulence = if wind.turbulence >= 0.99 { 0.0 } else { (wind.turbulence + 0.25).min(1.0) };
     }
-    if wind != c.wind {
+    if wind != c.domain.wind {
         put(&mut c, replay::Input::Wind(wind));
     }
     drop(put);
@@ -701,7 +701,7 @@ fn sim_update(
         // Physics is stepped by the ArduPilot bridge's thread, or Betaflight's.
         return;
     }
-    if c.paused {
+    if c.domain.paused {
         *acc = 0.0;
         return;
     }
@@ -775,7 +775,7 @@ mod tests {
             input.actions = key.into_iter().collect();
             self.0.update();
             let c = self.0.world().resource::<SharedSim>().0.lock().unwrap();
-            (c.armed, c.mode.label())
+            (c.domain.armed, c.domain.mode.label())
         }
     }
 
@@ -809,7 +809,7 @@ mod tests {
             rc[..6].copy_from_slice(&ch);
             w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
             let (armed, mode) = w.frame(None, 0.7, None);
-            (armed, mode, w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks)
+            (armed, mode, w.0.world().resource::<SharedSim>().0.lock().unwrap().domain.sticks)
         };
         assert_eq!(line([1500, 1500, 1000, 1500, 1000, 1000]), (false, "ANGLE", Sticks::default()));
         assert_eq!(line([1500, 1500, 1000, 1500, 2000, 1500]), (true, "HORIZON", Sticks::default()));
@@ -840,10 +840,10 @@ mod tests {
     fn the_keyboard_switches_turtle_mode() {
         let mut w = Whoop::new();
         let core = w.0.world().resource::<SharedSim>().0.clone();
-        let state = |c: &sim::SimCore| (c.turtle, c.armed, c.flipping);
-        core.lock().unwrap().state.on_ground = true;
+        let state = |c: &sim::SimCore| (c.domain.turtle, c.domain.armed, c.domain.flipping);
+        core.lock().unwrap().domain.state.on_ground = true;
         w.frame(None, 0.0, Some(Action::ApArm));
-        core.lock().unwrap().state.on_ground = true;
+        core.lock().unwrap().domain.state.on_ground = true;
         w.frame(None, 0.0, Some(Action::Turtle));
         assert_eq!(state(&core.lock().unwrap()), (true, false, false), "it disarms on the ground");
         w.frame(None, 0.0, Some(Action::ApArm));
@@ -853,8 +853,8 @@ mod tests {
         w.frame(None, 0.0, Some(Action::ApArm));
         {
             let mut c = core.lock().unwrap();
-            c.state.on_ground = false;
-            c.state.pos.y += 20.0;
+            c.domain.state.on_ground = false;
+            c.domain.state.pos.y += 20.0;
         }
         w.frame(None, 0.0, Some(Action::Turtle));
         assert_eq!(state(&core.lock().unwrap()), (true, true, false), "in the air it flies on");
@@ -870,14 +870,14 @@ mod tests {
         (rc[0], rc[1], rc[2], rc[3]) = (2000, 1250, 1600, 1000);
         w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
         w.frame(None, 0.0, None);
-        let s = w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks;
+        let s = w.0.world().resource::<SharedSim>().0.lock().unwrap().domain.sticks;
         assert_eq!((s.roll, s.pitch, s.yaw), (1.0, -0.5, -1.0));
         assert!((s.throttle - 0.6).abs() < 1e-3);
         // Lost: the keys have it.
         rc[2] = aviation_computer::FAILSAFE_THROTTLE;
         w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
         w.frame(None, 0.2, None);
-        assert_eq!(w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks.throttle, 0.2);
+        assert_eq!(w.0.world().resource::<SharedSim>().0.lock().unwrap().domain.sticks.throttle, 0.2);
     }
 
     /// Crashed with the arm switch on and the throttle open, the whoop comes back by itself after
@@ -897,12 +897,12 @@ mod tests {
             }
             let c = core.lock().unwrap();
             let next = takeoff::steps(&c, &watch, takeoff::Hands::Radio).into_iter().find(|s| !s.done).unwrap();
-            (c.state.phase == simulation_physics::Phase::Crashed, watch.flown, next.text)
+            (c.domain.state.phase == simulation_physics::Phase::Crashed, watch.flown, next.text)
         };
         fly(&mut w, 1.0, false, 0.0);
         fly(&mut w, 0.5, true, 0.0);
         assert!(fly(&mut w, 1.0, true, 0.6).1, "it flies");
-        core.lock().unwrap().state.phase = simulation_physics::Phase::Crashed;
+        core.lock().unwrap().domain.state.phase = simulation_physics::Phase::Crashed;
         assert!(fly(&mut w, 19.0, true, 0.6).0, "still down");
         assert_eq!(fly(&mut w, 3.0, true, 0.6), (false, false, "Throttle stick all the way down".into()));
         assert_eq!(fly(&mut w, 0.5, true, 0.0).2, "Flip SA (arm, CH5) OFF");

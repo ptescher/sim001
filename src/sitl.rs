@@ -123,9 +123,9 @@ pub fn watch_heartbeat(core: Arc<Mutex<SimCore>>) {
                             let c = core.lock().unwrap();
                             println!(
                                 "ap-trace: [t {:.0} s, sticks {:.2}, ground {}] {}",
-                                c.state.time,
-                                c.sticks.throttle,
-                                c.state.on_ground,
+                                c.domain.state.time,
+                                c.domain.sticks.throttle,
+                                c.domain.state.on_ground,
                                 c.ap.watch.report(c.ap.vehicle())
                             );
                         }

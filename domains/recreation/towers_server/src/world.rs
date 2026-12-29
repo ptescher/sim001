@@ -6,7 +6,6 @@
 //! The flight model's world is x east, y up, z south (`cognition_agent::world_to_ned`).
 
 use crate::terrain::Valley;
-use crate::trees::Forest;
 use glam::{Vec2, Vec3};
 use recreation_games::{Controls, Preflight, Radio, flying_slot, mode_slot};
 use recreation_towers::seat::{Mission, STICKS_TIMEOUT, Sticks};
@@ -15,8 +14,7 @@ use recreation_towers::{
 };
 use recreation_towers_ground::{drone_name, leg_for};
 use simulation_aircraft::{ActuatorCommands, AircraftParams};
-use simulation_physics::Obstacle;
-use simulation_physics::{Environment, FlightState, Phase, Start, step};
+use simulation_physics::{Environment, FlightState, Obstacles, Phase, Start, step};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -214,9 +212,8 @@ pub struct World {
     pub shown: Vec<(Option<Order>, bool, Vec<Queued>)>,
     /// The ground: flat, with the mountains.
     terrain: Valley,
-    /// The trees, for the flight model, and the ones near the plane being stepped.
-    forest: Forest,
-    near: Vec<Obstacle>,
+    /// The trees, for the flight model.
+    forest: Obstacles,
     /// GO: when the drones' own time (drone 0's, s) gets here, the game starts.
     pub go: f64,
     pub crashes: u32,
@@ -251,7 +248,7 @@ impl World {
     pub fn new(rules: Rules, go: f64) -> World {
         let game = Game::new(rules);
         let n = game.drones.len();
-        let forest = Forest::new(&game.map);
+        let forest = crate::trees::forest(&game.map);
         let terrain = Valley(game.map.clone());
         // A bigger place has bigger batteries (Rules::battery_scale).
         let params: Vec<AircraftParams> = game
@@ -288,7 +285,6 @@ impl World {
             shown: vec![(Some(Order::Home), false, vec![]); n],
             terrain,
             forest,
-            near: vec![],
             go,
             crashes: 0,
             trail: vec![VecDeque::new(); n],
@@ -352,14 +348,13 @@ impl World {
     pub fn step_drone(&mut self, i: usize, pwm: &[u16; 16], dt: f32) -> Radio {
         self.packets[i] += 1;
         let cmd = ActuatorCommands::from_pwm(&self.params[i], pwm);
-        self.forest.near(self.planes[i].pos, &mut self.near);
         step(
             &self.params[i],
             &mut self.planes[i],
             &cmd,
             &Environment { wind: Vec3::ZERO },
             &self.terrain,
-            &self.near,
+            &self.forest,
             dt,
         );
         self.sync(i);
@@ -457,13 +452,15 @@ impl World {
         let d = &self.game.drones[i];
         let (at, alt) = to_field(self.planes[i].pos);
         let tree = self
-            .near
+            .forest
+            .all()
             .iter()
             .filter(|o| o.top > self.planes[i].pos.y)
             .map(|o| {
                 let (tat, _) = to_field(o.pos);
                 (tat.distance(at) - o.radius, tat, o.top, o.radius)
             })
+            .filter(|t| t.0 < 40.0)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let towers: Vec<String> =
             self.game.towers.iter().enumerate().map(|(k, t)| format!("{k}:{:.0}", t.at.distance(at))).collect();
