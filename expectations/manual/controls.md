@@ -78,7 +78,7 @@ The *SIM001FC* widget does the work on the radio. A radio without it on the mode
 2. On the radio, set *USB Serial (VCP)* to *LUA* in the hardware settings.
 3. Do this for each model that you fly: open *Screen setup*, and choose *SIM001FC* for a zone of a main view.
 4. Plug the radio in, and choose the serial port (*VCP*) when EdgeTX asks.
-5. In the launcher, *TX15 ON SERIAL* is on. Press LAUNCH.
+5. In the launcher, click READY at the top of the window. *TX15 ON SERIAL* is on. Click LAUNCH.
 
 The second line of the HUD says *Radio on its serial line* when the sticks arrive. If the radio sends no sticks, the HUD says so, and the keyboard flies until it does. When the radio has sent its sticks and then stops, the autopilot sees a lost radio, as in the air.
 
@@ -125,7 +125,7 @@ Before you fly, lean the right stick forward with the whoop on the ground. The d
 The sim can fly the Air65 II with the real Betaflight (2026.12.2), as a program on your computer. Then the arming rules, the modes, the PID loop and the rates are Betaflight's own. The motors, the battery and the air are the sim's.
 
 1. In the folder of the repository, run `betaflight/build_native.sh` once. It takes about a minute.
-2. Start the launcher and choose the Air65 II. The line above LAUNCH says *Betaflight built*. Press LAUNCH.
+2. Start the launcher and choose the Air65 II. The READY step says *Betaflight built*. Click LAUNCH.
 
 The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the middle of the screen gives Betaflight's reason. With Betaflight you cannot rewind the flight, and the high and low rates of the sim do nothing.
 

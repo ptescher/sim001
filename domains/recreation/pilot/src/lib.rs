@@ -425,7 +425,7 @@ mod tests {
     use super::*;
     use glam::Quat;
     use simulation_aircraft::AircraftParams;
-    use simulation_physics::{Environment, Flat, Phase, Start};
+    use simulation_physics::{Environment, Flat, Obstacles, Phase, Start};
 
     const DT: f32 = 1.0 / 600.0;
 
@@ -452,7 +452,7 @@ mod tests {
     ) {
         for _ in 0..(seconds / DT) as usize {
             let c = pilot(s).mix();
-            physics::step(p, s, &c, &Environment::default(), &Flat, &[], DT);
+            physics::step(p, s, &c, &Environment::default(), &Flat, &Obstacles::NONE, DT);
             look(s);
         }
     }
@@ -632,7 +632,7 @@ mod tests {
         for _ in 0..(40.0 / DT) as usize {
             let (pos, vel) = other(t);
             let c = pilot.intercept(&s, pos, vel, &Flat, DT);
-            physics::step(&p, &mut s, &c.mix(), &Environment::default(), &Flat, &[], DT);
+            physics::step(&p, &mut s, &c.mix(), &Environment::default(), &Flat, &Obstacles::NONE, DT);
             t += DT;
             closest = closest.min(s.pos.distance(other(t).0));
         }
@@ -669,7 +669,7 @@ mod tests {
 mod probe {
     use super::*;
     use glam::Quat;
-    use simulation_physics::{Environment, Flat, Phase, Start};
+    use simulation_physics::{Environment, Flat, Obstacles, Phase, Start};
 
     #[test]
     #[ignore]
@@ -688,7 +688,15 @@ mod probe {
                 let mut c = Controls::default();
                 for _ in 0..(15.0 / dt) as usize {
                     c = pilot.hold(&s, bank * DEG, 0.0, thr, &Flat, dt);
-                    simulation_physics::step(&p, &mut s, &c.mix(), &Environment::default(), &Flat, &[], dt);
+                    simulation_physics::step(
+                        &p,
+                        &mut s,
+                        &c.mix(),
+                        &Environment::default(),
+                        &Flat,
+                        &Obstacles::NONE,
+                        dt,
+                    );
                 }
                 let (roll, pitch, _) = physics::euler(s.rot);
                 println!(

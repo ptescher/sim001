@@ -9,17 +9,17 @@ const DT: f32 = 1.0 / 600.0;
 
 fn core() -> SimCore {
     let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 9002);
-    c.wind.speed = 0.0;
-    c.wind.turbulence = 0.0;
+    c.domain.wind.speed = 0.0;
+    c.domain.wind.turbulence = 0.0;
     c
 }
 
 fn airborne(c: &mut SimCore, speed: f32, alt: f32) {
-    c.state.phase = Phase::Flying;
-    c.state.pos = Vec3::new(0.0, alt, 0.0);
-    c.state.rot = Quat::IDENTITY;
-    c.state.vel = Vec3::NEG_Z * speed;
-    c.state.omega = Vec3::ZERO;
+    c.domain.state.phase = Phase::Flying;
+    c.domain.state.pos = Vec3::new(0.0, alt, 0.0);
+    c.domain.state.rot = Quat::IDENTITY;
+    c.domain.state.vel = Vec3::NEG_Z * speed;
+    c.domain.state.omega = Vec3::ZERO;
 }
 
 fn run(c: &mut SimCore, secs: f32) {
@@ -43,20 +43,20 @@ pub fn run_all() {
     for thr in [0.0, 0.3, 0.45, 0.6, 0.8, 1.0] {
         let mut c = core();
         airborne(&mut c, 14.0, 300.0);
-        c.sticks.throttle = thr;
+        c.domain.sticks.throttle = thr;
         run(&mut c, 25.0);
-        let y0 = c.state.pos.y;
+        let y0 = c.domain.state.pos.y;
         run(&mut c, 5.0);
-        let (roll, pitch, _) = physics::euler(c.state.rot);
+        let (roll, pitch, _) = physics::euler(c.domain.state.rot);
         println!(
             "thr {:.2}: airspeed {:5.1} m/s, climb {:+5.2} m/s, pitch {:+5.1}°, roll {:+5.1}°, AoA(wing) {:+5.1}°, current {:4.1} A",
             thr,
-            c.state.airspeed,
-            (c.state.pos.y - y0) / 5.0,
+            c.domain.state.airspeed,
+            (c.domain.state.pos.y - y0) / 5.0,
             pitch.to_degrees(),
             roll.to_degrees(),
-            c.state.alpha[1].to_degrees(),
-            c.state.current
+            c.domain.state.alpha[1].to_degrees(),
+            c.domain.state.current
         );
     }
 
@@ -65,17 +65,17 @@ pub fn run_all() {
     {
         let mut c = core();
         airborne(&mut c, 13.0, 300.0);
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         let mut min_speed = f32::MAX;
         let mut stalled_at = None;
         for i in 0..(10.0 / DT) as usize {
-            c.sticks.pitch = (i as f32 * DT / 6.0).min(1.0);
+            c.domain.sticks.pitch = (i as f32 * DT / 6.0).min(1.0);
             c.step_standalone(DT);
-            if c.state.time > 1.0 {
-                min_speed = min_speed.min(c.state.airspeed);
+            if c.domain.state.time > 1.0 {
+                min_speed = min_speed.min(c.domain.state.airspeed);
             }
-            if stalled_at.is_none() && c.state.stalled.iter().take(4).any(|&s| s) {
-                stalled_at = Some((c.state.airspeed, c.state.time));
+            if stalled_at.is_none() && c.domain.state.stalled.iter().take(4).any(|&s| s) {
+                stalled_at = Some((c.domain.state.airspeed, c.domain.state.time));
             }
         }
         if let Some((v, t)) = stalled_at {
@@ -94,15 +94,15 @@ pub fn run_all() {
     ] {
         let mut c = core();
         airborne(&mut c, 15.0, 300.0);
-        c.sticks.throttle = 0.5;
+        c.domain.sticks.throttle = 0.5;
         run(&mut c, 0.5);
-        c.sticks.roll = roll;
-        c.sticks.pitch = pitch;
-        c.sticks.yaw = yaw;
+        c.domain.sticks.roll = roll;
+        c.domain.sticks.pitch = pitch;
+        c.domain.sticks.yaw = yaw;
         let mut peak = (0.0f32, 0.0f32, 0.0f32);
         for _ in 0..(0.6 / DT) as usize {
             c.step_standalone(DT);
-            let (p, q, r) = physics::body_rates(c.state.omega);
+            let (p, q, r) = physics::body_rates(c.domain.state.omega);
             if p.abs() > peak.0.abs() {
                 peak.0 = p;
             }
@@ -126,24 +126,24 @@ pub fn run_all() {
     {
         let mut c = core();
         c.reset();
-        c.sticks.throttle = 0.8;
-        let g0 = terrain::ground_height(c.state.pos.x, c.state.pos.z);
+        c.domain.sticks.throttle = 0.8;
+        let g0 = terrain::ground_height(c.domain.state.pos.x, c.domain.state.pos.z);
         for i in 0..(8.0 / DT) as usize {
             c.step_standalone(DT);
             if i % (1.0 / DT) as usize == 0 {
-                let (_, pitch, _) = physics::euler(c.state.rot);
+                let (_, pitch, _) = physics::euler(c.domain.state.rot);
                 println!(
                     "t={:4.1}s phase {:?} alt {:5.1} m airspeed {:4.1} m/s pitch {:+5.1}°",
-                    c.state.time,
-                    c.state.phase,
-                    c.state.pos.y - g0,
-                    c.state.airspeed,
+                    c.domain.state.time,
+                    c.domain.state.phase,
+                    c.domain.state.pos.y - g0,
+                    c.domain.state.airspeed,
                     pitch.to_degrees()
                 );
             }
         }
-        if c.state.phase == Phase::Crashed {
-            println!("CRASHED: {}", c.state.crash_reason);
+        if c.domain.state.phase == Phase::Crashed {
+            println!("CRASHED: {}", c.domain.state.crash_reason);
         }
     }
 
@@ -151,11 +151,11 @@ pub fn run_all() {
     for mode in [FlightMode::Angle, FlightMode::Acro] {
         let mut c = core();
         airborne(&mut c, 15.0, 300.0);
-        c.mode = mode;
-        c.sticks.throttle = 0.5;
-        c.state.rot = Quat::from_rotation_z(-60f32.to_radians());
+        c.domain.mode = mode;
+        c.domain.sticks.throttle = 0.5;
+        c.domain.state.rot = Quat::from_rotation_z(-60f32.to_radians());
         run(&mut c, 3.0);
-        let (roll, pitch, _) = physics::euler(c.state.rot);
+        let (roll, pitch, _) = physics::euler(c.domain.state.rot);
         println!(
             "\n{:?} mode from 60° bank after 3 s: roll {:+.1}°, pitch {:+.1}°",
             mode,
@@ -169,19 +169,19 @@ pub fn run_all() {
     {
         let mut c = core();
         airborne(&mut c, 12.0, 6.0);
-        c.state.pos = Vec3::new(0.0, 6.0, 40.0);
-        c.mode = FlightMode::Angle;
-        c.sticks.pitch = 0.0;
+        c.domain.state.pos = Vec3::new(0.0, 6.0, 40.0);
+        c.domain.mode = FlightMode::Angle;
+        c.domain.sticks.pitch = 0.0;
         run(&mut c, 12.0);
         println!(
             "phase {:?} {} | on ground {} | speed {:.2} m/s | pos ({:.0}, {:.2}, {:.0})",
-            c.state.phase,
-            c.state.crash_reason,
-            c.state.on_ground,
-            c.state.vel.length(),
-            c.state.pos.x,
-            c.state.pos.y,
-            c.state.pos.z
+            c.domain.state.phase,
+            c.domain.state.crash_reason,
+            c.domain.state.on_ground,
+            c.domain.state.vel.length(),
+            c.domain.state.pos.x,
+            c.domain.state.pos.y,
+            c.domain.state.pos.z
         );
     }
 
@@ -189,15 +189,15 @@ pub fn run_all() {
     {
         let mut c = core();
         airborne(&mut c, 15.0, 300.0);
-        c.mode = FlightMode::Angle;
-        c.sticks.throttle = 0.5;
+        c.domain.mode = FlightMode::Angle;
+        c.domain.sticks.throttle = 0.5;
         run(&mut c, 60.0);
         println!(
             "\n50% throttle: {:.1} A, {:.2} V, {:.0} mAh/min -> ~{:.0} min on 1800 mAh",
-            c.state.current,
-            c.state.voltage,
-            c.state.used_mah,
-            1800.0 * 0.8 / c.state.used_mah
+            c.domain.state.current,
+            c.domain.state.voltage,
+            c.domain.state.used_mah,
+            1800.0 * 0.8 / c.domain.state.used_mah
         );
     }
 

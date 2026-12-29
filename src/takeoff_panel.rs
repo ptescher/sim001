@@ -103,7 +103,7 @@ pub fn update_takeoff_panel(
     let (sticks, sa, sc, se) = {
         let c = sim.0.lock().unwrap();
         let whoop = c.params.betaflight.is_some();
-        (c.sticks, whoop && c.arm_switch, whoop && c.turtle, !whoop && c.arm_switch_is_on())
+        (c.domain.sticks, whoop && c.domain.arm_switch, whoop && c.domain.turtle, !whoop && c.arm_switch_is_on())
     };
     // The whole diagram of the controller (H, HOME) has the room of the picture.
     let diagram = match hud.steps.hands {
@@ -563,8 +563,8 @@ mod tests {
     /// The whoop on its back, and in turtle mode or not.
     fn over(turtle: bool) -> SimCore {
         let mut c = core("air65");
-        (c.state.phase, c.state.on_ground) = (simulation_physics::Phase::Flying, true);
-        c.state.rot *= Quat::from_rotation_z(std::f32::consts::PI);
+        (c.domain.state.phase, c.domain.state.on_ground) = (simulation_physics::Phase::Flying, true);
+        c.domain.state.rot *= Quat::from_rotation_z(std::f32::consts::PI);
         c.set_turtle_switch(turtle);
         c.set_arm_switch(turtle);
         c
@@ -611,9 +611,9 @@ mod tests {
         };
         let whoop = |on: bool, throttle: f32| {
             let mut c = core("air65");
-            c.sticks.throttle = 0.0;
+            c.domain.sticks.throttle = 0.0;
             c.set_arm_switch(on);
-            c.sticks.throttle = throttle;
+            c.domain.sticks.throttle = throttle;
             c
         };
         for (name, steps, c) in [

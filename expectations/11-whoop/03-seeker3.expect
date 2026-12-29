@@ -1,6 +1,6 @@
 Feature: The Seeker 3 on Betaflight
   The DeepSpace Seeker 3 is a quadcopter with 3 inch propellers. It weighs 278 g with a 4S 850 mAh
-  battery. To fly it on [[Betaflight]], click FLY in [[The launcher]], then WITHOUT ARDUPILOT, then
+  battery. To fly it on [[Betaflight]], click FLY in [[The launcher]], then NEXT, then WITHOUT ARDUPILOT, then
   SEEKER 3 (BETAFLIGHT). The switches, the flight modes and the takeoff are the same as on the
   whoop: see [[Flying the whoop]].
 

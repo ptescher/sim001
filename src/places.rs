@@ -83,19 +83,19 @@ mod tests {
 
     fn sim(aircraft: &str, ardupilot: bool) -> SimCore {
         let mut c = SimCore::new((simulation_aircraft::find(aircraft).unwrap().params)(), vec![], ardupilot, 9002);
-        c.places_on = true;
+        c.domain.places_on = true;
         c
     }
 
     /// Level flight straight at the place, from two radii away.
     fn fly_at(c: &mut SimCore, start: Start) {
         let p = *c.places.iter().find(|p| p.start == start).unwrap();
-        c.state.phase = Phase::Flying;
-        c.state.rot = Quat::IDENTITY;
-        c.state.pos = p.at + Vec3::Z * 2.0 * p.radius;
-        c.state.vel = Vec3::NEG_Z * 18.0;
-        c.state.used_mah = 200.0;
-        c.sticks.throttle = 0.6;
+        c.domain.state.phase = Phase::Flying;
+        c.domain.state.rot = Quat::IDENTITY;
+        c.domain.state.pos = p.at + Vec3::Z * 2.0 * p.radius;
+        c.domain.state.vel = Vec3::NEG_Z * 18.0;
+        c.domain.state.used_mah = 200.0;
+        c.domain.sticks.throttle = 0.6;
     }
 
     fn run(c: &mut SimCore, secs: f32) {
@@ -110,22 +110,22 @@ mod tests {
         let mut c = sim("t1s-ranger", false);
         fly_at(&mut c, Start::Tag);
         run(&mut c, 0.1);
-        assert!(c.game.is_none(), "not there yet");
+        assert!(c.domain.game.is_none(), "not there yet");
         run(&mut c, 1.0);
-        let g = c.game.as_ref().expect("tag has started");
+        let g = c.domain.game.as_ref().expect("tag has started");
         assert_eq!(g.kind, Kind::Tag);
         assert!(matches!(g.clock, Clock::CountingDown { .. }), "{:?}", g.clock);
         assert_eq!(g.chaser(), Some(0));
-        assert_eq!((c.state.phase, c.resets), (Phase::Flying, 0), "nobody picked it up");
-        assert!(c.state.used_mah >= 200.0, "on the battery it has");
+        assert_eq!((c.domain.state.phase, c.domain.resets), (Phase::Flying, 0), "nobody picked it up");
+        assert!(c.domain.state.used_mah >= 200.0, "on the battery it has");
         assert!(!c.places_open(), "no places in a game");
         // Kept in the air (the test has no pilot): GO comes, and the others throw.
         for _ in 0..80 {
-            c.state.pos.y = 60.0;
-            c.state.rot = Quat::IDENTITY;
+            c.domain.state.pos.y = 60.0;
+            c.domain.state.rot = Quat::IDENTITY;
             run(&mut c, 0.1);
         }
-        let g = c.game.as_ref().unwrap();
+        let g = c.domain.game.as_ref().unwrap();
         assert!(matches!(g.clock, Clock::Running { .. }), "{:?}", g.clock);
         assert!(g.opponents.iter().any(|o| o.state.phase == Phase::Flying));
     }
@@ -136,12 +136,12 @@ mod tests {
         let mut c = sim("t1s-vtol", true);
         c.radio_arm = Some(true);
         fly_at(&mut c, Start::Tag);
-        c.direct = true;
+        c.domain.direct = true;
         run(&mut c, 1.0);
-        c.direct = false;
-        assert!(matches!(c.game.as_ref().expect("tag has started").clock, Clock::CountingDown { .. }));
+        c.domain.direct = false;
+        assert!(matches!(c.domain.game.as_ref().expect("tag has started").clock, Clock::CountingDown { .. }));
         assert_eq!(c.rc_channels()[4], 1900);
-        assert!(c.parked.is_empty(), "the game has the others' planes");
+        assert!(c.domain.parked.is_empty(), "the game has the others' planes");
     }
 
     #[test]
@@ -151,7 +151,7 @@ mod tests {
                 let mut c = sim(aircraft, false);
                 fly_at(&mut c, Start::Tricks(mode));
                 run(&mut c, 1.0);
-                assert_eq!(c.tricks.as_ref().map(|t| t.mode), Some(mode), "{aircraft}");
+                assert_eq!(c.domain.tricks.as_ref().map(|t| t.mode), Some(mode), "{aircraft}");
             }
         }
     }
@@ -162,17 +162,17 @@ mod tests {
         let mut c = sim("t1s-ranger", false);
         fly_at(&mut c, Start::Tag);
         run(&mut c, 0.7);
-        assert!(c.game.is_some());
+        assert!(c.domain.game.is_some());
         c.toggle_game(Kind::Tag);
-        assert!(c.game.is_none());
+        assert!(c.domain.game.is_none());
         run(&mut c, 0.1);
-        assert!(c.game.is_none(), "still in it");
+        assert!(c.domain.game.is_none(), "still in it");
 
         let mut c = sim("t1s-ranger", false);
-        c.places_on = false;
+        c.domain.places_on = false;
         fly_at(&mut c, Start::Tag);
         run(&mut c, 1.0);
-        assert!(c.game.is_none(), "hidden");
+        assert!(c.domain.game.is_none(), "hidden");
     }
 
     /// The overlay is only an overlay: with lessons on and the places shown, the plane flies as it
@@ -182,16 +182,16 @@ mod tests {
         for aircraft in ["t1s-ranger", "seeker3-betaflight", "air65"] {
             let fly = |tricks: bool| {
                 let mut c = sim(aircraft, false);
-                c.places_on = tricks;
+                c.domain.places_on = tricks;
                 if tricks {
                     c.next_tricks();
                 }
                 c.set_arm_switch(true);
-                c.sticks.throttle = 0.7;
+                c.domain.sticks.throttle = 0.7;
                 run(&mut c, 3.0);
-                c.sticks.roll = 1.0;
+                c.domain.sticks.roll = 1.0;
                 run(&mut c, 2.0);
-                format!("{:?}", c.state)
+                format!("{:?}", c.domain.state)
             };
             assert_eq!(fly(false), fly(true), "{aircraft}");
         }

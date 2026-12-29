@@ -4,7 +4,7 @@
 //! plans/replay.md). That needs the sim to be deterministic: the same state and the same inputs
 //! give the same next state, to the bit.
 
-use crate::sim::{FlightMode, SimCore, Snapshot, Sticks, WindSettings};
+use crate::sim::{DomainState, FlightMode, SimCore, Sticks, WindSettings};
 use recreation_games::Kind;
 use std::collections::VecDeque;
 
@@ -45,7 +45,7 @@ pub enum Input {
 #[derive(Clone, Debug)]
 pub struct Tape {
     #[cfg_attr(not(test), expect(dead_code, reason = "a run reproduced from a file starts here (plans/replay.md)"))]
-    start: Snapshot,
+    start: DomainState,
     dt: f32,
     inputs: Vec<(u64, Input)>,
     steps: u64,
@@ -76,7 +76,7 @@ impl Tape {
 
     /// Put `core` where the run was after `to` steps, from `snap`, which the run was at after
     /// `from` steps.
-    fn replay_from(&self, core: &mut SimCore, snap: &Snapshot, from: u64, to: u64) {
+    fn replay_from(&self, core: &mut SimCore, snap: &DomainState, from: u64, to: u64) {
         // The tape has what a hook did: it sits the replay out, and goes on from where it is.
         let hook = core.hook.take();
         core.restore(snap);
@@ -109,7 +109,7 @@ pub struct Recorder {
     tape: Tape,
     step: u64,
     every: u64,
-    ring: VecDeque<(u64, Snapshot)>,
+    ring: VecDeque<(u64, DomainState)>,
     /// The sim's reset count when this flight started: a reset (R, or the tests' driver)
     /// starts a new one.
     resets: u16,
@@ -125,14 +125,14 @@ impl Recorder {
             step: 0,
             every: ((SNAPSHOT_EVERY / dt).round() as u64).max(1),
             ring: VecDeque::from([(0, core.snapshot())]),
-            resets: core.resets,
+            resets: core.domain.resets,
             crashed_at: None,
         }
     }
 
     /// A new flight starts here, if the sim was reset since the last one did.
     fn new_flight_if_reset(&mut self, core: &SimCore) {
-        if core.resets != self.resets {
+        if core.domain.resets != self.resets {
             *self = Recorder::new(core, self.tape.dt);
         }
     }
@@ -153,14 +153,14 @@ impl Recorder {
         // A hook (the tests' stand-in pilot) moves the sticks at the start of a step: the tape
         // has them as inputs of that step, so a replay needs no hook.
         self.new_flight_if_reset(core);
-        let before = core.sticks;
+        let before = core.domain.sticks;
         core.step_standalone(self.tape.dt);
-        if core.sticks != before {
-            self.tape.push(self.step, Input::Sticks(core.sticks));
+        if core.domain.sticks != before {
+            self.tape.push(self.step, Input::Sticks(core.domain.sticks));
         }
         self.step += 1;
         self.tape.end(self.step);
-        if core.state.phase != simulation_physics::Phase::Crashed && !core.turned_over() {
+        if core.domain.state.phase != simulation_physics::Phase::Crashed && !core.turned_over() {
             self.crashed_at = None;
         } else if self.crashed_at.is_none() {
             self.crashed_at = Some(self.step);
@@ -230,7 +230,7 @@ mod tests_support {
 
     /// Everything a snapshot holds, as text: equal text is equal state, to the bit.
     pub fn fingerprint(c: &SimCore) -> String {
-        format!("{:?} | {:?} | {:?} | {:?} | {:?}", c.state, c.game, c.sticks, c.parked, c.tricks)
+        format!("{:?}", c.domain)
     }
 
     pub fn fly(c: &mut SimCore, from: u64, to: u64, tape: Option<&mut Tape>) {
@@ -272,11 +272,11 @@ mod tests {
         let (mut a, mut b) = (sim(), sim());
         fly(&mut a, 0, (11.0 / DT) as u64, None);
         assert!(
-            a.state.phase == simulation_physics::Phase::Flying && a.state.pos.length() > 20.0,
+            a.domain.state.phase == simulation_physics::Phase::Flying && a.domain.state.pos.length() > 20.0,
             "it flies before the race: {:?} {:?} {}",
-            a.state.pos,
-            a.state.phase,
-            a.state.crash_reason
+            a.domain.state.pos,
+            a.domain.state.phase,
+            a.domain.state.crash_reason
         );
         fly(&mut a, (11.0 / DT) as u64, STEPS, None);
         fly(&mut b, 0, STEPS, None);
@@ -289,10 +289,10 @@ mod tests {
     fn a_restored_snapshot_steps_the_same() {
         let mut c = sim();
         // Settings away from a fresh sim's, so that one the snapshot left out shows.
-        c.high_rates = false;
-        c.diff_thrust = false;
-        c.wind.speed = 6.0;
-        c.wind.turbulence = 0.6;
+        c.domain.high_rates = false;
+        c.domain.diff_thrust = false;
+        c.domain.wind.speed = 6.0;
+        c.domain.wind.turbulence = 0.6;
         let half = STEPS / 2;
         fly(&mut c, 0, half, None);
         let snap = c.snapshot();
@@ -316,7 +316,7 @@ mod tests {
     fn a_restored_snapshot_steps_the_same_in_angle_mode() {
         let vtol = || SimCore::new((simulation_aircraft::find("t1s-vtol").unwrap().params)(), vec![], false, 9002);
         let mut c = vtol();
-        c.mode = crate::sim::FlightMode::Angle;
+        c.domain.mode = crate::sim::FlightMode::Angle;
         let half = STEPS / 2;
         fly(&mut c, 0, half, None);
         let snap = c.snapshot();
@@ -363,7 +363,7 @@ mod recorder_tests {
         for i in 0..STEPS {
             if i == (17.0 / DT) as u64 {
                 r.input(&mut c, Input::Rates(false));
-                let wind = WindSettings { speed: 7.0, ..c.wind };
+                let wind = WindSettings { speed: 7.0, ..c.domain.wind };
                 r.input(&mut c, Input::Wind(wind));
             }
             for input in flight(i) {
@@ -377,7 +377,7 @@ mod recorder_tests {
         assert!(r.rewind(&mut c, 10.0), "there is a run to rewind");
         assert_eq!(r.step_count(), (20.0 / DT) as u64);
         assert_eq!(fingerprint(&c), at_20);
-        assert!(!c.high_rates, "the rates as they were at 20 s");
+        assert!(!c.domain.high_rates, "the rates as they were at 20 s");
     }
 
     /// A plane that has lain crashed for a while goes back to 10 s before the crash, not 10 s
@@ -392,15 +392,15 @@ mod recorder_tests {
         let mut crashed = None;
         for _ in 0..(30.0 / DT) as u64 {
             r.step(&mut c);
-            if crashed.is_none() && c.state.phase == simulation_physics::Phase::Crashed {
+            if crashed.is_none() && c.domain.state.phase == simulation_physics::Phase::Crashed {
                 crashed = Some(r.step_count());
             }
         }
         let crashed = crashed.expect("a dive into the ground crashes");
         assert!(r.step_count() > crashed + (12.0 / DT) as u64, "it lay crashed for a while");
-        assert_eq!(c.state.phase, simulation_physics::Phase::Crashed);
+        assert_eq!(c.domain.state.phase, simulation_physics::Phase::Crashed);
         assert!(r.rewind(&mut c, 10.0));
-        assert_ne!(c.state.phase, simulation_physics::Phase::Crashed, "back before the crash");
+        assert_ne!(c.domain.state.phase, simulation_physics::Phase::Crashed, "back before the crash");
         assert_eq!(r.step_count(), crashed.saturating_sub((10.0 / DT) as u64));
     }
 
@@ -475,13 +475,13 @@ mod reset_tests {
             } else {
                 c.reset();
             }
-            let after_reset = format!("{:?}", c.state.phase);
+            let after_reset = format!("{:?}", c.domain.state.phase);
             for _ in 0..(3.0 / DT) as u64 {
                 r.input(&mut c, Input::Sticks(Sticks { throttle: 0.8, ..Sticks::default() }));
                 r.step(&mut c);
             }
             r.rewind(&mut c, 10.0);
-            assert_eq!(format!("{:?}", c.state.phase), after_reset, "reset by key: {by_key}");
+            assert_eq!(format!("{:?}", c.domain.state.phase), after_reset, "reset by key: {by_key}");
             assert_eq!(r.step_count(), 0, "the flight starts at the reset (by key: {by_key})");
         }
     }

@@ -20,7 +20,7 @@ use recreation_games::{Field, Session, Surroundings};
 use recreation_pilot::{CLUB, Controls, Pilot};
 use serde::{Deserialize, Serialize};
 use simulation_aircraft::t1s_ranger;
-use simulation_physics::{Environment, Flat, FlightState, Phase, Start, euler, step};
+use simulation_physics::{Environment, Flat, FlightState, Obstacles, Phase, Start, euler, step};
 use std::collections::VecDeque;
 
 /// The physics step (s), and the executor's (50 Hz, as AGENT mode).
@@ -238,7 +238,7 @@ pub fn play(candidate: &Candidate, seed: u64) -> GameResult {
     let mut last_it = session.tag_ref().unwrap().it;
     let mut last_tags: Vec<u32> = session.tag_ref().unwrap().players.iter().map(|p| p.tags).collect();
     let wind_fn = move |_: Vec3, _: f64| wind;
-    let world = Surroundings { ground: &Flat, obstacles: &[], wind: &wind_fn };
+    let world = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &wind_fn };
 
     // `ARENA_TRACE=SEED`: the candidate's flight in that game, ten times a second, on stderr.
     let trace: Option<u64> = std::env::var("ARENA_TRACE").ok().and_then(|s| s.parse().ok());
@@ -338,7 +338,7 @@ pub fn play(candidate: &Candidate, seed: u64) -> GameResult {
                 me.stalled
             );
         }
-        step(&params, &mut me, &controls.mix(), &Environment { wind }, &Flat, &[], DT);
+        step(&params, &mut me, &controls.mix(), &Environment { wind }, &Flat, &Obstacles::NONE, DT);
         session.step(&me, &world, DT);
         n += 1;
 

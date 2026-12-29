@@ -2,7 +2,7 @@
 //! process, so this is a test file of its own.
 
 use glam::Vec3;
-use simulation_physics::{Environment, FlightState, Phase, step};
+use simulation_physics::{Environment, FlightState, Obstacles, Phase, step};
 use visualization_world::terrain::{self, WorldTerrain};
 use visualization_world::{clubhouse, environment};
 
@@ -28,7 +28,7 @@ fn the_pilot_starts_indoors_and_home_stays_at_the_pilot_box() {
 fn a_whoop_does_not_leave_through_the_walls() {
     let c = scene();
     let p = simulation_aircraft::air65::params();
-    let obstacles = terrain::obstacles(&[], &terrain::buildings());
+    let obstacles = Obstacles::new(terrain::obstacles(&[], &terrain::buildings()));
     let from =
         [Vec3::new(-2.6, 2.2, 2.4), Vec3::new(4.0, 1.6, -1.2), Vec3::new(5.0, 1.6, 3.0), Vec3::new(4.0, 4.2, -1.4)];
     for (i, at) in from.into_iter().enumerate() {
@@ -89,7 +89,7 @@ fn lowest(s: &FlightState) -> f32 {
 fn drop_it(high: f32, deepest: f32) {
     let c = scene();
     let p = simulation_aircraft::air65::params();
-    let obstacles = terrain::obstacles(&[], &terrain::buildings());
+    let obstacles = Obstacles::new(terrain::obstacles(&[], &terrain::buildings()));
     let spots = [
         ("the start", clubhouse::stand().unwrap().pos - c.origin + Vec3::new(0.0, 0.0, -2.2), 0.0),
         ("the great room's rug", Vec3::new(-4.0, 0.0, 2.2), 0.008),

@@ -21,7 +21,7 @@ use glam::Vec3;
 use recreation_games::pilot::Fbwa;
 use recreation_games::{Field, Radio, Session, Surroundings};
 use simulation_aircraft::ActuatorCommands;
-use simulation_physics::{Environment, Flat, FlightState, Phase, Start, step};
+use simulation_physics::{Environment, Flat, FlightState, Obstacles, Phase, Start, step};
 use simulation_sitl::{Lockstep, launch, port_for, sensor_json};
 use std::net::UdpSocket;
 use std::path::PathBuf;
@@ -260,12 +260,12 @@ fn step_plane(g: &mut World, i: usize, pwm: &[u16; 16], dt: f32) -> String {
     let env = Environment { wind: WIND };
     let radio = {
         let s = &mut g.session.opponents[i].state;
-        step(&g.params, s, &cmd, &env, &Flat, &[], dt);
+        step(&g.params, s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
         g.session.radio(i, &Flat, dt)
     };
     if i == 0 && g.session.opponents[0].state.time >= g.warmup {
         let wind = |_: Vec3, _: f64| WIND;
-        let surroundings = Surroundings { ground: &Flat, obstacles: &[], wind: &wind };
+        let surroundings = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &wind };
         let bench = g.bench.clone();
         g.session.step(&bench, &surroundings, dt);
     }

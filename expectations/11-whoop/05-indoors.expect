@@ -4,7 +4,7 @@ Feature: Flying indoors
   loop: fly from the great room through the kitchen and the boot room, and back. The stairs go up
   to the gallery. Over the great room there is space to fly between the roof beams.
 
-  To start in the great room, click ALPINE CLUBHOUSE under Place in [[The launcher]], with the
+  To start in the great room, click ALPINE CLUBHOUSE on the PLACE step of [[The launcher]], with the
   AIR65 II (WHOOP) or the SEEKER 3 (BETAFLIGHT). (From source, add `--scene clubhouse`.) It is
   winter there. The clubhouse is also in the valley in summer and in winter, south of the
   pilot box. Its terrace door is open, so you can fly in from the field and out again.

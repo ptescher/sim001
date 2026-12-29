@@ -7,8 +7,9 @@ use recreation_games::pilot::Fbwa;
 use recreation_games::{Clock, Field, Kind, PILOTS, Radio, Session, Surroundings};
 use recreation_tricks::{Class, Craft, Mode};
 use simulation_aircraft::{ActuatorCommands, AircraftParams, t1s_ranger};
-use simulation_physics::{self as physics, Environment, FlightState, Obstacle, Phase};
+use simulation_physics::{self as physics, Environment, FlightState, Obstacle, Obstacles, Phase};
 use std::f32::consts::PI;
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +152,8 @@ impl ArduPilotLink {
 }
 
 pub struct SimCore {
+    /// What a snapshot holds and a rewind brings back.
+    pub domain: DomainState,
     pub params: AircraftParams,
     /// The stand-in radio's last state, from the ground station (`--test-radio`).
     pub test_radio: Option<teleoperation_shared::feed::RadioState>,
@@ -171,8 +174,31 @@ pub struct SimCore {
     pub uart_stand_in: bool,
     /// The whoop flies on the real Betaflight (see `betaflight_sitl`).
     pub whoop_link: Option<betaflight_sitl::Link>,
+    pub obstacles: Arc<Obstacles>,
+    /// The places in the sky that start a game when the plane flies into them.
+    pub places: Vec<Place>,
+    /// Diagnostics: the phase last logged, and the clock of the physics trace.
+    diag: (Option<Phase>, f32),
+    pub ap: ArduPilotLink,
+    /// When (sim time) the plane came to lie where it cannot fly from. Not in the domain state: the HUD
+    /// asks for it (see `reset_countdown`), not the physics, so a replay does not work it out.
+    down_since: Option<f64>,
+    /// Each computer pilot's autopilot link, as `ap` is yours.
+    pub others: Vec<OtherLink>,
+    /// Something that moves the sticks as the plane flies, 60 times a second of sim time (the
+    /// acceptance tests' stand-in pilot): it runs inside the physics loop, so it flies the same
+    /// whether the sim runs at real time or faster.
+    pub hook: Option<Hook>,
+    /// FBWA as the autopilots fly it: what the computer pilots' roll and pitch sticks ask for.
+    pub fbwa: Fbwa,
+}
+
+/// The sim's domain state: what changes as it runs, but not its links to other programs (ArduPilot,
+/// Betaflight, the radio) or its test hook. A copy of it is a snapshot (see `crate::replay`), so what a
+/// rewind must bring back belongs here.
+#[derive(Clone, Debug)]
+pub struct DomainState {
     pub state: FlightState,
-    pub obstacles: Vec<Obstacle>,
     pub sticks: Sticks,
     pub mode: FlightMode,
     /// A quadcopter on Betaflight: its arm switch, and whether it is armed.
@@ -186,17 +212,12 @@ pub struct SimCore {
     pub wind: WindSettings,
     pub paused: bool,
     pub last_cmd: ActuatorCommands,
-    /// Diagnostics: the phase last logged, and the clock of the physics trace.
-    diag: (Option<Phase>, f32),
     pub last_wind: Vec3,
-    pub ap: ArduPilotLink,
     pid: PidState,
     launch_hold: f32,
     /// The plane came back by itself, perhaps with the throttle still open: it does not fly until
     /// the throttle has been closed (and ArduPilot's arm switch has been off).
     pub throttle_first: bool,
-    /// When (sim time) the plane came to lie where it cannot fly from.
-    down_since: Option<f64>,
     /// Times the aircraft has been reset (sent to the ground station with each video frame).
     pub resets: u16,
     /// With ArduPilot: fly with the sticks through the sim's own modes instead. Physics still
@@ -207,53 +228,13 @@ pub struct SimCore {
     pub game: Option<Session>,
     /// The trick lessons, or a game of tricks. It only watches the plane.
     pub tricks: Option<Class>,
-    /// The places in the sky that start a game when the plane flies into them, and whether they
-    /// are there (I).
-    pub places: Vec<Place>,
+    /// The places that start a game are there (I).
     pub places_on: bool,
     /// The place the plane is in: flying in starts its game, being there does not.
     in_place: Option<usize>,
     /// With ArduPilot, the computer pilots' planes, each flown by an autopilot of its own (see
     /// `step_opponent`): they stand on the field beside the pilot box until a game takes them.
     pub parked: Vec<FlightState>,
-    /// Each computer pilot's autopilot link, as `ap` is yours.
-    pub others: Vec<OtherLink>,
-    /// Something that moves the sticks as the plane flies, 60 times a second of sim time (the
-    /// acceptance tests' stand-in pilot): it runs inside the physics loop, so it flies the same
-    /// whether the sim runs at real time or faster.
-    pub hook: Option<Hook>,
-    hook_clock: f32,
-    /// FBWA as the autopilots fly it: what the computer pilots' roll and pitch sticks ask for.
-    pub fbwa: Fbwa,
-}
-
-/// The sim's domain state at a moment: what changes as it runs and is not a link to another
-/// program (ArduPilot) or code (the test hook). See `crate::replay`.
-#[derive(Clone, Debug)]
-pub struct Snapshot {
-    state: FlightState,
-    sticks: Sticks,
-    mode: FlightMode,
-    arm_switch: bool,
-    armed: bool,
-    turtle: bool,
-    flipping: bool,
-    high_rates: bool,
-    diff_thrust: bool,
-    wind: WindSettings,
-    paused: bool,
-    last_cmd: ActuatorCommands,
-    last_wind: Vec3,
-    pid: PidState,
-    launch_hold: f32,
-    throttle_first: bool,
-    resets: u16,
-    direct: bool,
-    game: Option<Session>,
-    tricks: Option<Class>,
-    places_on: bool,
-    in_place: Option<usize>,
-    parked: Vec<FlightState>,
     hook_clock: f32,
 }
 
@@ -320,86 +301,37 @@ pub fn takeoff_height(params: &AircraftParams) -> f32 {
 
 impl SimCore {
     /// The sim's domain state now, to come back to with [`restore`](Self::restore).
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            state: self.state.clone(),
-            sticks: self.sticks,
-            mode: self.mode,
-            arm_switch: self.arm_switch,
-            armed: self.armed,
-            turtle: self.turtle,
-            flipping: self.flipping,
-            high_rates: self.high_rates,
-            diff_thrust: self.diff_thrust,
-            wind: self.wind,
-            paused: self.paused,
-            last_cmd: self.last_cmd,
-            last_wind: self.last_wind,
-            pid: self.pid,
-            launch_hold: self.launch_hold,
-            throttle_first: self.throttle_first,
-            resets: self.resets,
-            direct: self.direct,
-            game: self.game.clone(),
-            tricks: self.tricks.clone(),
-            places_on: self.places_on,
-            in_place: self.in_place,
-            parked: self.parked.clone(),
-            hook_clock: self.hook_clock,
-        }
+    pub fn snapshot(&self) -> DomainState {
+        self.domain.clone()
     }
 
     /// Put the sim back as it was at `s`. Its links (ArduPilot, the ground station) and its hook
     /// stay as they are.
-    pub fn restore(&mut self, s: &Snapshot) {
-        let s = s.clone();
-        self.state = s.state;
-        self.sticks = s.sticks;
-        self.mode = s.mode;
-        self.arm_switch = s.arm_switch;
-        self.armed = s.armed;
-        self.turtle = s.turtle;
-        self.flipping = s.flipping;
-        self.high_rates = s.high_rates;
-        self.diff_thrust = s.diff_thrust;
-        self.wind = s.wind;
-        self.paused = s.paused;
-        self.last_cmd = s.last_cmd;
-        self.last_wind = s.last_wind;
-        self.pid = s.pid;
-        self.launch_hold = s.launch_hold;
-        self.throttle_first = s.throttle_first;
-        self.resets = s.resets;
-        self.direct = s.direct;
-        self.game = s.game;
-        self.tricks = s.tricks;
-        self.places_on = s.places_on;
-        self.in_place = s.in_place;
-        self.parked = s.parked;
-        self.hook_clock = s.hook_clock;
+    pub fn restore(&mut self, s: &DomainState) {
+        self.domain = s.clone();
     }
 
     /// Do what the pilot did (see [`crate::replay::Input`]).
     pub fn apply(&mut self, input: &crate::replay::Input) {
         use crate::replay::Input;
         match input {
-            Input::Sticks(s) => self.sticks = *s,
+            Input::Sticks(s) => self.domain.sticks = *s,
             Input::Throw => self.launch(),
             Input::Reset => self.reset(),
             Input::AutoReset => self.reset_by_itself(),
-            Input::Recharge => self.state.recharge(),
+            Input::Recharge => self.domain.state.recharge(),
             Input::Game(k) => self.toggle_game(*k),
             Input::Tricks => self.next_tricks(),
-            Input::Places(on) => self.places_on = *on,
+            Input::Places(on) => self.domain.places_on = *on,
             Input::Mode(m) => match &mut self.whoop_link {
                 Some(link) => link.wanted = Some(*m),
-                None => self.mode = *m,
+                None => self.domain.mode = *m,
             },
             Input::ArmSwitch(on) => self.set_arm_switch(*on),
             Input::TurtleSwitch(on) => self.set_turtle_switch(*on),
-            Input::Rates(high) => self.high_rates = *high,
-            Input::DiffThrust(on) => self.diff_thrust = *on,
-            Input::Wind(w) => self.wind = *w,
+            Input::Rates(high) => self.domain.high_rates = *high,
+            Input::DiffThrust(on) => self.domain.diff_thrust = *on,
+            Input::Wind(w) => self.domain.wind = *w,
         }
     }
 
@@ -411,9 +343,8 @@ impl SimCore {
             vec![]
         };
         let places = places::lay_out(&Self::field(), craft(&params), &obstacles);
-        Self {
+        let domain = DomainState {
             state,
-            obstacles,
             sticks: Sticks::default(),
             // A quadcopter on Betaflight has no MANUAL: nothing but its flight controller holds it up.
             mode: if params.betaflight.is_some() { FlightMode::Angle } else { FlightMode::Manual },
@@ -431,6 +362,22 @@ impl SimCore {
             },
             paused: false,
             last_cmd: ActuatorCommands::default(),
+            last_wind: Vec3::ZERO,
+            pid: PidState::default(),
+            launch_hold: 0.0,
+            throttle_first: false,
+            resets: 0,
+            direct: false,
+            game: None,
+            tricks: None,
+            places_on: false,
+            in_place: None,
+            parked,
+            hook_clock: 0.0,
+        };
+        Self {
+            domain,
+            obstacles: Arc::new(Obstacles::new(obstacles)),
             diag: (None, 0.0),
             test_radio: None,
             pilot_radio: false,
@@ -440,7 +387,6 @@ impl SimCore {
             uart_quiet: false,
             uart_stand_in: false,
             whoop_link: None,
-            last_wind: Vec3::ZERO,
             ap: ArduPilotLink {
                 enabled: ap_enabled,
                 connected: false,
@@ -458,21 +404,10 @@ impl SimCore {
                 prearm_ok: false,
                 watch: ApWatch::default(),
             },
-            pid: PidState::default(),
-            launch_hold: 0.0,
-            throttle_first: false,
             down_since: None,
-            resets: 0,
-            direct: false,
-            game: None,
-            tricks: None,
             places,
-            places_on: false,
-            in_place: None,
-            parked,
             others: if ap_enabled { vec![OtherLink::default(); PILOTS.len()] } else { vec![] },
             hook: None,
-            hook_clock: 0.0,
             fbwa: t1s_fbwa(),
             params,
         }
@@ -487,7 +422,7 @@ impl SimCore {
     /// G or T: start that game, with the plane back in the hand on a fresh pack, or stop it if
     /// it is the one being played.
     pub fn toggle_game(&mut self, kind: Kind) {
-        let same = self.game.as_ref().is_some_and(|g| g.kind == kind);
+        let same = self.domain.game.as_ref().is_some_and(|g| g.kind == kind);
         self.put_the_game_away();
         if same {
             return;
@@ -495,38 +430,38 @@ impl SimCore {
         if self.ap.enabled {
             // Nobody's autopilot restarts (it takes a minute): your plane is carried to the
             // pilot box, the computer pilots' to their places, and the countdown waits for them.
-            self.state.reset_to_hand(&self.params, &start(&self.params));
-            self.state.recharge();
-            let planes = std::mem::take(&mut self.parked);
+            self.domain.state.reset_to_hand(&self.params, &start(&self.params));
+            self.domain.state.recharge();
+            let planes = std::mem::take(&mut self.domain.parked);
             let session = match kind {
                 Kind::Race => Session::race(Self::field()),
                 Kind::Tag => Session::tag(Self::field()),
             };
-            self.game = Some(session.with_autopilots(self.params.clone(), self.fbwa, planes));
+            self.domain.game = Some(session.with_autopilots(self.params.clone(), self.fbwa, planes));
             return;
         }
         self.reset();
-        self.state.snap_to_hand();
-        self.state.recharge();
-        self.game = Some(match kind {
+        self.domain.state.snap_to_hand();
+        self.domain.state.recharge();
+        self.domain.game = Some(match kind {
             Kind::Race => Session::race(Self::field()).after_takeoff(),
             Kind::Tag => Session::tag(Self::field()).after_takeoff(),
         });
     }
 
     fn put_the_game_away(&mut self) {
-        self.tricks = None;
-        if let Some(game) = self.game.take()
+        self.domain.tricks = None;
+        if let Some(game) = self.domain.game.take()
             && self.ap.enabled
         {
             // The computer pilots' planes stay where they are, with their autopilots.
-            self.parked = game.into_planes();
+            self.domain.parked = game.into_planes();
         }
     }
 
     /// K: the trick lessons, then each game of tricks, then none.
     pub fn next_tricks(&mut self) {
-        let next = match &self.tricks {
+        let next = match &self.domain.tricks {
             None => Some(Mode::ALL[0]),
             Some(c) => Mode::ALL.iter().position(|m| *m == c.mode).and_then(|i| Mode::ALL.get(i + 1)).copied(),
         };
@@ -538,8 +473,8 @@ impl SimCore {
 
     fn start_tricks(&mut self, mode: Mode) {
         self.put_the_game_away();
-        let seed = (self.state.time * 1000.0) as u32;
-        self.tricks = Some(Class::new(mode, craft(&self.params), seed));
+        let seed = (self.domain.state.time * 1000.0) as u32;
+        self.domain.tricks = Some(Class::new(mode, craft(&self.params), seed));
     }
 
     /// Tag for a plane that is flying: it flies on, on the battery it has.
@@ -547,36 +482,36 @@ impl SimCore {
         self.put_the_game_away();
         let mut session = Session::tag(Self::field());
         if self.ap.enabled {
-            let planes = std::mem::take(&mut self.parked);
+            let planes = std::mem::take(&mut self.domain.parked);
             session = session.with_autopilots(self.params.clone(), self.fbwa, planes);
         }
-        self.game = Some(session.in_the_air());
+        self.domain.game = Some(session.in_the_air());
     }
 
     /// The trees and buildings of the world, once they are loaded: the places keep clear of them.
-    pub fn set_obstacles(&mut self, obstacles: Vec<Obstacle>) {
-        self.places = places::lay_out(&Self::field(), craft(&self.params), &obstacles);
+    pub fn set_obstacles(&mut self, obstacles: Arc<Obstacles>) {
+        self.places = places::lay_out(&Self::field(), craft(&self.params), obstacles.all());
         self.obstacles = obstacles;
     }
 
     /// The places are there now: not while a game or a lesson is on.
     pub fn places_open(&self) -> bool {
-        let playing = self.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::Stopped { .. }));
-        let learning = self.tricks.as_ref().is_some_and(|c| !c.over);
-        self.places_on && !playing && !learning
+        let playing = self.domain.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::Stopped { .. }));
+        let learning = self.domain.tricks.as_ref().is_some_and(|c| !c.over);
+        self.domain.places_on && !playing && !learning
     }
 
     /// After each step of the physics: the judge of the tricks looks at the plane, and a plane that
     /// has flown into a place starts its game. Neither touches the plane.
     fn watch_the_plane(&mut self, dt: f32) {
-        let s = &self.state;
+        let s = &self.domain.state;
         let flying = matches!(s.phase, Phase::Launching | Phase::Flying) && s.carry.is_none() && !s.on_ground;
-        if let Some(class) = &mut self.tricks {
+        if let Some(class) = &mut self.domain.tricks {
             let agl = s.pos.y - surface::height(s.pos.x, s.pos.z);
             class.watch(&recreation_tricks::Plane { pos: s.pos, rot: s.rot, agl, flying }, dt);
         }
         let now = self.places.iter().position(|p| flying && p.holds(s.pos));
-        let before = std::mem::replace(&mut self.in_place, now);
+        let before = std::mem::replace(&mut self.domain.in_place, now);
         if let Some(i) = now
             && now != before
             && self.places_open()
@@ -590,23 +525,24 @@ impl SimCore {
 
     /// A throw is allowed now: not during a game's countdown.
     pub fn may_launch(&self) -> bool {
-        self.game.as_ref().is_none_or(|g| g.may_launch())
+        self.domain.game.as_ref().is_none_or(|g| g.may_launch())
     }
 
     /// Move the arm switch of a quadcopter on Betaflight.
     /// Like Betaflight, it arms only as the
     /// switch goes on, with the throttle closed.
     pub fn set_arm_switch(&mut self, on: bool) {
-        let was = self.arm_switch;
-        self.arm_switch = on;
+        let was = self.domain.arm_switch;
+        self.domain.arm_switch = on;
         match &mut self.whoop_link {
             // The real Betaflight decides, and says so.
             Some(link) => link.blocked &= on,
             None => {
-                let already = self.armed;
-                self.armed = on && (already || (!was && self.sticks.throttle < betaflight::CLOSED));
+                let already = self.domain.armed;
+                self.domain.armed = on && (already || (!was && self.domain.sticks.throttle < betaflight::CLOSED));
                 // The turtle switch counts as it arms, and not later.
-                self.flipping = self.armed && if already { self.flipping } else { self.turtle };
+                self.domain.flipping =
+                    self.domain.armed && if already { self.domain.flipping } else { self.domain.turtle };
             }
         }
     }
@@ -614,10 +550,10 @@ impl SimCore {
     /// Move the turtle mode switch of a quadcopter on Betaflight. Like Betaflight, it disarms when the
     /// switch goes off in turtle mode: the motors must not start the other way round by surprise.
     pub fn set_turtle_switch(&mut self, on: bool) {
-        self.turtle = on;
+        self.domain.turtle = on;
         // (The real Betaflight does so itself.)
-        if self.whoop_link.is_none() && !on && self.flipping {
-            (self.armed, self.flipping) = (false, false);
+        if self.whoop_link.is_none() && !on && self.domain.flipping {
+            (self.domain.armed, self.domain.flipping) = (false, false);
         }
     }
 
@@ -629,53 +565,53 @@ impl SimCore {
     /// Space: throw the plane, if a throw is allowed: from the hand, or picked up off the ground.
     pub fn launch(&mut self) {
         if self.may_launch() && self.is_thrown() {
-            self.state.throw(&self.params);
+            self.domain.state.throw(&self.params);
         }
     }
 
     pub fn reset(&mut self) {
-        self.state.reset_to_hand(&self.params, &start(&self.params));
+        self.domain.state.reset_to_hand(&self.params, &start(&self.params));
         // With a ground station attached it restarts ArduPilot on a reset (see the feed), so
         // snap straight back to the hand. Otherwise the plane is carried back, which keeps
         // ArduPilot's estimators consistent without a restart.
         if self.ap.enabled && self.ap.vehicle().is_some() {
-            self.state.snap_to_hand();
+            self.domain.state.snap_to_hand();
         }
-        self.resets = self.resets.wrapping_add(1);
-        self.pid = PidState::default();
-        self.launch_hold = 0.0;
-        self.throttle_first = false;
+        self.domain.resets = self.domain.resets.wrapping_add(1);
+        self.domain.pid = PidState::default();
+        self.domain.launch_hold = 0.0;
+        self.domain.throttle_first = false;
         // Nobody picks up an armed whoop. The switch stays where the pilot has it.
-        (self.armed, self.flipping) = (false, false);
+        (self.domain.armed, self.domain.flipping) = (false, false);
         // The battery of a small quadcopter lasts minutes: each flight starts on a fresh one.
         if self.params.betaflight.is_some() {
-            self.state.recharge();
+            self.domain.state.recharge();
         }
         if let Some(link) = &mut self.whoop_link {
             // A radio's switch counts again once it has been off; the B key's goes off by itself.
             let radio = link.aux.is_some() || self.uart_rc.is_some();
-            self.arm_switch &= radio;
-            link.blocked = self.arm_switch;
+            self.domain.arm_switch &= radio;
+            link.blocked = self.domain.arm_switch;
             // Betaflight feels every move: it is not carried through the air.
-            self.state.snap_to_hand();
+            self.domain.state.snap_to_hand();
         }
     }
 
     /// The plane lies on its back. A quadcopter on Betaflight does not arm on its side either.
     pub fn turned_over(&self) -> bool {
-        let s = &self.state;
+        let s = &self.domain.state;
         let most = if self.params.betaflight.is_some() { 0.5 } else { -0.3 };
         s.phase == Phase::Flying && s.on_ground && (s.rot * Vec3::Y).y < most && s.vel.length() < 0.5
     }
 
     /// Its pilot can turn it over: turtle mode is Betaflight's, and it takes a battery.
     fn can_turn_over(&self) -> bool {
-        self.params.betaflight.is_some() && self.state.used_mah < self.params.battery_capacity_mah
+        self.params.betaflight.is_some() && self.domain.state.used_mah < self.params.battery_capacity_mah
     }
 
     /// The plane lies where it cannot fly from: crashed, or on its back for good.
     fn is_down(&self) -> bool {
-        self.state.phase == Phase::Crashed || self.turned_over() && !self.can_turn_over()
+        self.domain.state.phase == Phase::Crashed || self.turned_over() && !self.can_turn_over()
     }
 
     /// While the plane is down for good: the time (s) until the sim resets it.
@@ -684,7 +620,7 @@ impl SimCore {
             self.down_since = None;
             return None;
         }
-        let now = self.state.time;
+        let now = self.domain.state.time;
         // (A rewind takes the clock back.)
         let since = self.down_since.map_or(now, |t| t.min(now));
         self.down_since = Some(since);
@@ -695,31 +631,40 @@ impl SimCore {
     /// must not go again by itself.
     fn reset_by_itself(&mut self) {
         self.reset();
-        self.throttle_first = true;
+        self.domain.throttle_first = true;
         // (The key's switch goes off by itself, a radio's stays where it is.)
         self.ap.arm_switch = false;
     }
 
     /// Wind at a point: mean wind with a boundary-layer profile plus turbulence.
     pub fn wind_at(&self, pos: Vec3, t: f64) -> Vec3 {
-        wind_at(&self.wind, pos, t)
+        wind_at(&self.domain.wind, pos, t)
     }
 
     /// Compute actuator commands from the sticks via the onboard (non-ArduPilot) flight modes.
     fn stick_commands(&mut self, dt: f32) -> ActuatorCommands {
-        let s = self.sticks;
-        let st = &self.state;
-        let rate = if self.high_rates { 1.0 } else { 0.65 };
+        let s = self.domain.sticks;
+        let st = &self.domain.state;
+        let rate = if self.domain.high_rates { 1.0 } else { 0.65 };
         if let Some(bf) = &self.params.betaflight {
-            if !self.armed {
-                self.pid.betaflight = Default::default();
+            if !self.domain.armed {
+                self.domain.pid.betaflight = Default::default();
                 return ActuatorCommands::default();
             }
-            if self.flipping {
-                self.pid.betaflight = Default::default();
+            if self.domain.flipping {
+                self.domain.pid.betaflight = Default::default();
                 return betaflight::turn_over(&self.params, st, &s);
             }
-            return betaflight::fly(self.mode, bf, &self.params, st, &s, rate, &mut self.pid.betaflight, dt);
+            return betaflight::fly(
+                self.domain.mode,
+                bf,
+                &self.params,
+                st,
+                &s,
+                rate,
+                &mut self.domain.pid.betaflight,
+                dt,
+            );
         }
         let (roll, pitch, _) = physics::euler(st.rot);
         let (p, q, _r) = physics::body_rates(st.omega);
@@ -727,7 +672,7 @@ impl SimCore {
         // Gain scheduling: surface effectiveness grows with dynamic pressure.
         let gs = (13.0 / v).powi(2).clamp(0.25, 2.5);
 
-        let (ail, ele) = match self.mode {
+        let (ail, ele) = match self.domain.mode {
             FlightMode::Manual => (expo(s.roll, 0.3) * rate, expo(s.pitch, 0.3) * rate),
             FlightMode::Angle | FlightMode::Horizon => {
                 let tr = s.roll * 55f32.to_radians();
@@ -735,26 +680,26 @@ impl SimCore {
                 let tp = s.pitch * 35f32.to_radians() + (3.0 + 16.0 * (s.throttle - 0.5).max(0.0)).to_radians();
                 let er = tr - roll;
                 let ep = tp - pitch;
-                self.pid.pitch_i = (self.pid.pitch_i + ep * dt * 0.8).clamp(-0.3, 0.3);
+                self.domain.pid.pitch_i = (self.domain.pid.pitch_i + ep * dt * 0.8).clamp(-0.3, 0.3);
                 let ail = (1.6 * er - 0.18 * p) * gs;
                 // Extra elevator in a bank to hold altitude.
                 let coord = 0.25 * (1.0 / roll.cos().abs().max(0.4) - 1.0);
-                let ele = (1.8 * ep - 0.15 * q + self.pid.pitch_i) * gs + coord;
+                let ele = (1.8 * ep - 0.15 * q + self.domain.pid.pitch_i) * gs + coord;
                 (ail, ele)
             }
             FlightMode::Acro => {
                 let tp_rate = expo(s.roll, 0.4) * 5.5 * rate;
                 let tq_rate = expo(s.pitch, 0.4) * 3.0 * rate;
-                self.pid.roll_i = (self.pid.roll_i + (tp_rate - p) * dt).clamp(-1.0, 1.0);
-                self.pid.pitch_i = (self.pid.pitch_i + (tq_rate - q) * dt).clamp(-1.0, 1.0);
-                let ail = (0.09 * tp_rate + 0.12 * (tp_rate - p) + 0.25 * self.pid.roll_i) * gs;
-                let ele = (0.12 * tq_rate + 0.20 * (tq_rate - q) + 0.35 * self.pid.pitch_i) * gs;
+                self.domain.pid.roll_i = (self.domain.pid.roll_i + (tp_rate - p) * dt).clamp(-1.0, 1.0);
+                self.domain.pid.pitch_i = (self.domain.pid.pitch_i + (tq_rate - q) * dt).clamp(-1.0, 1.0);
+                let ail = (0.09 * tp_rate + 0.12 * (tp_rate - p) + 0.25 * self.domain.pid.roll_i) * gs;
+                let ele = (0.12 * tq_rate + 0.20 * (tq_rate - q) + 0.35 * self.domain.pid.pitch_i) * gs;
                 (ail, ele)
             }
         };
         let rud = expo(s.yaw, 0.2) * rate;
         let thr = s.throttle.clamp(0.0, 1.0);
-        let dt_mix = if self.diff_thrust && thr > 0.05 { 0.1 * rud } else { 0.0 };
+        let dt_mix = if self.domain.diff_thrust && thr > 0.05 { 0.1 * rud } else { 0.0 };
         let thr_l = (thr + dt_mix).clamp(0.0, 1.0);
         let thr_r = (thr - dt_mix).clamp(0.0, 1.0);
         // V-tail rudder mix at 50%, as typically set up on the real plane.
@@ -770,37 +715,41 @@ impl SimCore {
 
     /// Hand-launch automatically once throttle is held up, like a real throw.
     fn auto_launch(&mut self, throttle: f32, dt: f32) {
-        if self.state.phase == Phase::Held && self.may_launch() && self.is_thrown() && !self.throttle_first {
+        if self.domain.state.phase == Phase::Held
+            && self.may_launch()
+            && self.is_thrown()
+            && !self.domain.throttle_first
+        {
             if throttle > 0.55 {
-                self.launch_hold += dt;
-                if self.launch_hold > 0.6 {
-                    self.state.launch();
-                    self.launch_hold = 0.0;
+                self.domain.launch_hold += dt;
+                if self.domain.launch_hold > 0.6 {
+                    self.domain.state.launch();
+                    self.domain.launch_hold = 0.0;
                 }
             } else {
-                self.launch_hold = 0.0;
+                self.domain.launch_hold = 0.0;
             }
         }
     }
 
     pub fn launch_progress(&self) -> f32 {
-        (self.launch_hold / 0.6).clamp(0.0, 1.0)
+        (self.domain.launch_hold / 0.6).clamp(0.0, 1.0)
     }
 
     /// Standalone step (built-in flight modes).
     pub fn step_standalone(&mut self, dt: f32) {
         self.run_hook(dt);
         let cmd = self.stick_commands(dt);
-        self.auto_launch(self.sticks.throttle, dt);
+        self.auto_launch(self.domain.sticks.throttle, dt);
         self.step_physics(&cmd, dt);
     }
 
     fn run_hook(&mut self, dt: f32) {
-        self.hook_clock += dt;
-        if self.hook_clock < HOOK_DT || self.hook.is_none() {
+        self.domain.hook_clock += dt;
+        if self.domain.hook_clock < HOOK_DT || self.hook.is_none() {
             return;
         }
-        let since = std::mem::take(&mut self.hook_clock);
+        let since = std::mem::take(&mut self.domain.hook_clock);
         if let Some(mut hook) = self.hook.take() {
             hook(self, since);
             self.hook = Some(hook);
@@ -817,7 +766,7 @@ impl SimCore {
 
     /// Lockstep step driven by ArduPilot servo outputs.
     pub fn step_ardupilot(&mut self, pwm: &[u16; 16], dt: f32) {
-        if self.direct {
+        if self.domain.direct {
             self.step_standalone(dt);
             return;
         }
@@ -834,7 +783,7 @@ impl SimCore {
     /// Diagnostics: logs each change of the flight phase, and with SIM001_TRACE_PHYSICS=1 the
     /// physics once a second (what holds the plane, and what the motors do).
     fn trace_physics(&mut self, pwm: Option<&[u16; 16]>, dt: f32) {
-        let s = &self.state;
+        let s = &self.domain.state;
         if self.diag.0 != Some(s.phase) {
             eprintln!(
                 "physics: phase {:?} -> {:?} at t={:.1} (carry {}, height {:.2} m)",
@@ -868,29 +817,29 @@ impl SimCore {
                 s.used_mah,
                 thrust.join(" "),
                 tilt.join(" "),
-                self.last_cmd.out,
+                self.domain.last_cmd.out,
                 pwm.map(|p| &p[..8])
             );
         }
     }
 
     fn step_physics(&mut self, cmd: &ActuatorCommands, dt: f32) {
-        let ardupilot_may_arm = self.ap.enabled && !self.direct && self.arm_switch_is_on();
-        self.throttle_first &= self.sticks.throttle >= betaflight::CLOSED || ardupilot_may_arm;
-        let wind = self.wind_at(self.state.pos, self.state.time);
-        self.last_wind = wind;
+        let ardupilot_may_arm = self.ap.enabled && !self.domain.direct && self.arm_switch_is_on();
+        self.domain.throttle_first &= self.domain.sticks.throttle >= betaflight::CLOSED || ardupilot_may_arm;
+        let wind = self.wind_at(self.domain.state.pos, self.domain.state.time);
+        self.domain.last_wind = wind;
         let env = Environment { wind };
-        physics::step(&self.params, &mut self.state, cmd, &env, &terrain::WorldTerrain, &self.obstacles, dt);
-        self.last_cmd = *cmd;
+        physics::step(&self.params, &mut self.domain.state, cmd, &env, &terrain::WorldTerrain, &self.obstacles, dt);
+        self.domain.last_cmd = *cmd;
         // The computer pilots fly in the same wind, over the same ground and trees.
-        if let Some(game) = &mut self.game {
-            let w = self.wind;
+        if let Some(game) = &mut self.domain.game {
+            let w = self.domain.wind;
             let world = Surroundings {
                 ground: &terrain::WorldTerrain,
                 obstacles: &self.obstacles,
                 wind: &move |p, t| wind_at(&w, p, t),
             };
-            game.step(&self.state, &world, dt);
+            game.step(&self.domain.state, &world, dt);
         }
         self.watch_the_plane(dt);
     }
@@ -935,7 +884,7 @@ impl SimCore {
         };
         // In a game with ArduPilot nobody arms before GO, whatever is carrying the radio.
         // And after a crash, not until the switch has been off.
-        if self.ap.enabled && (!self.may_launch() || self.throttle_first) {
+        if self.ap.enabled && (!self.may_launch() || self.domain.throttle_first) {
             rc[4] = rc[4].min(1100);
         }
         rc
@@ -943,7 +892,7 @@ impl SimCore {
 
     /// The channels the pilot's own controls make: what a TX15 stand-in puts on the UART.
     pub fn pilot_channels(&self) -> [u16; 8] {
-        let s = self.sticks;
+        let s = self.domain.sticks;
         let c = |x: f32| (1500.0 + 500.0 * x.clamp(-1.0, 1.0)).round() as u16;
         [
             c(s.roll),
@@ -973,9 +922,9 @@ impl SimCore {
             link.last_packet = Some(Instant::now());
         }
         let cmd = ActuatorCommands::from_pwm(&self.params, pwm);
-        let w = self.wind;
+        let w = self.domain.wind;
         let ground = &terrain::WorldTerrain;
-        let (state, radio) = match &mut self.game {
+        let (state, radio) = match &mut self.domain.game {
             Some(game) if i < game.opponents.len() => {
                 let s = &mut game.opponents[i].state;
                 let wind = wind_at(&w, s.pos, s.time);
@@ -984,11 +933,11 @@ impl SimCore {
                 (&game.opponents[i].state, radio)
             }
             _ => {
-                let Some(s) = self.parked.get_mut(i) else { return String::new() };
+                let Some(s) = self.domain.parked.get_mut(i) else { return String::new() };
                 let wind = wind_at(&w, s.pos, s.time);
                 physics::step(&self.params, s, &cmd, &Environment { wind }, ground, &self.obstacles, dt);
                 // Parked: switch off, throttle down, in the mode switch's first position.
-                (&self.parked[i], Radio::default())
+                (&self.domain.parked[i], Radio::default())
             }
         };
         let wind = wind_at(&w, state.pos, state.time);
@@ -997,7 +946,7 @@ impl SimCore {
 
     /// Build the JSON sensor packet for ArduPilot's JSON SITL backend.
     pub fn sitl_json(&self) -> String {
-        sitl_json(&self.state, self.last_wind, &self.rc_channels())
+        sitl_json(&self.domain.state, self.domain.last_wind, &self.rc_channels())
     }
 }
 
@@ -1066,11 +1015,11 @@ mod tests {
     fn the_whoop_starts_in_front_of_the_pilot() {
         let whoop = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 0);
         let p = terrain::pilot_pos();
-        let to = Vec3::new(whoop.state.pos.x - p.x, 0.0, whoop.state.pos.z - p.z);
+        let to = Vec3::new(whoop.domain.state.pos.x - p.x, 0.0, whoop.domain.state.pos.z - p.z);
         let ahead = bevy::math::Quat::from_rotation_y(terrain::launch_heading()) * Vec3::NEG_Z;
         assert!((2.5..4.0).contains(&to.length()), "{} m away", to.length());
         assert!(to.normalize().dot(ahead) > 0.95, "straight ahead: {to}");
-        let (at, home) = (vtol().state.pos, terrain::start().pos);
+        let (at, home) = (vtol().domain.state.pos, terrain::start().pos);
         assert_eq!((at.x, at.z), (home.x, home.z), "ArduPilot's home stays");
     }
 
@@ -1088,12 +1037,12 @@ mod tests {
     #[test]
     fn a_vtol_in_a_q_mode_idles_with_the_throttle_stick_centred() {
         let mut c = vtol();
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         for mode in ["QHOVER", "QLOITER", "QSTABILIZE", "GUIDED"] {
             in_mode(&mut c, mode);
             assert_eq!(c.rc_channels()[2], 1500, "{mode}");
         }
-        c.sticks.throttle = 1.0;
+        c.domain.sticks.throttle = 1.0;
         in_mode(&mut c, "QLOITER");
         assert_eq!(c.rc_channels()[2], 2000, "full throttle climbs");
     }
@@ -1104,7 +1053,7 @@ mod tests {
     #[test]
     fn a_disarmed_vtol_in_a_q_mode_sends_the_throttle_closed() {
         let mut c = vtol();
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         for mode in ["QHOVER", "QLOITER", "QSTABILIZE"] {
             c.ap.gcs = Some((Instant::now(), false, mode.into()));
             assert_eq!(c.rc_channels()[2], 1000, "{mode}, disarmed");
@@ -1117,7 +1066,7 @@ mod tests {
     #[test]
     fn a_vtol_in_a_fixed_wing_mode_has_a_plain_throttle() {
         let mut c = vtol();
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         for mode in ["MANUAL", "CRUISE", "FBWA", "AUTO"] {
             in_mode(&mut c, mode);
             assert_eq!(c.rc_channels()[2], 1000, "{mode}");
@@ -1135,7 +1084,7 @@ mod tests {
         c.pilot_radio = true;
         in_mode(&mut c, "QLOITER");
         for (stick, pwm) in [(0.0, 1000), (0.5, 1500), (0.75, 1750), (1.0, 2000)] {
-            c.sticks.throttle = stick;
+            c.domain.sticks.throttle = stick;
             assert_eq!(c.rc_channels()[2], pwm, "stick at {stick}");
         }
     }
@@ -1225,7 +1174,7 @@ mod tests {
             assert_eq!(rc_in(r, 5), 1100, "arm switch off");
             assert_eq!(rc_in(r, 3), 1000, "throttle down");
         }
-        assert_eq!(c.parked.len(), recreation_games::PILOTS.len());
+        assert_eq!(c.domain.parked.len(), recreation_games::PILOTS.len());
     }
 
     /// A game with ArduPilot doesn't restart anyone's autopilot (a restart takes a minute): your
@@ -1234,15 +1183,15 @@ mod tests {
     fn with_ardupilot_a_game_starts_without_restarting_the_autopilot() {
         let mut c = vtol();
         run_ardupilot(&mut c, 0.5);
-        let resets = c.resets;
+        let resets = c.domain.resets;
         c.toggle_game(Kind::Race);
-        assert_eq!(c.resets, resets, "no restart");
-        let g = c.game.as_ref().unwrap();
+        assert_eq!(c.domain.resets, resets, "no restart");
+        let g = c.domain.game.as_ref().unwrap();
         assert!(matches!(g.clock, Clock::CountingDown { .. }));
         assert!(g.opponent_params().flight_controller, "their planes are like yours, with a flight controller");
-        assert!(c.parked.is_empty(), "the game has their planes");
+        assert!(c.domain.parked.is_empty(), "the game has their planes");
         c.toggle_game(Kind::Race);
-        assert_eq!(c.parked.len(), recreation_games::PILOTS.len(), "and gives them back");
+        assert_eq!(c.domain.parked.len(), recreation_games::PILOTS.len(), "and gives them back");
     }
 
     /// Nobody arms before GO: your arm switch reaches ArduPilot only once the game is running.
@@ -1255,9 +1204,9 @@ mod tests {
         assert_eq!(c.rc_channels()[4], 1100, "held off during the countdown");
         run_ardupilot(&mut c, recreation_games::COUNTDOWN + 3.0);
         assert!(
-            matches!(c.game.as_ref().unwrap().clock, Clock::Running { .. }),
+            matches!(c.domain.game.as_ref().unwrap().clock, Clock::Running { .. }),
             "{:?}",
-            c.game.as_ref().unwrap().clock
+            c.domain.game.as_ref().unwrap().clock
         );
         assert_eq!(c.rc_channels()[4], 1900, "at GO it goes through");
     }
@@ -1303,7 +1252,7 @@ mod tests {
     #[test]
     fn a_vtol_flown_from_the_sticks_points_its_wing_motors_forward() {
         let mut c = vtol();
-        c.sticks.throttle = 0.8;
+        c.domain.sticks.throttle = 0.8;
         let cmd = c.stick_commands(0.01);
         for m in &c.params.motors {
             if let Some(t) = m.tilt {
@@ -1329,14 +1278,14 @@ mod tests {
     #[test]
     fn a_game_starts_with_the_plane_in_hand_on_a_fresh_pack() {
         let mut c = plain();
-        c.state.phase = Phase::Flying;
-        c.state.pos.y += 30.0;
-        c.state.used_mah = 900.0;
+        c.domain.state.phase = Phase::Flying;
+        c.domain.state.pos.y += 30.0;
+        c.domain.state.used_mah = 900.0;
         c.toggle_game(Kind::Race);
-        assert!(c.game.as_ref().is_some_and(|g| g.kind == Kind::Race));
-        assert_eq!(c.state.phase, Phase::Held);
-        assert!(c.state.carry.is_none(), "straight back in the hand");
-        assert_eq!(c.state.used_mah, 0.0);
+        assert!(c.domain.game.as_ref().is_some_and(|g| g.kind == Kind::Race));
+        assert_eq!(c.domain.state.phase, Phase::Held);
+        assert!(c.domain.state.carry.is_none(), "straight back in the hand");
+        assert_eq!(c.domain.state.used_mah, 0.0);
     }
 
     /// The game waits for the takeoff, then counts down from the throw.
@@ -1345,14 +1294,14 @@ mod tests {
         let mut c = plain();
         c.toggle_game(Kind::Race);
         run(&mut c, 8.0);
-        assert_eq!(c.game.as_ref().unwrap().clock, Clock::Waiting, "waiting while the plane is in the hand");
-        assert!(c.game.as_ref().unwrap().opponents.iter().all(|o| o.state.phase == Phase::Held));
-        c.sticks.throttle = 0.9;
+        assert_eq!(c.domain.game.as_ref().unwrap().clock, Clock::Waiting, "waiting while the plane is in the hand");
+        assert!(c.domain.game.as_ref().unwrap().opponents.iter().all(|o| o.state.phase == Phase::Held));
+        c.domain.sticks.throttle = 0.9;
         run(&mut c, 1.5);
-        assert_ne!(c.state.phase, Phase::Held, "the throw is allowed at once");
-        assert!(matches!(c.game.as_ref().unwrap().clock, Clock::CountingDown { .. }));
+        assert_ne!(c.domain.state.phase, Phase::Held, "the throw is allowed at once");
+        assert!(matches!(c.domain.game.as_ref().unwrap().clock, Clock::CountingDown { .. }));
         run(&mut c, 6.0);
-        assert!(matches!(c.game.as_ref().unwrap().clock, Clock::Running { .. }));
+        assert!(matches!(c.domain.game.as_ref().unwrap().clock, Clock::Running { .. }));
     }
 
     /// The key of the game stops it; the other key switches to the other game.
@@ -1361,9 +1310,9 @@ mod tests {
         let mut c = plain();
         c.toggle_game(Kind::Race);
         c.toggle_game(Kind::Tag);
-        assert!(c.game.as_ref().is_some_and(|g| g.kind == Kind::Tag));
+        assert!(c.domain.game.as_ref().is_some_and(|g| g.kind == Kind::Tag));
         c.toggle_game(Kind::Tag);
-        assert!(c.game.is_none());
+        assert!(c.domain.game.is_none());
         assert!(c.may_launch(), "free flight throws whenever");
     }
 
@@ -1372,9 +1321,9 @@ mod tests {
     fn the_opponents_fly_while_the_sim_runs() {
         let mut c = plain();
         c.toggle_game(Kind::Tag);
-        c.sticks.throttle = 0.9;
+        c.domain.sticks.throttle = 0.9;
         run(&mut c, 12.0);
-        let g = c.game.as_ref().unwrap();
+        let g = c.domain.game.as_ref().unwrap();
         assert!(
             g.opponents.iter().all(|o| o.state.phase == Phase::Flying),
             "{:?}",
@@ -1386,7 +1335,7 @@ mod tests {
     #[test]
     fn the_plain_t1s_always_has_a_plain_throttle() {
         let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 9002);
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         in_mode(&mut c, "QHOVER");
         assert_eq!(c.rc_channels()[2], 1000);
     }
@@ -1405,14 +1354,14 @@ mod tests {
         let mut c = whoop();
         c.set_arm_switch(true);
         run(&mut c, 0.1);
-        c.state.pos.y += 50.0;
-        c.sticks.throttle = 0.4;
+        c.domain.state.pos.y += 50.0;
+        c.domain.sticks.throttle = 0.4;
         run(&mut c, 0.5);
         c
     }
 
     fn attitude(c: &SimCore) -> (f32, f32, f32) {
-        let (r, p, h) = physics::euler(c.state.rot);
+        let (r, p, h) = physics::euler(c.domain.state.rot);
         (r.to_degrees(), p.to_degrees(), h)
     }
 
@@ -1421,35 +1370,42 @@ mod tests {
     fn the_whoop_waits_on_the_ground_in_angle() {
         let mut c = whoop();
         assert!(!c.params.flight_controller, "no ArduPilot");
-        assert_eq!((c.mode, c.wind.speed, c.wind.turbulence), (FlightMode::Angle, 0.0, 0.0));
+        assert_eq!((c.domain.mode, c.domain.wind.speed, c.domain.wind.turbulence), (FlightMode::Angle, 0.0, 0.0));
         run(&mut c, 0.5);
-        let at = c.state.pos;
+        let at = c.domain.state.pos;
         run(&mut c, 5.0);
-        assert_eq!(c.state.phase, Phase::Flying);
-        assert!(c.state.on_ground && c.state.pos.distance(at) < 0.02, "it moved {:.3} m", c.state.pos.distance(at));
+        assert_eq!(c.domain.state.phase, Phase::Flying);
+        assert!(
+            c.domain.state.on_ground && c.domain.state.pos.distance(at) < 0.02,
+            "it moved {:.3} m",
+            c.domain.state.pos.distance(at)
+        );
     }
 
     /// The motors stay off until the whoop is armed, whatever the throttle, and stop when it is
     /// disarmed, in the air too. Armed, they idle.
     #[test]
     fn the_whoops_motors_are_off_unless_it_is_armed() {
-        let off = |c: &SimCore| c.last_cmd.out.iter().all(|&o| o == 0.0);
+        let off = |c: &SimCore| c.domain.last_cmd.out.iter().all(|&o| o == 0.0);
         let mut c = whoop();
-        c.sticks.throttle = 1.0;
+        c.domain.sticks.throttle = 1.0;
         run(&mut c, 1.0);
-        assert!(off(&c) && c.state.on_ground, "disarmed at full throttle");
-        c.sticks.throttle = 0.0;
+        assert!(off(&c) && c.domain.state.on_ground, "disarmed at full throttle");
+        c.domain.sticks.throttle = 0.0;
         c.set_arm_switch(true);
         run(&mut c, 0.5);
         let idle = c.params.betaflight.unwrap().idle;
-        assert!(c.armed && c.last_cmd.out[..4].iter().all(|&o| (o - idle).abs() < 1e-6), "armed, the motors idle");
-        assert!(c.state.on_ground && c.state.vel.length() < 0.02);
-        c.sticks.throttle = 0.6;
+        assert!(
+            c.domain.armed && c.domain.last_cmd.out[..4].iter().all(|&o| (o - idle).abs() < 1e-6),
+            "armed, the motors idle"
+        );
+        assert!(c.domain.state.on_ground && c.domain.state.vel.length() < 0.02);
+        c.domain.sticks.throttle = 0.6;
         run(&mut c, 1.0);
-        assert!(!c.state.on_ground, "it lifts off");
+        assert!(!c.domain.state.on_ground, "it lifts off");
         c.set_arm_switch(false);
         run(&mut c, 0.1);
-        assert!(!c.armed && off(&c), "disarmed in the air");
+        assert!(!c.domain.armed && off(&c), "disarmed in the air");
     }
 
     /// As with Betaflight, it does not arm with the throttle up: the switch has to go off, and on
@@ -1457,20 +1413,20 @@ mod tests {
     #[test]
     fn the_whoop_arms_only_as_the_switch_goes_on_with_the_throttle_closed() {
         let mut c = whoop();
-        c.sticks.throttle = 0.5;
+        c.domain.sticks.throttle = 0.5;
         c.set_arm_switch(true);
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         c.set_arm_switch(true);
-        assert!(!c.armed, "closing the throttle later does not arm it");
+        assert!(!c.domain.armed, "closing the throttle later does not arm it");
         c.set_arm_switch(false);
         c.set_arm_switch(true);
-        assert!(c.armed);
+        assert!(c.domain.armed);
         c.reset();
         c.set_arm_switch(true);
-        assert!(!c.armed, "picked up, with the switch still on");
+        assert!(!c.domain.armed, "picked up, with the switch still on");
         c.set_arm_switch(false);
         c.set_arm_switch(true);
-        assert!(c.armed);
+        assert!(c.domain.armed);
     }
 
     /// ACRO: full stick keeps rolling it, right over and round, and with the stick released it holds
@@ -1478,20 +1434,20 @@ mod tests {
     #[test]
     fn the_whoop_flips_in_acro_and_holds_its_attitude() {
         let mut c = whoop_in_the_air();
-        c.mode = FlightMode::Acro;
-        c.sticks.roll = 1.0;
+        c.domain.mode = FlightMode::Acro;
+        c.domain.sticks.roll = 1.0;
         let mut turned = 0.0;
         for _ in 0..600 {
             c.step_standalone(1.0 / 600.0);
-            turned -= c.state.omega.z.to_degrees() / 600.0;
+            turned -= c.domain.state.omega.z.to_degrees() / 600.0;
         }
         assert!((560.0..700.0).contains(&turned), "it rolled {turned:.0} degrees in a second");
-        c.sticks.roll = 0.0;
+        c.domain.sticks.roll = 0.0;
         let mut c = whoop_in_the_air();
-        c.mode = FlightMode::Acro;
-        c.sticks.roll = 0.5;
+        c.domain.mode = FlightMode::Acro;
+        c.domain.sticks.roll = 0.5;
         run(&mut c, 0.25);
-        c.sticks.roll = 0.0;
+        c.domain.sticks.roll = 0.0;
         run(&mut c, 0.3);
         let held = attitude(&c).0;
         assert!(held > 20.0, "it leans {held:.0}");
@@ -1504,15 +1460,15 @@ mod tests {
     #[test]
     fn the_whoop_flips_in_horizon_and_levels_without_the_stick() {
         let mut c = whoop_in_the_air();
-        c.mode = FlightMode::Horizon;
-        c.sticks.pitch = -1.0;
+        c.domain.mode = FlightMode::Horizon;
+        c.domain.sticks.pitch = -1.0;
         let mut upside_down = false;
         for _ in 0..600 {
             c.step_standalone(1.0 / 600.0);
-            upside_down |= (c.state.rot * Vec3::Y).y < -0.9;
+            upside_down |= (c.domain.state.rot * Vec3::Y).y < -0.9;
         }
         assert!(upside_down, "it went over");
-        c.sticks.pitch = 0.0;
+        c.domain.sticks.pitch = 0.0;
         run(&mut c, 1.2);
         let (roll, pitch, _) = attitude(&c);
         assert!(roll.abs() < 5.0 && pitch.abs() < 5.0, "{roll:.0} {pitch:.0}");
@@ -1523,23 +1479,23 @@ mod tests {
     #[test]
     fn a_whoop_battery_lasts_four_to_five_minutes() {
         let mut c = whoop_in_the_air();
-        c.state.pos.y += 50.0;
-        let (height, dt) = (c.state.pos.y, 1.0 / 600.0);
+        c.domain.state.pos.y += 50.0;
+        let (height, dt) = (c.domain.state.pos.y, 1.0 / 600.0);
         let mut t = 0.0f32;
-        while t < 900.0 && c.state.used_mah < c.params.battery_capacity_mah {
-            let hold = (0.45 + 0.08 * (height - c.state.pos.y) - 0.12 * c.state.vel.y).clamp(0.0, 1.0);
+        while t < 900.0 && c.domain.state.used_mah < c.params.battery_capacity_mah {
+            let hold = (0.45 + 0.08 * (height - c.domain.state.pos.y) - 0.12 * c.domain.state.vel.y).clamp(0.0, 1.0);
             // Every 20 s: hover 5 s, cruise 10 s, go fast 4 s, climb 1 s.
-            (c.sticks.pitch, c.sticks.throttle) = match t % 20.0 {
+            (c.domain.sticks.pitch, c.domain.sticks.throttle) = match t % 20.0 {
                 0.0..5.0 => (0.0, hold),
                 5.0..15.0 => (-0.5, hold),
                 15.0..19.0 => (-0.75, hold),
                 _ => (0.0, 1.0),
             };
             // Round and round, so that it stays near.
-            c.sticks.yaw = 0.3;
+            c.domain.sticks.yaw = 0.3;
             c.step_standalone(dt);
             t += dt;
-            assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
+            assert_eq!(c.domain.state.phase, Phase::Flying, "after {t:.0} s: {}", c.domain.state.crash_reason);
         }
         assert!((4.0..5.0).contains(&(t / 60.0)), "the battery lasts {:.1} minutes", t / 60.0);
     }
@@ -1548,11 +1504,11 @@ mod tests {
     fn seeker_in_the_air() -> SimCore {
         let params = (simulation_aircraft::find("seeker3-betaflight").expect("the Seeker 3 is a plane").params)();
         let mut c = SimCore::new(params, vec![], false, 9002);
-        c.wind = WindSettings { speed: 0.0, from_dir: 0.0, turbulence: 0.0 };
+        c.domain.wind = WindSettings { speed: 0.0, from_dir: 0.0, turbulence: 0.0 };
         c.set_arm_switch(true);
         run(&mut c, 0.1);
-        c.state.pos.y += 100.0;
-        c.sticks.throttle = 0.32;
+        c.domain.state.pos.y += 100.0;
+        c.domain.sticks.throttle = 0.32;
         run(&mut c, 0.5);
         c
     }
@@ -1561,22 +1517,22 @@ mod tests {
     /// `flight` gives the pitch stick, and whether the throttle is full, at a time.
     fn seeker_battery(flight: impl Fn(f32) -> (f32, bool)) -> (f32, f32) {
         let mut c = seeker_in_the_air();
-        let (height, dt) = (c.state.pos.y, 1.0 / 600.0);
+        let (height, dt) = (c.domain.state.pos.y, 1.0 / 600.0);
         let (mut t, mut trim) = (0.0f32, 0.35f32);
-        while t < 1800.0 && c.state.used_mah < c.params.battery_capacity_mah {
+        while t < 1800.0 && c.domain.state.used_mah < c.params.battery_capacity_mah {
             let (pitch, full) = flight(t);
-            let climb = (0.5 * (height - c.state.pos.y)).clamp(-4.0, 4.0) - c.state.vel.y;
+            let climb = (0.5 * (height - c.domain.state.pos.y)).clamp(-4.0, 4.0) - c.domain.state.vel.y;
             if !full {
                 trim = (trim + 0.1 * climb * dt).clamp(0.1, 0.9);
             }
-            c.sticks.pitch = pitch;
-            c.sticks.throttle = if full { 1.0 } else { (trim + 0.08 * climb).clamp(0.0, 1.0) };
-            c.sticks.yaw = 0.3;
+            c.domain.sticks.pitch = pitch;
+            c.domain.sticks.throttle = if full { 1.0 } else { (trim + 0.08 * climb).clamp(0.0, 1.0) };
+            c.domain.sticks.yaw = 0.3;
             c.step_standalone(dt);
             t += dt;
-            assert_eq!(c.state.phase, Phase::Flying, "after {t:.0} s: {}", c.state.crash_reason);
+            assert_eq!(c.domain.state.phase, Phase::Flying, "after {t:.0} s: {}", c.domain.state.crash_reason);
         }
-        (t / 60.0, c.state.used_mah * 3.6 / t)
+        (t / 60.0, c.domain.state.used_mah * 3.6 / t)
     }
 
     /// Oscar Liang's review, on a 4S 850 mAh LiPo: 6 to 7 A and about 7 minutes in a gentle cruise,
@@ -1603,19 +1559,19 @@ mod tests {
     fn the_seeker_tops_out_at_about_150_km_per_hour() {
         let mut c = seeker_in_the_air();
         c.apply(&crate::replay::Input::Mode(FlightMode::Acro));
-        let (height, mut trim, mut best) = (c.state.pos.y, 65.0f32, 0.0f32);
+        let (height, mut trim, mut best) = (c.domain.state.pos.y, 65.0f32, 0.0f32);
         let dt = 1.0 / 600.0;
         for _ in 0..(15.0 / dt) as usize {
-            let climb = (0.5 * (height - c.state.pos.y)).clamp(-5.0, 5.0) - c.state.vel.y;
+            let climb = (0.5 * (height - c.domain.state.pos.y)).clamp(-5.0, 5.0) - c.domain.state.vel.y;
             trim = (trim - 2.0 * climb * dt).clamp(40.0, 85.0);
             let want = (trim - 2.0 * climb).clamp(30.0, 88.0);
-            let nose = c.state.rot * Vec3::NEG_Z;
+            let nose = c.domain.state.rot * Vec3::NEG_Z;
             let lean = -nose.y.asin().to_degrees();
-            c.sticks.pitch = (0.05 * (lean - want)).clamp(-1.0, 1.0);
-            c.sticks.throttle = 1.0;
+            c.domain.sticks.pitch = (0.05 * (lean - want)).clamp(-1.0, 1.0);
+            c.domain.sticks.throttle = 1.0;
             c.step_standalone(dt);
-            if (c.state.vel.y).abs() < 1.0 {
-                best = best.max(c.state.vel.length() * 3.6);
+            if (c.domain.state.vel.y).abs() < 1.0 {
+                best = best.max(c.domain.state.vel.length() * 3.6);
             }
         }
         println!("top speed {best:.0} km/h, lean {trim:.0}");
@@ -1628,21 +1584,24 @@ mod tests {
     fn the_seeker_stands_in_the_breeze_and_hovers_at_a_third() {
         let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
         let mut c = SimCore::new(params, vec![], false, 9002);
-        assert!(c.wind.speed > 0.0, "the whoop's still air is not for it");
-        let from = c.state.pos;
+        assert!(c.domain.wind.speed > 0.0, "the whoop's still air is not for it");
+        let from = c.domain.state.pos;
         run(&mut c, 3.0);
-        let (moved, up) = (c.state.pos - from, c.state.rot * Vec3::Y);
-        assert!(moved.length() < 0.005 && up.y > 0.999 && c.state.on_ground, "it stays where it is put: {moved}, {up}");
+        let (moved, up) = (c.domain.state.pos - from, c.domain.state.rot * Vec3::Y);
+        assert!(
+            moved.length() < 0.005 && up.y > 0.999 && c.domain.state.on_ground,
+            "it stays where it is put: {moved}, {up}"
+        );
         let mut c = seeker_in_the_air();
-        c.sticks.throttle = 0.32;
+        c.domain.sticks.throttle = 0.32;
         run(&mut c, 2.0);
-        assert!(c.state.vel.y.abs() < 3.0, "{:.1} m/s", c.state.vel.y);
+        assert!(c.domain.state.vel.y.abs() < 3.0, "{:.1} m/s", c.domain.state.vel.y);
         c.set_arm_switch(false);
-        c.state.pos.y = terrain::ground_height(c.state.pos.x, c.state.pos.z) + 0.06;
-        (c.state.vel, c.state.omega) = (Vec3::ZERO, Vec3::ZERO);
-        c.state.rot = bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+        c.domain.state.pos.y = terrain::ground_height(c.domain.state.pos.x, c.domain.state.pos.z) + 0.06;
+        (c.domain.state.vel, c.domain.state.omega) = (Vec3::ZERO, Vec3::ZERO);
+        c.domain.state.rot = bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
         run(&mut c, 2.0);
-        let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
+        let above = c.domain.state.pos.y - terrain::ground_height(c.domain.state.pos.x, c.domain.state.pos.z);
         assert!(above > 0.02 && c.turned_over(), "it lies on its battery: {above:.3} m");
     }
 
@@ -1654,54 +1613,62 @@ mod tests {
         let mut c = SimCore::new(params, vec![], false, 9002);
         c.set_arm_switch(true);
         run(&mut c, 0.5);
-        assert!(c.armed && c.state.on_ground, "it idles on its feet");
-        c.sticks.throttle = 0.6;
+        assert!(c.domain.armed && c.domain.state.on_ground, "it idles on its feet");
+        c.domain.sticks.throttle = 0.6;
         run(&mut c, 1.0);
-        assert!(c.state.phase == Phase::Flying && c.state.vel.y > 3.0, "it climbs: {:.1} m/s", c.state.vel.y);
-        c.sticks.roll = -0.5;
+        assert!(
+            c.domain.state.phase == Phase::Flying && c.domain.state.vel.y > 3.0,
+            "it climbs: {:.1} m/s",
+            c.domain.state.vel.y
+        );
+        c.domain.sticks.roll = -0.5;
         run(&mut c, 0.6);
         assert!(attitude(&c).0 < -20.0, "it leans to the left: {:.0}", attitude(&c).0);
-        c.sticks.roll = 0.0;
+        c.domain.sticks.roll = 0.0;
         run(&mut c, 0.6);
         assert!(attitude(&c).0.abs() < 3.0, "it is level again: {:.0}", attitude(&c).0);
         for _ in 0..60 * 600 {
-            let above = c.state.pos.y - terrain::ground_height(c.state.pos.x, c.state.pos.z);
+            let above = c.domain.state.pos.y - terrain::ground_height(c.domain.state.pos.x, c.domain.state.pos.z);
             let sink = -(0.5 * above).clamp(0.4, 4.0);
-            c.sticks.throttle = (0.31 + 0.1 * (sink - c.state.vel.y)).clamp(0.0, 1.0);
+            c.domain.sticks.throttle = (0.31 + 0.1 * (sink - c.domain.state.vel.y)).clamp(0.0, 1.0);
             // Against the breeze, as a pilot does: it touches down without going sideways.
-            let (v, heading) = (c.state.vel, attitude(&c).2);
+            let (v, heading) = (c.domain.state.vel, attitude(&c).2);
             let (sin, cos) = heading.sin_cos();
-            c.sticks.roll = (-0.15 * (v.x * cos + v.z * sin)).clamp(-0.5, 0.5);
-            c.sticks.pitch = (0.15 * (v.x * sin - v.z * cos)).clamp(-0.5, 0.5);
+            c.domain.sticks.roll = (-0.15 * (v.x * cos + v.z * sin)).clamp(-0.5, 0.5);
+            c.domain.sticks.pitch = (0.15 * (v.x * sin - v.z * cos)).clamp(-0.5, 0.5);
             c.step_standalone(1.0 / 600.0);
-            if c.state.on_ground {
+            if c.domain.state.on_ground {
                 break;
             }
         }
-        c.sticks = Sticks::default();
+        c.domain.sticks = Sticks::default();
         run(&mut c, 1.0);
         c.set_arm_switch(false);
         run(&mut c, 1.0);
-        let up = c.state.rot * Vec3::Y;
-        assert!(c.state.phase == Phase::Flying && c.state.on_ground && up.y > 0.95, "{} {up}", c.state.crash_reason);
+        let up = c.domain.state.rot * Vec3::Y;
+        assert!(
+            c.domain.state.phase == Phase::Flying && c.domain.state.on_ground && up.y > 0.95,
+            "{} {up}",
+            c.domain.state.crash_reason
+        );
     }
 
     /// The yaw stick turns the nose the way it points, with the props turning out too.
     #[test]
     fn the_seeker_turns_with_the_yaw_stick() {
         let mut c = seeker_in_the_air();
-        c.sticks.yaw = 0.5;
+        c.domain.sticks.yaw = 0.5;
         run(&mut c, 0.5);
-        assert!(c.state.omega.y < -1.0, "nose to the right: {:.1} rad/s", c.state.omega.y);
+        assert!(c.domain.state.omega.y < -1.0, "nose to the right: {:.1} rad/s", c.domain.state.omega.y);
     }
 
     /// Every flight of a whoop starts on a fresh battery. A T1-S keeps its battery: V changes it.
     #[test]
     fn a_reset_fits_a_fresh_battery_in_the_whoop_only() {
         for (mut c, used) in [(whoop(), 0.0), (plain(), 200.0)] {
-            c.state.used_mah = 200.0;
+            c.domain.state.used_mah = 200.0;
             c.reset();
-            assert_eq!(c.state.used_mah, used);
+            assert_eq!(c.domain.state.used_mah, used);
         }
     }
 
@@ -1709,13 +1676,18 @@ mod tests {
     #[test]
     fn the_whoops_throttle_goes_to_all_the_power_it_has() {
         let mut c = whoop_in_the_air();
-        assert!(c.state.vel.y.abs() < 3.0, "about 40 % hovers: {:.1} m/s", c.state.vel.y);
-        c.sticks.throttle = 1.0;
+        assert!(c.domain.state.vel.y.abs() < 3.0, "about 40 % hovers: {:.1} m/s", c.domain.state.vel.y);
+        c.domain.sticks.throttle = 1.0;
         run(&mut c, 0.5);
         for m in &c.params.motors {
-            assert!(c.last_cmd.out[m.channel] > 0.98, "motor {} at {}", m.channel, c.last_cmd.out[m.channel]);
+            assert!(
+                c.domain.last_cmd.out[m.channel] > 0.98,
+                "motor {} at {}",
+                m.channel,
+                c.domain.last_cmd.out[m.channel]
+            );
         }
-        assert!(c.state.vel.y > 8.0, "it shoots up: {:.1} m/s", c.state.vel.y);
+        assert!(c.domain.state.vel.y > 8.0, "it shoots up: {:.1} m/s", c.domain.state.vel.y);
     }
 
     /// Stick forward leans it nose down, to 60 degrees, and it goes the way it faces; let go, it is
@@ -1724,18 +1696,18 @@ mod tests {
     fn the_whoop_leans_with_the_stick_and_levels_without() {
         for throttle in [0.0, 0.4, 1.0] {
             let mut c = whoop_in_the_air();
-            let ahead = c.state.rot * Vec3::NEG_Z;
-            c.sticks.throttle = throttle;
-            c.sticks.pitch = -1.0;
+            let ahead = c.domain.state.rot * Vec3::NEG_Z;
+            c.domain.sticks.throttle = throttle;
+            c.domain.sticks.pitch = -1.0;
             run(&mut c, 0.6);
             let (roll, pitch, _) = attitude(&c);
             assert!((pitch + 60.0).abs() < 6.0 && roll.abs() < 5.0, "throttle {throttle}: {roll:.0} {pitch:.0}");
-            assert!(c.state.vel.dot(ahead) > 0.0 || throttle == 0.0, "it goes forward");
-            c.sticks.pitch = 0.0;
+            assert!(c.domain.state.vel.dot(ahead) > 0.0 || throttle == 0.0, "it goes forward");
+            c.domain.sticks.pitch = 0.0;
             run(&mut c, 0.8);
             let (roll, pitch, _) = attitude(&c);
             assert!(roll.abs() < 4.0 && pitch.abs() < 4.0, "throttle {throttle}, let go: {roll:.0} {pitch:.0}");
-            c.sticks.roll = 1.0;
+            c.domain.sticks.roll = 1.0;
             run(&mut c, 0.6);
             let (roll, pitch, _) = attitude(&c);
             assert!((roll - 60.0).abs() < 6.0 && pitch.abs() < 5.0, "throttle {throttle}: {roll:.0} {pitch:.0}");
@@ -1746,10 +1718,10 @@ mod tests {
     #[test]
     fn the_whoop_leans_no_further_in_the_corner() {
         let mut c = whoop_in_the_air();
-        (c.sticks.roll, c.sticks.pitch) = (1.0, -1.0);
+        (c.domain.sticks.roll, c.domain.sticks.pitch) = (1.0, -1.0);
         for _ in 0..600 {
             c.step_standalone(1.0 / 600.0);
-            let lean = (c.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+            let lean = (c.domain.state.rot * Vec3::Y).angle_between(Vec3::Y).to_degrees();
             assert!(lean < 72.0, "{lean:.0} degrees");
         }
     }
@@ -1759,7 +1731,7 @@ mod tests {
     fn the_whoop_turns_with_the_yaw_stick() {
         let mut c = whoop_in_the_air();
         let before = attitude(&c).2;
-        c.sticks.yaw = 0.5;
+        c.domain.sticks.yaw = 0.5;
         run(&mut c, 0.5);
         let (roll, pitch, after) = attitude(&c);
         let turned = wrap_deg(after - before);
@@ -1771,14 +1743,14 @@ mod tests {
     #[test]
     fn the_whoop_stops_turning_without_a_wag() {
         let mut c = whoop_in_the_air();
-        c.sticks.yaw = 1.0;
+        c.domain.sticks.yaw = 1.0;
         run(&mut c, 0.6);
-        assert!(c.state.omega.y < -9.0, "it turns fast: {:.1} rad/s", c.state.omega.y);
-        c.sticks.yaw = 0.0;
+        assert!(c.domain.state.omega.y < -9.0, "it turns fast: {:.1} rad/s", c.domain.state.omega.y);
+        c.domain.sticks.yaw = 0.0;
         run(&mut c, 0.4);
         for _ in 0..50 {
             run(&mut c, 0.01);
-            assert!(c.state.omega.y.abs() < 0.5, "the nose still wags: {:.2} rad/s", c.state.omega.y);
+            assert!(c.domain.state.omega.y.abs() < 0.5, "the nose still wags: {:.2} rad/s", c.domain.state.omega.y);
         }
     }
 
@@ -1789,13 +1761,13 @@ mod tests {
         run(&mut c, 0.5);
         c.launch();
         run(&mut c, 1.0);
-        assert!(c.state.on_ground, "Space leaves it on the ground");
-        c.state.pos.x += 30.0;
+        assert!(c.domain.state.on_ground, "Space leaves it on the ground");
+        c.domain.state.pos.x += 30.0;
         c.reset();
-        c.sticks.throttle = 0.9;
+        c.domain.sticks.throttle = 0.9;
         for _ in 0..(8.0 * 600.0) as usize {
             c.step_standalone(1.0 / 600.0);
-            assert_ne!(c.state.phase, Phase::Launching);
+            assert_ne!(c.domain.state.phase, Phase::Launching);
         }
     }
 
@@ -1804,23 +1776,23 @@ mod tests {
     fn the_whoop_survives_a_firm_landing() {
         let mut c = whoop();
         run(&mut c, 0.5);
-        let rest = c.state.pos.y;
-        c.state.pos.y += 0.3;
-        c.state.vel.y = -2.0;
+        let rest = c.domain.state.pos.y;
+        c.domain.state.pos.y += 0.3;
+        c.domain.state.vel.y = -2.0;
         for _ in 0..(3.0 * 600.0) as usize {
             c.step_standalone(1.0 / 600.0);
-            assert!(c.state.pos.y > rest - 0.015, "{:.3} m into the ground", rest - c.state.pos.y);
+            assert!(c.domain.state.pos.y > rest - 0.015, "{:.3} m into the ground", rest - c.domain.state.pos.y);
         }
-        assert_eq!(c.state.phase, Phase::Flying, "{}", c.state.crash_reason);
-        assert!(c.state.on_ground && c.state.vel.length() < 0.05);
+        assert_eq!(c.domain.state.phase, Phase::Flying, "{}", c.domain.state.crash_reason);
+        assert!(c.domain.state.on_ground && c.domain.state.vel.length() < 0.05);
     }
 
     /// Low rates scale the sticks: the whoop leans less.
     #[test]
     fn low_rates_lean_the_whoop_less() {
         let mut c = whoop_in_the_air();
-        c.high_rates = false;
-        c.sticks.roll = 1.0;
+        c.domain.high_rates = false;
+        c.domain.sticks.roll = 1.0;
         run(&mut c, 0.6);
         assert!((attitude(&c).0 - 39.0).abs() < 5.0, "{:.0}", attitude(&c).0);
     }
@@ -1829,14 +1801,14 @@ mod tests {
     #[test]
     fn the_whoop_flies_the_same_from_a_snapshot() {
         let mut c = whoop_in_the_air();
-        (c.sticks.roll, c.sticks.yaw) = (0.7, 0.4);
+        (c.domain.sticks.roll, c.domain.sticks.yaw) = (0.7, 0.4);
         run(&mut c, 0.3);
         let snap = c.snapshot();
         run(&mut c, 1.0);
-        let first = (c.state.pos, c.state.rot);
+        let first = (c.domain.state.pos, c.domain.state.rot);
         c.restore(&snap);
         run(&mut c, 1.0);
-        assert_eq!((c.state.pos, c.state.rot), first);
+        assert_eq!((c.domain.state.pos, c.domain.state.rot), first);
     }
 
     /// Runs the sim for `secs`, with the reset that `sim_update` gives it.
@@ -1855,19 +1827,19 @@ mod tests {
     fn a_crashed_plane_comes_back_after_20_seconds() {
         let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 0);
         assert_eq!(c.reset_countdown(), None);
-        c.sticks.throttle = 1.0;
-        c.state.phase = Phase::Crashed;
+        c.domain.sticks.throttle = 1.0;
+        c.domain.state.phase = Phase::Crashed;
         run_on(&mut c, 19.0);
-        assert_eq!(c.state.phase, Phase::Crashed);
+        assert_eq!(c.domain.state.phase, Phase::Crashed);
         let left = c.reset_countdown().unwrap();
         assert!((0.9..1.1).contains(&left), "{left}");
         run_on(&mut c, 5.0);
-        assert_eq!(c.state.phase, Phase::Held, "back, and waiting with the throttle open");
-        c.sticks.throttle = 0.0;
+        assert_eq!(c.domain.state.phase, Phase::Held, "back, and waiting with the throttle open");
+        c.domain.sticks.throttle = 0.0;
         run_on(&mut c, 0.1);
-        c.sticks.throttle = 1.0;
+        c.domain.sticks.throttle = 1.0;
         run_on(&mut c, 2.0);
-        assert_eq!(c.state.phase, Phase::Flying);
+        assert_eq!(c.domain.state.phase, Phase::Flying);
     }
 
     /// A quadcopter on its back: dropped on it from 10 cm, and still.
@@ -1875,8 +1847,8 @@ mod tests {
         let mut c = SimCore::new((simulation_aircraft::find(name).unwrap().params)(), vec![], false, 0);
         run_on(&mut c, 1.0);
         assert!(!c.turned_over(), "on its feet");
-        c.state.rot *= bevy::math::Quat::from_rotation_z(PI);
-        c.state.pos.y += 0.1;
+        c.domain.state.rot *= bevy::math::Quat::from_rotation_z(PI);
+        c.domain.state.pos.y += 0.1;
         run_on(&mut c, 2.0);
         assert!(c.turned_over());
         c
@@ -1893,29 +1865,38 @@ mod tests {
                 assert!(c.turned_over() && c.reset_countdown().is_none(), "it waits");
                 c.set_turtle_switch(true);
                 run_on(&mut c, 0.2);
-                assert!(!c.armed && c.last_cmd.out.iter().all(|&o| o == 0.0));
+                assert!(!c.domain.armed && c.domain.last_cmd.out.iter().all(|&o| o == 0.0));
                 c.set_arm_switch(true);
-                c.sticks.throttle = 1.0;
+                c.domain.sticks.throttle = 1.0;
                 run_on(&mut c, 0.5);
-                assert!(c.flipping && c.last_cmd.out.iter().all(|&o| o == 0.0), "the throttle does nothing");
-                c.sticks = Sticks { roll, pitch, ..Default::default() };
+                assert!(
+                    c.domain.flipping && c.domain.last_cmd.out.iter().all(|&o| o == 0.0),
+                    "the throttle does nothing"
+                );
+                c.domain.sticks = Sticks { roll, pitch, ..Default::default() };
                 let mut over = 0.0;
-                while (c.state.rot * Vec3::Y).y < 0.2 && over < 3.0 {
+                while (c.domain.state.rot * Vec3::Y).y < 0.2 && over < 3.0 {
                     run_on(&mut c, 0.02);
                     over += 0.02;
                 }
-                c.sticks = Sticks::default();
+                c.domain.sticks = Sticks::default();
                 run_on(&mut c, 2.0);
-                let up = (c.state.rot * Vec3::Y).y;
-                assert!(up > 0.9 && c.state.on_ground, "{name}, stick {roll} {pitch}: {up:.2} up after {over:.2} s");
-                assert_eq!((c.state.phase, c.resets), (Phase::Flying, 0));
+                let up = (c.domain.state.rot * Vec3::Y).y;
+                assert!(
+                    up > 0.9 && c.domain.state.on_ground,
+                    "{name}, stick {roll} {pitch}: {up:.2} up after {over:.2} s"
+                );
+                assert_eq!((c.domain.state.phase, c.domain.resets), (Phase::Flying, 0));
                 c.set_turtle_switch(false);
-                assert!(!c.armed && !c.flipping, "the arm switch has to go off and on");
+                assert!(!c.domain.armed && !c.domain.flipping, "the arm switch has to go off and on");
                 c.set_arm_switch(false);
                 c.set_arm_switch(true);
-                c.sticks.throttle = 0.6;
+                c.domain.sticks.throttle = 0.6;
                 run_on(&mut c, 1.0);
-                assert!(c.armed && !c.state.on_ground && c.state.vel.y > 0.5, "{name} flies again");
+                assert!(
+                    c.domain.armed && !c.domain.state.on_ground && c.domain.state.vel.y > 0.5,
+                    "{name} flies again"
+                );
             }
         }
     }
@@ -1926,34 +1907,34 @@ mod tests {
         let mut c = whoop_in_the_air();
         c.set_turtle_switch(true);
         run(&mut c, 0.5);
-        assert!(c.armed && !c.flipping && c.last_cmd.out[..4].iter().all(|&o| o > 0.0));
+        assert!(c.domain.armed && !c.domain.flipping && c.domain.last_cmd.out[..4].iter().all(|&o| o > 0.0));
         c.set_turtle_switch(false);
-        assert!(c.armed);
+        assert!(c.domain.armed);
     }
 
     /// With an empty battery it cannot turn over: it comes back by itself.
     #[test]
     fn a_whoop_on_its_back_with_an_empty_battery_comes_back() {
         let mut c = on_its_back("air65");
-        c.state.used_mah = c.params.battery_capacity_mah;
+        c.domain.state.used_mah = c.params.battery_capacity_mah;
         run_on(&mut c, 10.0);
         assert!(c.reset_countdown().is_some_and(|t| t < 12.0));
         run_on(&mut c, 14.0);
         assert_eq!(c.reset_countdown(), None);
-        assert!((c.state.rot * Vec3::Y).y > 0.9, "{:?}", c.state.rot);
+        assert!((c.domain.state.rot * Vec3::Y).y > 0.9, "{:?}", c.domain.state.rot);
     }
 
     /// With ArduPilot, the arm switch of a radio counts again after a crash once it has been off.
     #[test]
     fn after_a_crash_ardupilot_does_not_arm_by_itself() {
         let mut c = vtol();
-        (c.radio_arm, c.sticks.throttle) = (Some(true), 0.8);
+        (c.radio_arm, c.domain.sticks.throttle) = (Some(true), 0.8);
         assert_eq!(c.rc_channels()[4], 1900);
         c.apply(&crate::replay::Input::AutoReset);
         let step = |c: &mut SimCore| c.step_ardupilot(&[1000; 16], 0.001);
         step(&mut c);
         assert_eq!(c.rc_channels()[4], 1100);
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         step(&mut c);
         assert_eq!(c.rc_channels()[4], 1100, "the switch is still on");
         c.radio_arm = Some(false);

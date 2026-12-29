@@ -91,18 +91,18 @@ fn spawn(mut commands: Commands) {
 
 /// A mode that keeps the plane level flies no tricks: what to do about it.
 fn too_level(c: &SimCore) -> Option<String> {
-    if c.ap.enabled && !c.direct {
+    if c.ap.enabled && !c.domain.direct {
         let (_, mode) = c.ap.vehicle()?;
         return (!matches!(mode, "MANUAL" | "ACRO"))
             .then(|| format!("{mode} keeps the plane level. Press J to fly it from the sticks"));
     }
-    (c.mode == FlightMode::Angle)
+    (c.domain.mode == FlightMode::Angle)
         .then(|| "ANGLE keeps you level. Change to ACRO: press M, or use the mode switch of the radio".into())
 }
 
 /// What the middle of the view says about the tricks.
 pub fn prompt(c: &SimCore) -> Option<String> {
-    let said = c.tricks.as_ref()?.prompt()?;
+    let said = c.domain.tricks.as_ref()?.prompt()?;
     Some(match too_level(c) {
         Some(why) => format!("{said}\n{why}"),
         None => said,
@@ -162,7 +162,7 @@ fn update(
             add(&mut ring, alpha(P.info, 0.8));
         }
     }
-    if let Some(line) = c.tricks.as_ref().and_then(|t| t.line()) {
+    if let Some(line) = c.domain.tricks.as_ref().and_then(|t| t.line()) {
         add(&mut line.into_iter(), alpha(P.caution, 0.85));
     }
 
@@ -218,12 +218,12 @@ mod tests {
         c.next_tricks();
         assert_eq!(prompt(&c), None, "not on the ground: there the HUD has the steps to take off");
         c.set_arm_switch(true);
-        c.sticks.throttle = 0.6;
+        c.domain.sticks.throttle = 0.6;
         for _ in 0..600 {
             c.step_standalone(1.0 / 600.0);
         }
         assert!(prompt(&c).unwrap().contains("ANGLE keeps you level"), "{:?}", prompt(&c));
-        c.mode = FlightMode::Acro;
+        c.domain.mode = FlightMode::Acro;
         assert_eq!(prompt(&c).unwrap(), "Fly level at 4 m or higher");
     }
 
@@ -240,15 +240,16 @@ mod tests {
         let dir = std::env::var("SIM001_PICTURES").expect("SIM001_PICTURES");
         let flying = || {
             let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 9002);
-            c.places_on = true;
-            c.state.phase = simulation_physics::Phase::Flying;
-            (c.state.pos, c.state.rot) = (SimCore::field().pilot + Vec3::new(0.0, 40.0, -70.0), Quat::IDENTITY);
-            c.state.vel = Vec3::NEG_Z * 19.0;
+            c.domain.places_on = true;
+            c.domain.state.phase = simulation_physics::Phase::Flying;
+            (c.domain.state.pos, c.domain.state.rot) =
+                (SimCore::field().pilot + Vec3::new(0.0, 40.0, -70.0), Quat::IDENTITY);
+            c.domain.state.vel = Vec3::NEG_Z * 19.0;
             c
         };
         let fly = |c: &mut SimCore, stunt: &mut Stunt, secs: f32| {
             for _ in 0..(secs * 600.0) as usize {
-                c.sticks = stunt.fly(c, 1.0 / 600.0);
+                c.domain.sticks = stunt.fly(c, 1.0 / 600.0);
                 c.step_standalone(1.0 / 600.0);
             }
         };
@@ -303,7 +304,8 @@ mod tests {
                 Transform::from_translation(pilot).looking_at(pilot + Vec3::new(15.0, 14.0, -60.0), Vec3::Y)
             } else {
                 let off = if side { Vec3::new(45.0, 5.0, 12.0) } else { Vec3::new(4.0, 7.0, 22.0) };
-                Transform::from_translation(c.state.pos + off).looking_at(c.state.pos + Vec3::NEG_Z * 8.0, Vec3::Y)
+                Transform::from_translation(c.domain.state.pos + off)
+                    .looking_at(c.domain.state.pos + Vec3::NEG_Z * 8.0, Vec3::Y)
             };
             app.world_mut().spawn((
                 MainCamera,

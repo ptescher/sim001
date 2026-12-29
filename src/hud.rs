@@ -176,15 +176,15 @@ fn whoop_line(c: &SimCore, beeper: bool) -> String {
     let on = match &c.whoop_link {
         Some(link) if link.report().is_some() => "Betaflight",
         Some(_) => "waiting for Betaflight",
-        None if c.high_rates => "high rates",
+        None if c.domain.high_rates => "high rates",
         None => "low rates",
     };
     format!(
         "{} | {} | {on}{}{}",
-        c.mode.label(),
-        if c.armed { "ARMED" } else { "DISARMED" },
+        c.domain.mode.label(),
+        if c.domain.armed { "ARMED" } else { "DISARMED" },
         if beeper { " | BEEPER" } else { "" },
-        if c.turtle { " | TURTLE" } else { "" }
+        if c.domain.turtle { " | TURTLE" } else { "" }
     )
 }
 
@@ -211,8 +211,8 @@ fn hands(c: &SimCore, input: &PilotInput) -> Hands {
 
 /// Down for good: why, and when the sim resets it.
 fn down(c: &SimCore, left: f32) -> String {
-    let why = match c.state.phase {
-        Phase::Crashed => format!("CRASHED: {}", c.state.crash_reason),
+    let why = match c.domain.state.phase {
+        Phase::Crashed => format!("CRASHED: {}", c.domain.state.crash_reason),
         _ => "UPSIDE DOWN".into(),
     };
     format!("{why}\nReset in {:.0} s (R: reset now)", left.ceil())
@@ -250,7 +250,7 @@ pub fn update_hud(
     let mut c = sim.0.lock().unwrap();
     let countdown = c.reset_countdown();
     hud.watch.update(&c);
-    let s = &c.state;
+    let s = &c.domain.state;
     let ground = surface::height(s.pos.x, s.pos.z);
     let agl = s.pos.y - ground;
     let (roll, pitch, heading) = physics::euler(s.rot);
@@ -258,14 +258,14 @@ pub fn update_hud(
     let dist = (s.pos - terrain::pilot_stand().pos).with_y(0.0).length();
     let soc = (1.0 - s.used_mah / c.params.battery_capacity_mah).max(0.0);
     let cell = s.voltage / c.params.battery_cells;
-    let thr = if c.ap.enabled { c.last_cmd.forward_throttle(&c.params) } else { c.sticks.throttle };
+    let thr = if c.ap.enabled { c.domain.last_cmd.forward_throttle(&c.params) } else { c.domain.sticks.throttle };
 
     let beeper = c.params.betaflight.is_some() && input.radio_aux.is_some_and(|a| betaflight::beeper(a.ch8));
-    let mode_line = if c.ap.enabled && c.direct {
+    let mode_line = if c.ap.enabled && c.domain.direct {
         format!(
             "DIRECT (J) | {} | {} rates | ArduPilot {} (watching only)",
-            c.mode.label(),
-            if c.high_rates { "high" } else { "low" },
+            c.domain.mode.label(),
+            if c.domain.high_rates { "high" } else { "low" },
             if c.ap.connected { "linked" } else { "waiting" }
         )
     } else if c.ap.enabled {
@@ -286,9 +286,9 @@ pub fn update_hud(
     } else {
         format!(
             "{} | {} rates | diff thrust {}",
-            c.mode.label(),
-            if c.high_rates { "high" } else { "low" },
-            if c.diff_thrust { "on" } else { "off" }
+            c.domain.mode.label(),
+            if c.domain.high_rates { "high" } else { "low" },
+            if c.domain.diff_thrust { "on" } else { "off" }
         )
     };
     let input_line = match input.profile {
@@ -334,18 +334,18 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
         s.current,
         s.used_mah,
         soc * 100.0,
-        c.wind.speed,
-        wrap_deg(c.wind.from_dir),
-        c.wind.turbulence * 100.0,
+        c.domain.wind.speed,
+        wrap_deg(c.domain.wind.from_dir),
+        c.domain.wind.turbulence * 100.0,
         if c.ap.enabled { format!("\nSITL: {} | frames {}", c.ap.status, c.ap.packets) } else { String::new() },
     );
     **texts.p0() = Text::new(osd);
 
     let mut center = String::new();
-    let game_says = c.game.as_ref().and_then(|g| crate::games::centre_text(g, s.phase == Phase::Held));
+    let game_says = c.domain.game.as_ref().and_then(|g| crate::games::centre_text(g, s.phase == Phase::Held));
     if let Some(w) = &input.wizard {
         center = w.message.clone();
-    } else if c.paused {
+    } else if c.domain.paused {
         center = "PAUSED (P)".into();
     } else if let Some(left) = countdown {
         center = down(&c, left);
@@ -377,8 +377,12 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
     }
     // Before the flight: the steps to take off. They go when the plane flies.
     let ready = matches!(s.phase, Phase::Held | Phase::Flying) && s.carry.is_none() && c.launch_progress() == 0.0;
-    hud.steps_shown =
-        ready && !hud.watch.flown && countdown.is_none() && c.may_launch() && !c.paused && input.wizard.is_none();
+    hud.steps_shown = ready
+        && !hud.watch.flown
+        && countdown.is_none()
+        && c.may_launch()
+        && !c.domain.paused
+        && input.wizard.is_none();
     if hud.steps_shown {
         let hands = hands(&c, &input);
         let quiet = (c.uart_quiet && input.profile.is_none()).then_some(QUIET);
@@ -402,7 +406,7 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
     }
 
     // Stick gauges (always show transmitter mode 2 layout).
-    let st = c.sticks;
+    let st = c.domain.sticks;
     for (d, mut node) in &mut dots {
         let (x, y) = if d.0 == 0 { (st.yaw, st.throttle * 2.0 - 1.0) } else { (st.roll, -st.pitch) };
         node.left = px(42.0 + x.clamp(-1.0, 1.0) * 42.0);
@@ -441,7 +445,7 @@ mod tests {
     #[test]
     fn the_hud_counts_down_to_the_reset() {
         let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
-        (c.state.phase, c.state.crash_reason) = (Phase::Crashed, "Hit a tree".into());
+        (c.domain.state.phase, c.domain.state.crash_reason) = (Phase::Crashed, "Hit a tree".into());
         assert_eq!(down(&c, 19.2), "CRASHED: Hit a tree\nReset in 20 s (R: reset now)");
     }
 

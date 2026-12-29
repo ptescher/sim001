@@ -9,7 +9,6 @@ use crate::terrain_render;
 use crate::theme::{P, color};
 use crate::vegetation::{self, VegetationBuild, VegetationHandles};
 use bevy::prelude::*;
-use simulation_physics::Obstacle;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -25,7 +24,7 @@ pub struct WorldBuild {
     terrain: Vec<terrain_render::Chunk>,
     trees: Vec<Tree>,
     plants: Vec<Plant>,
-    obstacles: Vec<Obstacle>,
+    obstacles: Arc<simulation_physics::Obstacles>,
     vegetation: VegetationBuild,
     /// The coarse terrain the winter sun's shadows are cast from.
     sun_terrain: Option<(Mesh, crate::shade::ShadeMap)>,
@@ -126,6 +125,7 @@ fn start_loading(
             let trees = terrain::trees();
             let plants = terrain::undergrowth();
             let obstacles = terrain::obstacles(&trees, &terrain::buildings());
+            let obstacles = Arc::new(simulation_physics::Obstacles::new(obstacles));
             set(0.06, "Baking terrain");
             let terrain = terrain_render::build_terrain(|done, total| {
                 set(0.06 + 0.70 * done as f32 / total as f32, &format!("Baking terrain  {done}/{total}"));

@@ -88,14 +88,14 @@ pub fn follow(c: &SimCore, aux: Option<AuxChannels>, had_radio: bool) -> Vec<Inp
                 inputs.push(Input::Mode(mode(aux.ch6)));
             }
             // And turtle mode: it counts as the whoop arms.
-            if turtle_switch(aux.ch7) != c.turtle {
+            if turtle_switch(aux.ch7) != c.domain.turtle {
                 inputs.push(Input::TurtleSwitch(turtle_switch(aux.ch7)));
             }
-            if arm_switch(aux.ch5) != c.arm_switch {
+            if arm_switch(aux.ch5) != c.domain.arm_switch {
                 inputs.push(Input::ArmSwitch(arm_switch(aux.ch5)));
             }
         }
-        None if had_radio && c.arm_switch => inputs.push(Input::ArmSwitch(false)),
+        None if had_radio && c.domain.arm_switch => inputs.push(Input::ArmSwitch(false)),
         None => {}
     }
     inputs
@@ -257,7 +257,7 @@ mod tests {
             let inputs = follow(c, aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch7: 1000, ch8: 1000 }), had);
             inputs.iter().for_each(|i| c.apply(i));
             assert!(follow(c, aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch7: 1000, ch8: 1000 }), had).is_empty());
-            (c.armed, c.mode)
+            (c.domain.armed, c.domain.mode)
         };
         assert_eq!(radio(&mut c, Some((1000, 1000)), false), (false, FlightMode::Angle));
         assert_eq!(radio(&mut c, Some((2000, 1000)), true), (true, FlightMode::Angle));

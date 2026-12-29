@@ -19,7 +19,7 @@ impl Stunt {
 
     /// The sticks for the next `dt`, for a plane in MANUAL.
     pub fn fly(&mut self, c: &SimCore, dt: f32) -> Sticks {
-        let s = &c.state;
+        let s = &c.domain.state;
         self.judge.watch(&Plane { pos: s.pos, rot: s.rot, agl: 100.0, flying: true }, dt);
         self.since += dt;
         let (roll, pitch, _) = simulation_physics::euler(s.rot);
@@ -84,27 +84,27 @@ mod tests {
     fn every_lesson_can_be_flown_with_the_t1s() {
         let mut c = SimCore::new((simulation_aircraft::find("t1s-ranger").unwrap().params)(), vec![], false, 9002);
         c.next_tricks();
-        assert_eq!(c.tricks.as_ref().unwrap().mode, Mode::Lessons);
+        assert_eq!(c.domain.tricks.as_ref().unwrap().mode, Mode::Lessons);
         let dt = 1.0 / 600.0;
         for (i, &trick) in Craft::Plane.tricks().iter().enumerate() {
-            c.state.phase = Phase::Flying;
-            (c.state.pos, c.state.vel) = (Vec3::new(0.0, 90.0, 0.0), Vec3::NEG_Z * 19.0);
-            (c.state.rot, c.state.omega) = (Quat::IDENTITY, Vec3::ZERO);
+            c.domain.state.phase = Phase::Flying;
+            (c.domain.state.pos, c.domain.state.vel) = (Vec3::new(0.0, 90.0, 0.0), Vec3::NEG_Z * 19.0);
+            (c.domain.state.rot, c.domain.state.omega) = (Quat::IDENTITY, Vec3::ZERO);
             let mut stunt = Stunt::new(trick);
             let (mut low, mut high) = (90.0f32, 90.0f32);
             for _ in 0..(20.0 / dt) as usize {
-                c.sticks = stunt.fly(&c, dt);
+                c.domain.sticks = stunt.fly(&c, dt);
                 c.step_standalone(dt);
-                (low, high) = (low.min(c.state.pos.y), high.max(c.state.pos.y));
-                if c.tricks.as_ref().unwrap().stars.len() > i {
+                (low, high) = (low.min(c.domain.state.pos.y), high.max(c.domain.state.pos.y));
+                if c.domain.tricks.as_ref().unwrap().stars.len() > i {
                     break;
                 }
             }
-            let class = c.tricks.as_ref().unwrap();
+            let class = c.domain.tricks.as_ref().unwrap();
             println!("{trick:?}: {:?} stars, {low:.0} to {high:.0} m", class.stars.get(i));
             assert_eq!(class.stars.len(), i + 1, "{trick:?}: {:?}\n{}", class.prompt(), class.panel());
         }
-        assert!(c.tricks.as_ref().unwrap().over);
+        assert!(c.domain.tricks.as_ref().unwrap().over);
     }
 
     /// And with the whoop.
@@ -128,12 +128,12 @@ mod tests {
         c.next_tricks();
         c.set_arm_switch(true);
         for (i, &trick) in craft.tricks().iter().enumerate() {
-            c.state.pos.y = 60.0;
-            (c.state.vel, c.state.rot, c.state.omega) = (Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO);
+            c.domain.state.pos.y = 60.0;
+            (c.domain.state.vel, c.domain.state.rot, c.domain.state.omega) = (Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO);
             let mut judge = Judge::new(craft);
             let (mut from, mut low) = (60.0, 60.0f32);
             for step in 0..(8.0 / dt) as usize {
-                let s = &c.state;
+                let s = &c.domain.state;
                 judge.watch(&Plane { pos: s.pos, rot: s.rot, agl: 60.0, flying: true }, dt);
                 let f = judge.figure.map_or((0.0, 0.0), |f| (f.pitched, f.rolled));
                 let (roll, pitch, round) = match trick {
@@ -145,27 +145,27 @@ mod tests {
                 };
                 let start = (2.0 / dt) as usize;
                 if step < start || round {
-                    c.mode = FlightMode::Angle;
+                    c.domain.mode = FlightMode::Angle;
                 } else if step == start {
-                    c.mode = FlightMode::Acro;
+                    c.domain.mode = FlightMode::Acro;
                 }
                 if step <= start {
-                    (from, low) = (c.state.pos.y, c.state.pos.y);
+                    (from, low) = (c.domain.state.pos.y, c.domain.state.pos.y);
                 }
-                low = low.min(c.state.pos.y);
-                let turning = c.mode == FlightMode::Acro;
-                c.sticks = Sticks {
+                low = low.min(c.domain.state.pos.y);
+                let turning = c.domain.mode == FlightMode::Acro;
+                c.domain.sticks = Sticks {
                     roll: if turning { roll } else { 0.0 },
                     pitch: if turning { pitch } else { 0.0 },
                     yaw: 0.0,
                     throttle: if turning { 0.2 } else { hover },
                 };
                 c.step_standalone(dt);
-                if c.tricks.as_ref().unwrap().stars.len() > i {
+                if c.domain.tricks.as_ref().unwrap().stars.len() > i {
                     break;
                 }
             }
-            let class = c.tricks.as_ref().unwrap();
+            let class = c.domain.tricks.as_ref().unwrap();
             println!("{craft:?} {trick:?}: {:?} stars, {:.1} m down", class.stars.get(i), from - low);
             assert_eq!(class.stars.len(), i + 1, "{trick:?}: {:?}\n{}", class.prompt(), class.panel());
             assert!(from - low < 0.6 * trick.height(craft), "{craft:?} {trick:?} needs {:.1} m", from - low);
