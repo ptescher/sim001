@@ -164,7 +164,7 @@ Each model has these screens and alerts:
 
 In the *Air65 II* and *Seeker 3 BF* models, SB is the mode: up is ANGLE, the middle is HORIZON and down is ACRO. ACRO does not make the aircraft level. The radio warns you when you choose the model and SA, SB or SC is not up, so you start disarmed and in ANGLE.
 
-If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. To get all of our model, first delete or rename the one on the radio. If your model has another name, add `--as "Air65 II=My whoop"`.
+If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. The program tells you when the sticks or switches of your model differ from ours. To get all of our model, add `--replace "Air65 II"`: you then lose your own switches, rates and trims in that model. If your model has another name, add `--as "Air65 II=My whoop"`.
 
 You can also copy a model by hand. EdgeTX lists only the files named `model` and a number, so give the copy a name that is free, for example `model7.yml`.
 

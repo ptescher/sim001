@@ -21,7 +21,7 @@ Plug the TX15 in as USB storage, then:
 cargo run --release -p sim001_tasks -- tx15 "/Volumes/NO NAME"
 ```
 
-[tools/tasks/src/tx15.rs](../../tools/tasks/src/tx15.rs) copies the widgets, the themes and the models, each to a `model<number>.yml`: EdgeTX lists no other names. A model that is on the card already keeps its sticks, switches, rates and trims, and gets the screens, the timer, the alerts and the sensors (the old file goes to `BACKUP/MODELS` on the card). `--as "Air65 II=My whoop"` is for a model with another name there.
+[tools/tasks/src/tx15.rs](../../tools/tasks/src/tx15.rs) copies the widgets, the themes and the models, each to a `model<number>.yml`: EdgeTX lists no other names. A model that is on the card already keeps its sticks, switches, rates and trims, and gets the screens, the timer, the alerts and the sensors (the old file goes to `BACKUP/MODELS` on the card). The task says when its controls differ from ours, and `--replace "Air65 II"` puts all of our model there. `--as "Air65 II=My whoop"` is for a model with another name there.
 
 The models also use widgets that come with EdgeTX's own SD card files: `BattAnalog`, and the built-in ones. Not in the repository, because they are someone else's (GPL): the [Betaflight scripts 1.8.0](https://github.com/betaflight/betaflight-tx-lua-scripts/releases/tag/1.8.0), whose folders `SCRIPTS` and `SOUNDS` go to the card (SHA-256 of the zip: `79406ddbfefe68971eaff2746c2e57c9347829bd406f8d43c313995a4c8370ac`). `RADIO/radio.yml` is not here either: it is one radio's calibration and number. The one setting that matters in it is Hardware, USB Serial (VCP): LUA.
 
