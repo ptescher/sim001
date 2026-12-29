@@ -80,7 +80,7 @@ impl Radio {
         fs::create_dir_all(card.join("MODELS")).unwrap();
         fs::create_dir_all(card.join("RADIO")).unwrap();
         fs::write(card.join("RADIO/radio.yml"), "").unwrap();
-        install(&edgetx(), &card, &[]).unwrap();
+        install(&edgetx(), &card, &[], &[]).unwrap();
         let ours = model(id);
         let file = super::models(&card.join("MODELS")).unwrap().into_iter().find(|(_, text)| *text == ours);
         let file = file.expect("the model is on the card").0;
