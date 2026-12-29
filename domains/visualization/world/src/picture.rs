@@ -1,4 +1,4 @@
-//! A picture of each place, from the air: the launcher shows it under Place, and the loading
+//! A picture of each place, from the air: the launcher shows it on its PLACE step, and the loading
 //! screen fills with it while the place is made. The procedural places' pictures are built in
 //! (`places/`); a real place has its own beside its config, `maps/<name>/preview.jpg`, so a new
 //! place needs no code. `places/capture.sh` takes them all.

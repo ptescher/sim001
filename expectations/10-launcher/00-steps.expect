@@ -1,0 +1,51 @@
+Feature: Going through the steps
+  The launcher takes you through four steps, one screen at a time. MODE asks what you want to
+  start. PLANE asks which plane you fly, and whether ArduPilot flies it. In a game of Towers this
+  step is SEAT, and it asks for your place in the game. PLACE asks where you fly. READY shows
+  all that you picked, the options and your controllers, with the LAUNCH button.
+
+  Click a picture to pick it: the picture gets a green frame. Then click NEXT. Click BACK to go to
+  the step before.
+
+  The four steps are also along the top of the window, each with what you picked. Click one to go
+  directly to it. If you like what is picked already, click READY, then LAUNCH.
+
+  Expectation: NEXT goes from the mode to the plane
+    Given the launcher step is MODE
+    And the launch target is not TOWERS
+    When the pilot goes to the next step
+    Then the launcher step is PLANE
+
+  Expectation: With TOWERS, NEXT goes from the mode to your seat
+    Given the launcher step is MODE
+    And the launch target is TOWERS
+    When the pilot goes to the next step
+    Then the launcher step is SEAT
+
+  Expectation: NEXT goes from the plane to the place
+    Given the launcher step is PLANE
+    When the pilot goes to the next step
+    Then the launcher step is PLACE
+
+  Expectation: NEXT goes from your seat to the place
+    Given the launcher step is SEAT
+    And the launch target is TOWERS
+    When the pilot goes to the next step
+    Then the launcher step is PLACE
+
+  Expectation: NEXT goes from the place to READY
+    Given the launcher step is PLACE
+    When the pilot goes to the next step
+    Then the launcher step is READY
+
+  Expectation: BACK goes to the step before
+    BACK keeps all that you picked.
+
+    Given the launcher step is READY
+    When the pilot goes back a step
+    Then the launcher step is PLACE
+
+  Expectation: A step at the top of the window opens that step
+    Given the launcher step is MODE
+    When the launcher step is READY
+    Then the launcher step is READY

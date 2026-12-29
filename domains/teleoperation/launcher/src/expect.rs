@@ -10,7 +10,7 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, HAND_FLOWN, Launcher, Pack, Target, TowersPlace, TowersSeat};
+use crate::app::{self, HAND_FLOWN, Launcher, Pack, Step, Target, TowersPlace, TowersSeat};
 use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
@@ -43,6 +43,7 @@ const POLL: Duration = Duration::from_millis(250);
 const SLIDE: Duration = Duration::from_millis(300);
 
 const STATES: &[&str] = &[
+    "the launcher step",
     "the launch target",
     "the flight controller choice",
     "the hand-flown plane choice",
@@ -76,6 +77,7 @@ const TOWERS_ONLY: &[&str] =
 
 /// The states a Given can arrange.
 const ARRANGED: &[&str] = &[
+    "the launcher step",
     "the launch target",
     "the red team",
     "the drone cameras choice",
@@ -97,6 +99,7 @@ const ARRANGED: &[&str] = &[
 
 /// The choices a step can set.
 const SETTABLE: &[&str] = &[
+    "the launcher step",
     "the launch target",
     "the flight controller choice",
     "the hand-flown plane choice",
@@ -110,6 +113,8 @@ const SETTABLE: &[&str] = &[
 
 const EVENTS: &[&str] = &[
     "the launcher starts",
+    "the pilot goes to the next step",
+    "the pilot goes back a step",
     "the pilot launches",
     "the pilot stops the program",
     "the pilot sets up the controller",
@@ -149,6 +154,7 @@ fn click(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
 /// What the launcher shows now, read on the UI thread.
 #[derive(Clone)]
 struct Seen {
+    step: Step,
     target: Target,
     flight_controller: bool,
     hand_flown: &'static str,
@@ -161,7 +167,7 @@ struct Seen {
     towers_place: TowersPlace,
     busy: bool,
     log_open: bool,
-    /// The pictures under Place, by name.
+    /// The pictures on the PLACE step, by name.
     places: Vec<String>,
     /// The job's title, command line and whether it still runs.
     job: Option<(String, String, bool)>,
@@ -174,6 +180,7 @@ struct Seen {
 impl Seen {
     fn of(l: &Launcher) -> Seen {
         Seen {
+            step: l.step,
             target: l.choices.target,
             flight_controller: l.choices.flight_controller,
             hand_flown: l.choices.hand_flown,
@@ -206,6 +213,7 @@ impl Seen {
     fn read(&self, subject: &str) -> Result<Value, String> {
         let s = |v: &str| Ok(Value::from(v));
         match subject.to_lowercase().as_str() {
+            "the launcher step" => s(self.step.name(self.target)),
             "the launch target" => s(match self.target {
                 Target::Sim => "FLY",
                 Target::Station => "GROUND STATION",
@@ -264,7 +272,7 @@ impl Seen {
                     "the places of Towers"
                 }
                 p if p.iter().any(|n| n == "ALPINE VALLEY") => "the places",
-                p => return Err(format!("the pictures under Place are {}", p.join(", "))),
+                p => return Err(format!("the pictures on the PLACE step are {}", p.join(", "))),
             }),
             "the program in the log" => s(match self.job.as_ref().map(|(t, _, _)| t.as_str()) {
                 None => "nothing",
@@ -381,6 +389,21 @@ impl LauncherDriver {
         Ok(())
     }
 
+    /// Clicks a button of `step`, which is opened first if the launcher shows another: the way a
+    /// person goes there, by its name along the top of the window.
+    fn click_on(&self, step: Step, id: &str) -> Result<(), String> {
+        self.go_to(step)?;
+        self.click_button(id.into())
+    }
+
+    fn go_to(&self, step: Step) -> Result<(), String> {
+        if self.seen()?.step == step {
+            return Ok(());
+        }
+        self.click_button(step.id().into())?;
+        self.until(&format!("the step {step:?}"), |s| s.step == step)
+    }
+
     /// Lets the log slide up. The slide starts when it is first drawn, and a window that is covered gets
     /// no frames: without a draw here the log would still be at the bottom at the next click.
     fn slide(&self) -> Result<(), String> {
@@ -476,43 +499,54 @@ impl LauncherDriver {
         if is("the hand-flown plane choice", &var.subject) && seen.read(&var.subject).is_ok_and(|v| text(&v) == want) {
             return Ok(());
         }
-        let id = match var.subject.to_lowercase().as_str() {
-            "the launch target" => match want.as_str() {
-                "FLY" => "t-sim",
-                "TOWERS" => "t-towers",
-                _ => "t-station",
+        let (step, id) = match var.subject.to_lowercase().as_str() {
+            "the launcher step" => {
+                let step = Step::ALL
+                    .into_iter()
+                    .find(|s| [Target::Sim, Target::Towers].into_iter().any(|t| s.name(t) == want));
+                return self.go_to(step.ok_or_else(|| format!("the launcher has no step called {want}"))?);
             }
-            .to_string(),
-            "the red team" => if want == "COMPUTER" { "red-computer" } else { "red-nobody" }.to_string(),
-            "the towers seat" => format!("seat-{}", want.to_lowercase()),
+            "the launch target" => (
+                Step::Mode,
+                match want.as_str() {
+                    "FLY" => "t-sim",
+                    "TOWERS" => "t-towers",
+                    _ => "t-station",
+                }
+                .to_string(),
+            ),
+            "the red team" => (Step::Craft, if want == "COMPUTER" { "red-computer" } else { "red-nobody" }.to_string()),
+            "the towers seat" => (Step::Craft, format!("seat-{}", want.to_lowercase())),
             "the drone cameras choice" => {
                 if self.seen()?.cameras == (want == "on") {
                     return Ok(());
                 }
-                "cams".to_string()
+                (Step::Craft, "cams".to_string())
             }
-            "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
+            "the flight controller choice" => {
+                (Step::Craft, if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string())
+            }
             "the hand-flown plane choice" => match HAND_FLOWN.iter().find(|(_, name, _)| *name == want) {
-                Some((_, _, button)) => button.to_string(),
+                Some((_, _, button)) => (Step::Craft, button.to_string()),
                 None => return Err(format!("the launcher has no plane called {want}")),
             },
             "the towers place choice" => match TowersPlace::ALL.into_iter().find(|p| p.name() == want) {
-                Some(p) => p.id().to_string(),
+                Some(p) => (Step::Place, p.id().to_string()),
                 None => return Err(format!("no place of Towers is called {want}")),
             },
-            "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
-            "the place choice" if want == "ALPINE WINTER" => "scene-winter".to_string(),
-            "the place choice" if want == "ALPINE CLUBHOUSE" => "scene-clubhouse".to_string(),
-            "the place choice" => format!("map-{}", want.to_lowercase()),
+            "the place choice" if want == "ALPINE VALLEY" => (Step::Place, "map-none".to_string()),
+            "the place choice" if want == "ALPINE WINTER" => (Step::Place, "scene-winter".to_string()),
+            "the place choice" if want == "ALPINE CLUBHOUSE" => (Step::Place, "scene-clubhouse".to_string()),
+            "the place choice" => (Step::Place, format!("map-{}", want.to_lowercase())),
             "the ray tracing choice" => {
                 if self.seen()?.raytrace == (want == "on") {
                     return Ok(());
                 }
-                "rt".to_string()
+                (Step::Ready, "rt".to_string())
             }
             s => return Err(format!("the launcher can't set {s}")),
         };
-        self.click_button(id)?;
+        self.click_on(step, &id)?;
         let subject = var.subject.clone();
         self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))
     }
@@ -535,7 +569,16 @@ impl Driver for LauncherDriver {
         let subject = var.subject.to_lowercase();
         let want = text(value);
         match subject.as_str() {
-            s if SETTABLE.iter().any(|x| is(x, s)) => self.choose(var, value),
+            "the launcher step" => self.choose(var, value),
+            // A choice is on a step of its own: the start's step is shown again after it.
+            s if SETTABLE.iter().any(|x| is(x, s)) => {
+                let now = self.seen()?;
+                if now.read(&subject).is_ok_and(|v| text(&v) == want) {
+                    return Ok(());
+                }
+                self.choose(var, value)?;
+                self.go_to(now.step)
+            }
             "the log" => {
                 if self.seen()?.log_open == (want == "open") {
                     return Ok(());
@@ -588,14 +631,15 @@ impl Driver for LauncherDriver {
                 // LAUNCH downloads the map of the place that is picked.
                 let download = want == "the map download" || (subject == "the progress bar" && want == "shown");
                 if download && now.map.as_deref() != Some("berkeley") {
-                    self.click_button("map-berkeley".into())?;
+                    self.click_on(Step::Place, "map-berkeley")?;
                 }
                 if now.busy {
                     return Err(format!("a program already runs, so {button} can't start another"));
                 }
-                self.click_button(button.into())?;
+                if button == "render" { self.click_button(button.into()) } else { self.click_on(Step::Ready, button) }?;
                 self.slide()?;
-                self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))
+                self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))?;
+                self.go_to(now.step)
             }
             s => Err(format!("the launcher can't arrange {s}")),
         }
@@ -610,13 +654,15 @@ impl Driver for LauncherDriver {
             // What the launcher does as it opens its window (`Launcher::new`).
             "the launcher starts" => self.call(|l, _, _| l.fetch_places()),
             // The log slides up as the program starts: let it, before the screenshot.
-            "the pilot launches" => self.click_button("launch".into()).and_then(|()| self.slide()),
+            "the pilot goes to the next step" => self.click_button("next".into()),
+            "the pilot goes back a step" => self.click_button("back".into()),
+            "the pilot launches" => self.click_on(Step::Ready, "launch").and_then(|()| self.slide()),
             // A program that does not leave on Ctrl-C is ended after 3 s (`Job::poll`).
             "the pilot stops the program" => {
-                self.click_button("stop".into())?;
+                self.click_on(Step::Ready, "stop")?;
                 self.until("the program to stop", |s| !s.busy)
             }
-            "the pilot sets up the controller" => self.click_button("calibrate".into()),
+            "the pilot sets up the controller" => self.click_on(Step::Ready, "calibrate"),
             "the pilot renders the docs" => self.click_button("render".into()),
             "the pilot closes the log" => self.click_button("log-close".into()),
             "the pilot opens the log" => self.click_button("log-open".into()).and_then(|()| self.slide()),
