@@ -20,7 +20,9 @@
 //!   --fullscreen                                start borderless full-screen (F11 toggles); macOS Game Mode needs it
 //!   --aircraft ID                               which plane to fly (default t1s-ranger)
 //!   --map NAME                                  fly a real place from maps/NAME (see domains/visualization/mapbuild)
-//!   --scene valley|winter                       the Alpine Valley (with its ski village) in summer or in winter
+//!   --scene valley|winter|clubhouse             the Alpine Valley (with its ski village) in summer or in winter;
+//!                                               clubhouse: in winter, and a whoop or a Seeker 3 on Betaflight
+//!                                               starts indoors
 //!   --direct                                    with --ardupilot: start with the sticks flying (J toggles);
 //!                                              the whoop: the sim's own small Betaflight, not the real one
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
@@ -38,7 +40,7 @@
 
 mod acceptance;
 // The 3D view is the visualization domain's engine; the sim is one of its sources.
-use visualization_engine::{camera, loading, mapgen, mesh_util, model, surface, terrain, theme};
+use visualization_engine::{camera, clubhouse, loading, mapgen, mesh_util, model, surface, terrain, theme};
 mod ardupilot;
 mod betaflight;
 mod betaflight_sitl;
@@ -99,12 +101,29 @@ fn main() {
         mapgen::export(dir, flag("--if-changed"));
         return;
     }
+    // Which plane to fly: `--aircraft ID` (see simulation_aircraft).
+    let aircraft = match args.iter().position(|a| a == "--aircraft").and_then(|i| args.get(i + 1)) {
+        // The sim's own acceptance tests are about the plain T1-S, which the keyboard flies.
+        None if flag("--expect") => simulation_aircraft::find("t1s-ranger").unwrap(),
+        None => simulation_aircraft::default(),
+        Some(id) => simulation_aircraft::find(id.as_str()).unwrap_or_else(|| {
+            eprintln!("--aircraft {id}: no such plane. Available: {}", simulation_aircraft::ids().join(", "));
+            std::process::exit(1);
+        }),
+    };
+    println!("aircraft: {}", aircraft.title);
+    let mut params = (aircraft.params)();
     // Which version of the Alpine Valley: chosen before anything asks about the ground.
     if let Some(name) = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)) {
-        let Some(e) = visualization_engine::environment::Environment::named(name) else {
+        let Some(mut e) = visualization_engine::environment::Environment::named(name) else {
             eprintln!("--scene {name}: one of {}", visualization_engine::environment::Environment::NAMES.join(", "));
             std::process::exit(2);
         };
+        // Only a small quadcopter flies indoors: the others start at the pilot box.
+        if e.indoors && params.betaflight.is_none() {
+            println!("--scene {name}: the {} starts outdoors, at the pilot box", aircraft.title);
+            e.indoors = false;
+        }
         visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
     }
     // A real place, from a map pack: must be loaded before anything asks about the ground.
@@ -127,18 +146,6 @@ fn main() {
             r.buildings.len()
         );
     }
-    // Which plane to fly: `--aircraft ID` (see simulation_aircraft).
-    let aircraft = match args.iter().position(|a| a == "--aircraft").and_then(|i| args.get(i + 1)) {
-        // The sim's own acceptance tests are about the plain T1-S, which the keyboard flies.
-        None if flag("--expect") => simulation_aircraft::find("t1s-ranger").unwrap(),
-        None => simulation_aircraft::default(),
-        Some(id) => simulation_aircraft::find(id.as_str()).unwrap_or_else(|| {
-            eprintln!("--aircraft {id}: no such plane. Available: {}", simulation_aircraft::ids().join(", "));
-            std::process::exit(1);
-        }),
-    };
-    println!("aircraft: {}", aircraft.title);
-    let mut params = (aircraft.params)();
     // Flown from the sticks (--direct), a plane that starts on the ground is thrown, as the plain T1-S is.
     if flag("--direct") && params.flight_controller {
         params.start = simulation_aircraft::StartStyle::Hand;

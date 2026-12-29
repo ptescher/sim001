@@ -117,7 +117,7 @@ impl Bulbs {
 }
 
 /// One mesh of octahedra, one round each point.
-fn bulb_mesh(points: &[Vec3], r: f32) -> Mesh {
+pub(crate) fn bulb_mesh(points: &[Vec3], r: f32) -> Mesh {
     let mut g = GeoBuilder::default();
     for &p in points {
         let v: Vec<u32> = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]

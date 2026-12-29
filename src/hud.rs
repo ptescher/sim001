@@ -253,7 +253,7 @@ pub fn update_hud(
     let agl = s.pos.y - ground;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let gs = Vec3::new(s.vel.x, 0.0, s.vel.z).length();
-    let dist = Vec3::new(s.pos.x - terrain::pilot_pos().x, 0.0, s.pos.z - terrain::pilot_pos().z).length();
+    let dist = (s.pos - terrain::pilot_stand().pos).with_y(0.0).length();
     let soc = (1.0 - s.used_mah / c.params.battery_capacity_mah).max(0.0);
     let cell = s.voltage / c.params.battery_cells;
     let thr = if c.ap.enabled { c.last_cmd.forward_throttle(&c.params) } else { c.sticks.throttle };

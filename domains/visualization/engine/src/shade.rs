@@ -127,7 +127,8 @@ pub fn shade_casters(
             continue;
         }
         let (lo, hi) = world_box(&aabb, &at);
-        let now = map.box_shaded(lo, hi);
+        // Indoors the lamps cast shadows too.
+        let now = map.box_shaded(lo, hi) && !crate::clubhouse::indoors(0.5 * (lo + hi));
         if now && !was {
             commands.entity(e).try_insert((NotShadowCaster, InShade));
         } else if !now && was {

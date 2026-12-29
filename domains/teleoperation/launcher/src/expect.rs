@@ -178,7 +178,7 @@ impl Seen {
             flight_controller: l.choices.flight_controller,
             hand_flown: l.choices.hand_flown,
             map: l.choices.map.clone(),
-            scene: l.choices.scene,
+            scene: l.choices.scene_flown(),
             raytrace: l.choices.raytrace,
             red_computer: l.choices.red_computer,
             cameras: l.choices.cameras,
@@ -251,6 +251,7 @@ impl Seen {
             "the place choice" => Ok(Value::from(match (&self.map, self.scene) {
                 (Some(m), _) => m.to_uppercase(),
                 (None, "winter") => "ALPINE WINTER".into(),
+                (None, "clubhouse") => "ALPINE CLUBHOUSE".into(),
                 (None, _) => "ALPINE VALLEY".into(),
             })),
             "the ray tracing choice" => s(if self.raytrace { "on" } else { "off" }),
@@ -301,6 +302,8 @@ impl Seen {
                 "Cypress"
             } else if self.has("--map berkeley") {
                 "Berkeley"
+            } else if self.has("--scene clubhouse") {
+                "the Alpine Clubhouse"
             } else if self.has("--scene winter") {
                 "the Alpine Valley in winter"
             } else {
@@ -499,6 +502,7 @@ impl LauncherDriver {
             },
             "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
             "the place choice" if want == "ALPINE WINTER" => "scene-winter".to_string(),
+            "the place choice" if want == "ALPINE CLUBHOUSE" => "scene-clubhouse".to_string(),
             "the place choice" => format!("map-{}", want.to_lowercase()),
             "the ray tracing choice" => {
                 if self.seen()?.raytrace == (want == "on") {

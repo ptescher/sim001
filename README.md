@@ -32,6 +32,8 @@ Choose what to fly with `--aircraft`:
   cargo run --release --bin sim001 -- --aircraft air65
   ```
 
+  Add `--scene clubhouse` to fly it indoors, in a chalet beside the snowy airfield.
+
 - **`seeker3-betaflight`:** the DeepSpace Seeker 3, a 3 inch quadcopter on the same Betaflight, with a 4S 850 mAh battery. (`seeker3` is the one of Towers, on ArduPilot.)
 
 - **`t1s-ranger`:** the plain T1-S. It has only a receiver and two ESCs, no flight controller, so it has no ArduPilot, no console and one flight mode (MANUAL). Fly it from the keyboard or a radio:

@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `valley` (the default) | summer |
 //! | `winter` | winter (December, the village dressed for the holidays) |
+//! | `clubhouse` | winter, and a small quadcopter starts indoors, in the clubhouse ([`crate::clubhouse`]) |
 
 use std::sync::OnceLock;
 
@@ -21,20 +22,23 @@ pub enum Season {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Environment {
     pub season: Season,
+    /// The pilot is in the clubhouse, not at the pilot box.
+    pub indoors: bool,
 }
 
 impl Environment {
-    /// The scenes by name: `valley` (summer) and `winter`.
+    /// The scenes by name: `valley` (summer), `winter`, and `clubhouse` (winter, from indoors).
     pub fn named(name: &str) -> Option<Environment> {
         match name {
             "valley" => Some(Environment::default()),
-            "winter" => Some(Environment { season: Season::Winter }),
+            "winter" => Some(Environment { season: Season::Winter, indoors: false }),
+            "clubhouse" => Some(Environment { season: Season::Winter, indoors: true }),
             _ => None,
         }
     }
 
     /// The scenes' names, for a usage line.
-    pub const NAMES: [&'static str; 2] = ["valley", "winter"];
+    pub const NAMES: [&'static str; 3] = ["valley", "winter", "clubhouse"];
 }
 
 static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
@@ -65,7 +69,10 @@ mod tests {
 
     #[test]
     fn the_valley_has_its_village_in_summer_and_in_winter() {
-        assert_eq!(Environment::NAMES, ["valley", "winter"]);
+        assert_eq!(Environment::NAMES, ["valley", "winter", "clubhouse"]);
+        let clubhouse = Environment::named("clubhouse").unwrap();
+        assert!(clubhouse.indoors && clubhouse.season == Season::Winter);
+        assert!(!Environment::named("winter").unwrap().indoors);
         assert_eq!(Environment::named("valley").map(|e| e.season), Some(Season::Summer));
         assert_eq!(Environment::named("winter").map(|e| e.season), Some(Season::Winter));
         assert_eq!(Environment::named("village"), None, "the village is no longer a scene of its own");

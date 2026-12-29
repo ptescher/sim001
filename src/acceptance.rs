@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use visualization_engine::clubhouse;
 use visualization_sound::Sound;
 
 /// What each event of the vocabulary presses.
@@ -72,6 +73,9 @@ const FLOWN: &[&str] = &[
     "pilot sends the plane home",
     "whoop drifts into a tree",
     "whoop flies fast into a tree",
+    "whoop flies into a wall of the clubhouse",
+    "whoop climbs into a ceiling of the clubhouse",
+    "whoop flies out through the terrace door",
     "pilot turns the whoop over",
     "minute passes",
     "reset countdown ends",
@@ -88,6 +92,7 @@ const OBSERVED: &[&str] = &[
     "flight mode",
     "whoop",
     "position of the whoop",
+    "place of the whoop",
     "turtle mode",
     "rates",
     "differential thrust",
@@ -640,6 +645,27 @@ impl SimDriver {
             "pilot turns the whoop over" => self.turn_over(),
             "whoop drifts into a tree" => self.hit_a_tree(3.0),
             "whoop flies fast into a tree" => self.hit_a_tree(10.0),
+            // The great room's east wall, the kitchen's ceiling, and out by the terrace door.
+            "whoop flies into a wall of the clubhouse" => {
+                self.fly_indoors(Vec3::new(0.4, 1.4, 2.2), Vec3::X * 3.0)?;
+                self.until(5.0, "the plane to meet the wall", |c| {
+                    c.state.phase == Phase::Crashed || c.state.vel.x < 0.0
+                })
+            }
+            "whoop climbs into a ceiling of the clubhouse" => {
+                let floor = self.fly_indoors(Vec3::new(3.0, 2.2, -1.2), Vec3::Y * 3.0)?;
+                self.until(5.0, "the plane to meet the ceiling", |c| {
+                    c.state.phase == Phase::Crashed || c.state.vel.y < 0.0
+                })?;
+                let high = self.sim(move |c| c.state.pos.y - floor)?;
+                if high > 2.5 { Ok(()) } else { Err(format!("it turned back {high:.2} m up, under the ceiling")) }
+            }
+            "whoop flies out through the terrace door" => {
+                self.fly_indoors(Vec3::new(-4.0, 1.3, -4.8), Vec3::NEG_Z * 4.0)?;
+                self.until(5.0, "the plane to be outdoors", |c| {
+                    c.state.phase == Phase::Crashed || !clubhouse::indoors(c.state.pos)
+                })
+            }
             other => Err(format!("no way to do `{other}`")),
         }
     }
@@ -673,6 +699,17 @@ impl SimDriver {
             .ok_or("there is no spruce here")?;
         self.until(10.0, "the plane to meet the tree", move |c| {
             c.state.phase == Phase::Crashed || c.state.vel.dot(into) < 0.0
+        })
+    }
+
+    /// Puts the plane at `at` in the clubhouse (from the middle of its floor), flying at `vel` (m/s).
+    /// Returns how high the floor is.
+    fn fly_indoors(&self, at: Vec3, vel: Vec3) -> Result<f32, String> {
+        let floor = clubhouse::clubhouse().ok_or("there is no clubhouse here")?.origin;
+        self.sim(move |c| {
+            c.state.pos = floor + at;
+            (c.state.vel, c.state.omega) = (vel, Vec3::ZERO);
+            floor.y
         })
     }
 
@@ -1041,6 +1078,7 @@ impl Driver for SimDriver {
                 "flight mode" => Value::from(c.mode.label()),
                 "whoop" => on_off(c.armed, "armed", "disarmed"),
                 "position of the whoop" => on_off(c.turned_over(), "upside down", "upright"),
+                "place of the whoop" => on_off(clubhouse::indoors(s.pos), "indoors", "outdoors"),
                 "turtle mode" => on_off(c.turtle, "on", "off"),
                 "rates" => on_off(c.high_rates, "high", "low"),
                 "differential thrust" => on_off(c.diff_thrust, "on", "off"),
@@ -1066,6 +1104,7 @@ impl Driver for SimDriver {
                 "place on the loading screen" => Value::from(match w.resource::<Shown>().place.as_str() {
                     "Alpine Valley" => "Alpine Valley",
                     "Alpine Winter" => "Alpine Winter",
+                    "Alpine Clubhouse" => "Alpine Clubhouse",
                     _ => "another place",
                 }),
                 "picture on the loading screen" => on_off(w.resource::<Shown>().picture, "the place", "missing"),
