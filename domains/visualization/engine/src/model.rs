@@ -1,8 +1,11 @@
 //! Procedural 3D model of the HEEWING T1-S Ranger, with moving control surfaces and props.
 
 use crate::foam::{GRAIN_MEAN, foam_normal, foam_texture, world_uv};
-use crate::mesh_util::{GeoBuilder, PanelSpec, airfoil_panel, cuboid, loft};
-use crate::{Look, Pose, Scene};
+use crate::mesh_util::{PanelSpec, airfoil_panel, cuboid, loft};
+use crate::prop::{Prop, blades};
+use crate::smallparts::SmallParts;
+use crate::{Look, Pose, Scene, whoop};
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::solari::prelude::RaytracingMesh3d;
 use simulation_aircraft::t1s_ranger::geom::*;
@@ -44,8 +47,9 @@ pub struct Variant(pub usize, pub Look);
 #[derive(Component)]
 pub struct PropVis(pub usize, pub usize);
 
+/// The blur of a prop at speed: the plane, the motor, its material, and how solid it looks at most.
 #[derive(Component)]
-pub struct PropDisc(pub usize, pub usize, pub Handle<StandardMaterial>);
+pub struct PropDisc(pub usize, pub usize, pub Handle<StandardMaterial>, pub f32);
 
 /// How many planes the view can show: yours and three computer pilots', or the six drones of a game
 /// of Towers.
@@ -348,8 +352,7 @@ pub fn spawn_plane(
             plane,
             motor_index,
             Vec3::new(0.0, 0.0, reach),
-            side < 0.0,
-            ROTOR_RADIUS,
+            Look::T1s,
         ));
         commands.entity(tilt_pivot).add_children(&on_arm);
         children.push(tilt_pivot);
@@ -479,7 +482,7 @@ pub fn spawn_plane(
                 .spawn(rt(mast, m.carbon.clone(), Transform::from_xyz(0.0, 0.0, 0.5 * (REAR_ROTOR_Y - 0.026) + 0.026)))
                 .id(),
         );
-        parts.extend(spawn_rotor(commands, meshes, materials, &m, plane, 2, Vec3::ZERO, true, ROTOR_RADIUS));
+        parts.extend(spawn_rotor(commands, meshes, materials, &m, plane, 2, Vec3::ZERO, Look::T1s));
         commands.entity(rotor).add_children(&parts);
         children.push(rotor);
     }
@@ -491,57 +494,98 @@ pub fn spawn_plane(
     commands.entity(root).add_children(&[wing, quad]);
     // Only you fly the whoop.
     if plane == 0 {
-        let whoop = spawn_whoop(commands, meshes, materials, &m, plane);
+        let whoop = spawn_whoop(commands, meshes, materials, images, &m, plane);
         commands.entity(root).add_child(whoop);
     }
 }
 
-/// The BETAFPV Air65 II, from `simulation_aircraft::air65`'s layout: four ducts round the props,
-/// the battery under the frame and a canopy with the camera on top.
+/// The BETAFPV Air65 II (see `whoop`).
 fn spawn_whoop(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
     m: &Mats,
     plane: usize,
 ) -> Entity {
-    use simulation_aircraft::air65::{BOTTOM, DUCT_RADIUS, LAYOUT, MOTOR_Y, PROP_RADIUS};
+    use simulation_aircraft::air65::{LAYOUT, MOTOR_Y};
+    let mut look = |colour: Color, rough: f32, metallic: f32| {
+        materials.add(StandardMaterial { base_color: colour, perceptual_roughness: rough, metallic, ..default() })
+    };
+    let (frame, black, board) = (
+        look(Color::srgb(0.37, 0.355, 0.34), 0.5, 0.0),
+        look(Color::srgb(0.045, 0.045, 0.05), 0.55, 0.0),
+        look(Color::srgb(0.03, 0.035, 0.035), 0.4, 0.0),
+    );
+    let (edge, pad, chip) = (
+        look(Color::srgb(0.42, 0.41, 0.10), 0.5, 0.0),
+        look(Color::srgb(0.90, 0.78, 0.50), 0.35, 1.0),
+        look(Color::srgb(0.17, 0.17, 0.18), 0.35, 0.0),
+    );
+    let (silver, copper) =
+        (look(Color::srgb(0.86, 0.86, 0.87), 0.25, 1.0), look(Color::srgb(0.90, 0.56, 0.38), 0.3, 1.0));
+    let (blue, red) = (look(Color::srgb(0.10, 0.30, 0.85), 0.45, 0.0), look(Color::srgb(0.70, 0.08, 0.08), 0.45, 0.0));
+    let label = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(whoop::label())),
+        perceptual_roughness: 0.35,
+        ..default()
+    });
+    let smoke = materials.add(clear(Color::srgba(0.22, 0.22, 0.24, 0.6)));
+    let made_of = |k: whoop::Kind| match k {
+        whoop::Kind::Frame => &frame,
+        whoop::Kind::Black => &black,
+        whoop::Kind::Board => &board,
+        whoop::Kind::BoardEdge => &edge,
+        whoop::Kind::Pad => &pad,
+        whoop::Kind::Chip => &chip,
+        whoop::Kind::Silver => &silver,
+        whoop::Kind::Copper => &copper,
+        whoop::Kind::White => &m.white,
+        whoop::Kind::Blue => &blue,
+        whoop::Kind::Red => &red,
+        whoop::Kind::Label => &label,
+        whoop::Kind::Glass => &m.glass,
+        whoop::Kind::Smoke => &smoke,
+    };
     let root = commands.spawn((Variant(plane, Look::Whoop), Transform::IDENTITY, Visibility::default())).id();
     let mut parts: Vec<Entity> = Vec::new();
-    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    let mut add = |commands: &mut Commands, mesh: Handle<Mesh>, mat: &Handle<StandardMaterial>, t: Transform| {
-        parts.push(commands.spawn(rt(mesh, mat.clone(), t)).id());
-    };
-    // The frame's plate, the battery along it, and the canopy.
-    let frame = meshes.add(cuboid(Vec3::new(0.026, 0.002, 0.026)));
-    add(commands, frame, &m.black, Transform::from_xyz(0.0, -0.002, 0.0));
-    let battery = meshes.add(cuboid(Vec3::new(0.011, 0.0075, 0.056)));
-    add(commands, battery, &m.accent, Transform::from_xyz(0.0, BOTTOM + 0.005, 0.002));
-    let canopy = meshes.add(cuboid(Vec3::new(0.017, 0.016, 0.022)));
-    let tilt = Transform::from_xyz(0.0, 0.009, -0.003).with_rotation(Quat::from_rotation_x(0.35));
-    add(commands, canopy, &m.white, tilt);
-    let glass = meshes.add(cuboid(Vec3::new(0.008, 0.008, 0.003)));
-    add(commands, glass, &m.glass, tilt * Transform::from_xyz(0.0, 0.001, -0.012));
-    // Each duct: a thin wall round the prop, and a strut across it that holds the motor.
-    let duct = meshes.add(Extrusion::new(Annulus::new(PROP_RADIUS + 0.001, DUCT_RADIUS), 0.011));
-    let strut = meshes.add(cuboid(Vec3::new(2.0 * PROP_RADIUS + 0.002, 0.0015, 0.002)));
-    let bell = meshes.add(loft(&[(-0.004, 0.0045, 0.0045, 0.0), (0.004, 0.0045, 0.0045, 0.0)], 0.0, 14, true));
-    let mut motors = Vec::new();
-    for (i, &(x, z, _, ccw)) in LAYOUT.iter().enumerate() {
-        add(commands, duct.clone(), &m.black, Transform::from_xyz(x, 0.0, z).with_rotation(upright));
-        let across = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4 * -(x * z).signum());
-        add(commands, strut.clone(), &m.black, Transform::from_xyz(x, -0.005, z).with_rotation(across));
-        let motor = commands
-            .spawn((Transform::from_xyz(x, MOTOR_Y - 0.003, z).with_rotation(upright), Visibility::default()))
-            .id();
-        let mut on_motor = vec![commands.spawn(rt(bell.clone(), m.metal.clone(), Transform::IDENTITY)).id()];
-        on_motor.extend(spawn_rotor(commands, meshes, materials, m, plane, i, Vec3::ZERO, ccw, PROP_RADIUS));
-        commands.entity(motor).add_children(&on_motor);
-        motors.push(motor);
+    for (kind, mesh) in whoop::body() {
+        parts.push(commands.spawn(rt(meshes.add(mesh), made_of(kind).clone(), Transform::IDENTITY)).id());
     }
-    parts.extend(motors);
+    let turning: Vec<_> = whoop::rotor().into_iter().map(|(k, mesh)| (k, meshes.add(mesh))).collect();
+    for (i, &(x, z, ..)) in LAYOUT.iter().enumerate() {
+        // The rotor's axis (local Z) points down.
+        let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let motor =
+            commands.spawn((Transform::from_xyz(x, MOTOR_Y, z).with_rotation(upright), Visibility::default())).id();
+        let rotor = spawn_rotor(commands, meshes, materials, m, plane, i, Vec3::ZERO, Look::Whoop);
+        // The bell, the shaft and the hub turn with the blades.
+        for (kind, mesh) in &turning {
+            let part = (Mesh3d(mesh.clone()), MeshMaterial3d(made_of(*kind).clone()), Transform::IDENTITY);
+            let part = if *kind == whoop::Kind::Smoke {
+                commands.spawn((part, NotShadowCaster)).id()
+            } else {
+                commands.spawn((part, RaytracingMesh3d(mesh.clone()))).id()
+            };
+            commands.entity(rotor[0]).add_child(part);
+        }
+        commands.entity(motor).add_children(&rotor);
+        parts.push(motor);
+    }
     commands.entity(root).add_children(&parts);
     root
+}
+
+/// Clear plastic. The ray tracer has no transparency, so what is made of it is raster only.
+fn clear(colour: Color) -> StandardMaterial {
+    StandardMaterial {
+        base_color: colour,
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.15,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    }
 }
 
 /// The DeepSpace Seeker 3: a deadcat quad, from `simulation_aircraft::seeker3`'s layout.
@@ -552,7 +596,7 @@ fn spawn_quad(
     m: &Mats,
     plane: usize,
 ) -> Entity {
-    use simulation_aircraft::seeker3::{LAYOUT, MOTOR_Y, PROP_RADIUS};
+    use simulation_aircraft::seeker3::{LAYOUT, MOTOR_Y};
     let root = commands.spawn((Variant(plane, Look::Seeker3), Transform::IDENTITY, Visibility::default())).id();
     let mut parts: Vec<Entity> = Vec::new();
     fn add(
@@ -607,7 +651,7 @@ fn spawn_quad(
         Transform::from_xyz(0.0, 0.026, 0.008),
     );
     // The camera on the nose (-Z), tilted up, with its glass.
-    let tilt = Transform::from_xyz(0.0, 0.004, -0.058).with_rotation(Quat::from_rotation_x(-0.35));
+    let tilt = seeker3_camera();
     add(&mut parts, commands, meshes, cuboid(Vec3::new(0.026, 0.026, 0.024)), &m.black, tilt);
     add(
         &mut parts,
@@ -617,23 +661,25 @@ fn spawn_quad(
         &m.glass,
         tilt * Transform::from_xyz(0.0, 0.0, -0.0125),
     );
-    // An arm to each motor, a motor bell on it, and the prop on that.
-    for (i, &(x, z, _, ccw)) in LAYOUT.iter().enumerate() {
+    // An arm to each motor, the motor standing on it, and the prop on top of that.
+    let bell = SmallParts::one(|b| {
+        let (foot, top) = ((SEEKER3_ARM_Y + 0.002 - MOTOR_Y) * 1000.0, (SEEKER3_BELL_TOP - MOTOR_Y) * 1000.0);
+        let turned = [(0.0, foot), (9.0, foot), (9.5, foot + 1.0), (9.5, top - 1.5), (8.0, top), (0.0, top)];
+        b.turned(Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), 28, &turned);
+    });
+    let bell = meshes.add(bell);
+    for (i, &(x, z, ..)) in LAYOUT.iter().enumerate() {
         let len = (x * x + z * z).sqrt();
-        let arm = Transform::from_xyz(0.5 * x, 0.002, 0.5 * z)
-            .with_rotation(Quat::from_rotation_y((-x).atan2(z) + std::f32::consts::FRAC_PI_2));
-        add(&mut parts, commands, meshes, cuboid(Vec3::new(len, 0.004, 0.012)), &m.carbon, arm);
-        let at = Vec3::new(x, MOTOR_Y - 0.004, z);
-        // Rotated so that the rotor's axis (local Z) is up: the bell, then the prop on its top.
+        add(&mut parts, commands, meshes, cuboid(Vec3::new(len, 0.004, 0.012)), &m.carbon, seeker3_arm(x, z));
+        // Rotated so that the rotor's axis (local Z) points down, about the prop's centre.
         let motor = commands
             .spawn((
-                Transform::from_translation(at).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                Transform::from_xyz(x, MOTOR_Y, z).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
                 Visibility::default(),
             ))
             .id();
-        let bell = meshes.add(loft(&[(-0.014, 0.0095, 0.0095, 0.0), (0.004, 0.0095, 0.0095, 0.0)], 0.0, 18, true));
-        let mut on_motor = vec![commands.spawn(rt(bell, m.metal.clone(), Transform::IDENTITY)).id()];
-        on_motor.extend(spawn_rotor(commands, meshes, materials, m, plane, i, Vec3::ZERO, ccw, PROP_RADIUS));
+        let mut on_motor = vec![commands.spawn(rt(bell.clone(), m.metal.clone(), Transform::IDENTITY)).id()];
+        on_motor.extend(spawn_rotor(commands, meshes, materials, m, plane, i, Vec3::ZERO, Look::Seeker3));
         commands.entity(motor).add_children(&on_motor);
         parts.push(motor);
     }
@@ -641,7 +687,40 @@ fn spawn_quad(
     root
 }
 
-/// A propeller with its spinner and blurred disc, spinning on `at`, to be a child of the motor.
+/// The Seeker 3's camera, looking along its -Z.
+fn seeker3_camera() -> Transform {
+    Transform::from_xyz(0.0, 0.004, -0.058).with_rotation(Quat::from_rotation_x(0.35))
+}
+
+/// The Seeker 3's arm to the motor at (x, z), lying along its X.
+fn seeker3_arm(x: f32, z: f32) -> Transform {
+    Transform::from_xyz(0.5 * x, SEEKER3_ARM_Y, 0.5 * z).with_rotation(Quat::from_rotation_y((-z).atan2(x)))
+}
+
+/// The Seeker 3's arms are level with its bottom plate, with the motors standing on them and the
+/// props on top of those (m).
+const SEEKER3_ARM_Y: f32 = -0.0085;
+const SEEKER3_BELL_TOP: f32 = simulation_aircraft::seeker3::MOTOR_Y - 0.0035;
+
+/// The Seeker 3's 3 inch tri-blades, with 3 inches of pitch.
+const SEEKER3_PROP: Prop =
+    Prop { radius: simulation_aircraft::seeker3::PROP_RADIUS, hub: 0.006, pitch: 0.076, chord: 0.0135, blades: 3 };
+/// The prop drawn on every motor of the T1-S.
+const T1S_PROP: Prop = Prop { radius: ROTOR_RADIUS, hub: 0.0095, pitch: 0.09, chord: 0.013, blades: 2 };
+
+/// Which way the prop of `motor` turns about its axis (+Z, away from where it pushes): 1 or -1.
+fn turn(look: Look, motor: usize) -> f32 {
+    // A quad's axis points down, so counter-clockwise from above is backwards about it.
+    let back = match look {
+        Look::Whoop => simulation_aircraft::air65::LAYOUT.get(motor).is_some_and(|l| l.3),
+        Look::Seeker3 => simulation_aircraft::seeker3::LAYOUT.get(motor).is_some_and(|l| l.3),
+        Look::T1s => motor == 1,
+    };
+    if back { -1.0 } else { 1.0 }
+}
+
+/// A propeller spinning on `at`, to be a child of the motor: what turns (first), and the blurred
+/// disc. The whoop's hub is a part of its motor (`whoop::rotor`); the others get a spinner here.
 fn spawn_rotor(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -650,42 +729,48 @@ fn spawn_rotor(
     plane: usize,
     motor: usize,
     at: Vec3,
-    clockwise: bool,
-    radius: f32,
+    look: Look,
 ) -> Vec<Entity> {
-    let prop_pivot =
-        commands.spawn((PropVis(plane, motor), Transform::from_translation(at), Visibility::default())).id();
-    let blade = meshes.add(prop_blades(radius, if clockwise { 1.0 } else { -1.0 }));
-    let spinner = meshes.add(loft(
-        &[(-0.016, 0.001, 0.001, 0.0), (-0.009, 0.0075, 0.0075, 0.0), (0.0, 0.0105, 0.0105, 0.0)],
-        0.0,
-        18,
-        false,
-    ));
-    let bl = commands.spawn(rt(blade, m.prop.clone(), Transform::from_xyz(0.0, 0.0, -0.002))).id();
-    let sp =
-        commands.spawn(rt(spinner, m.accent.clone(), Transform::from_scale(Vec3::splat(radius / ROTOR_RADIUS)))).id();
-    commands.entity(prop_pivot).add_children(&[bl, sp]);
+    let prop = match look {
+        Look::Whoop => whoop::PROP,
+        Look::Seeker3 => SEEKER3_PROP,
+        Look::T1s => T1S_PROP,
+    };
+    let pivot = commands.spawn((PropVis(plane, motor), Transform::from_translation(at), Visibility::default())).id();
+    let blade = meshes.add(blades(&prop, turn(look, motor)));
+    let stations: &[(f32, f32, f32, f32)] = match look {
+        Look::Whoop => &[],
+        // A flat hub.
+        Look::Seeker3 => &[(-0.0045, 0.002, 0.002, 0.0), (-0.0042, 0.0052, 0.0052, 0.0), (0.0035, 0.0062, 0.0062, 0.0)],
+        Look::T1s => &[(-0.016, 0.001, 0.001, 0.0), (-0.009, 0.0075, 0.0075, 0.0), (0.0, 0.0105, 0.0105, 0.0)],
+    };
+    if stations.is_empty() {
+        // The whoop's blades are clear.
+        let plastic = materials.add(clear(Color::srgba(0.80, 0.82, 0.85, 0.42)));
+        let blade = commands.spawn((Mesh3d(blade), MeshMaterial3d(plastic), Transform::IDENTITY, NotShadowCaster)).id();
+        commands.entity(pivot).add_child(blade);
+    } else {
+        let ahead = if look == Look::T1s { -0.002 } else { 0.0 };
+        let blade = commands.spawn(rt(blade, m.prop.clone(), Transform::from_xyz(0.0, 0.0, ahead))).id();
+        let hub = meshes.add(loft(stations, 0.0, 18, look == Look::Seeker3));
+        let hub = commands.spawn(rt(hub, m.accent.clone(), Transform::IDENTITY)).id();
+        commands.entity(pivot).add_children(&[blade, hub]);
+    }
     // Blurred prop disc (raster only, translucent).
-    let disc_mat = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.1, 0.1, 0.1, 0.0),
-        alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 0.6,
-        double_sided: true,
-        cull_mode: None,
-        unlit: false,
-        ..default()
-    });
-    let disc_mesh = meshes.add(Circle::new(radius).mesh().build());
+    let (colour, solid) = match look {
+        Look::Whoop => (Color::srgba(0.62, 0.64, 0.67, 0.0), 0.16),
+        _ => (Color::srgba(0.12, 0.12, 0.13, 0.0), 0.4),
+    };
+    let disc_mat = materials.add(StandardMaterial { perceptual_roughness: 0.6, ..clear(colour) });
     let disc = commands
         .spawn((
-            PropDisc(plane, motor, disc_mat.clone()),
-            Mesh3d(disc_mesh),
+            PropDisc(plane, motor, disc_mat.clone(), solid),
+            Mesh3d(meshes.add(Circle::new(prop.radius).mesh().build())),
             MeshMaterial3d(disc_mat),
             Transform::from_translation(at + Vec3::new(0.0, 0.0, -0.003)),
         ))
         .id();
-    vec![prop_pivot, disc]
+    vec![pivot, disc]
 }
 
 pub fn sync_plane(
@@ -751,9 +836,7 @@ pub fn sync_plane(
         let Some(s) = state(p.0) else { continue };
         // Real rpm would alias at display rate; show a slowed-down spin and let the
         // translucent disc carry the "fast" look.
-        let quad = s.is_quad();
-        let whoop_ccw = s.whoop && simulation_aircraft::air65::LAYOUT.get(p.1).is_some_and(|l| !l.3);
-        let dir = if whoop_ccw || (quad && !s.whoop && p.1 >= 2) || (!quad && p.1 == 1) { -1.0 } else { 1.0 };
+        let dir = turn(s.look(), p.1);
         let a = &mut angles[p.0][p.1];
         *a = (*a + dir * s.spool.get(p.1).copied().unwrap_or(0.0).sqrt() * 21.0 * time.delta_secs())
             % std::f32::consts::TAU;
@@ -762,32 +845,50 @@ pub fn sync_plane(
     for d in &discs {
         let Some(s) = state(d.0) else { continue };
         if let Some(mut m) = materials.get_mut(&d.2) {
-            let a = (s.spool.get(d.1).copied().unwrap_or(0.0) * 0.55).clamp(0.0, 0.4);
-            m.base_color = Color::srgba(0.12, 0.12, 0.13, if s.crashed { 0.0 } else { a });
+            let a = (s.spool.get(d.1).copied().unwrap_or(0.0) * 1.375).clamp(0.0, 1.0) * d.3;
+            m.base_color.set_alpha(if s.crashed { 0.0 } else { a });
         }
     }
 }
 
-/// Two propeller blades along ±X, tapered and twisted, with their face towards +Z. `hand` is 1 or
-/// -1 for a prop that turns one way or the other.
-fn prop_blades(radius: f32, hand: f32) -> Mesh {
-    let mut b = GeoBuilder::default();
-    let stations = 7;
-    for side in [1.0f32, -1.0] {
-        let mut rows = Vec::new();
-        for i in 0..=stations {
-            let u = i as f32 / stations as f32;
-            let r = 0.007 + (radius - 0.007) * u;
-            // Widest a third of the way out, thin at the tip; pitched most at the root.
-            let chord = 0.012 * (0.6 + 0.4 * (u / 0.35).min(1.0)) * (1.0 - 0.45 * u);
-            let twist = (0.62 - 0.42 * u) * hand;
-            let (c, s_) = (twist.cos(), twist.sin());
-            let at = |t: f32| Vec3::new(side * r, (t - 0.35) * chord * c, (t - 0.35) * chord * s_ * 0.6);
-            rows.push((b.vert(at(0.0), Vec2::new(0.0, u)), b.vert(at(1.0), Vec2::new(1.0, u))));
-        }
-        for i in 0..stations {
-            b.quad(rows[i].0, rows[i].1, rows[i + 1].1, rows[i + 1].0, Vec3::Z * side.signum().abs());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use simulation_aircraft::{air65, seeker3};
+
+    /// A quad's motor points up, so its axis (+Z, away from the thrust) points down: a prop that
+    /// turns counter-clockwise from above turns backwards about it.
+    #[test]
+    fn the_quads_props_turn_the_way_their_layouts_say() {
+        for (look, layout) in [(Look::Whoop, air65::LAYOUT), (Look::Seeker3, seeker3::LAYOUT)] {
+            for (i, &(_, _, _, ccw)) in layout.iter().enumerate() {
+                let above = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * (Vec3::Z * turn(look, i));
+                assert_eq!(above.y > 0.0, ccw, "{look:?}'s motor {i}");
+            }
         }
     }
-    b.build()
+
+    #[test]
+    fn the_seeker_3s_camera_looks_up() {
+        let look = seeker3_camera().rotation * Vec3::NEG_Z;
+        assert!(look.y > 0.2 && look.z < -0.8, "it looks along {look}");
+    }
+
+    #[test]
+    fn the_seeker_3s_arms_reach_its_motors() {
+        for (x, z, ..) in seeker3::LAYOUT {
+            let half = 0.5 * Vec2::new(x, z).length();
+            let arm = seeker3_arm(x, z);
+            let end = [half, -half].map(|h| (arm * Vec3::new(h, 0.0, 0.0)).with_y(0.0).distance(Vec3::new(x, 0.0, z)));
+            assert!(end[0].min(end[1]) < 0.001, "the arm to ({x}, {z}) misses it by {end:?}");
+        }
+    }
+
+    #[test]
+    fn the_seeker_3s_props_turn_on_top_of_its_motors() {
+        // The blades' lowest point (+Z is down), out where the bell is under them and beyond.
+        let low = crate::prop::tests::points(&blades(&SEEKER3_PROP, 1.0)).iter().map(|p| p.z).fold(0.0, f32::max);
+        let clear = seeker3::MOTOR_Y - low - SEEKER3_BELL_TOP;
+        assert!(clear > 0.0, "the blades cut {clear} m into the motor");
+    }
 }
