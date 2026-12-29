@@ -44,6 +44,7 @@ use visualization_engine::{camera, clubhouse, loading, mapgen, mesh_util, model,
 mod ardupilot;
 mod betaflight;
 mod betaflight_sitl;
+mod coach;
 mod feed;
 mod flight_computer;
 mod games;

@@ -26,7 +26,7 @@ const WIDTH: f32 = 3.0;
 /// A plane is near a place within this many of its radii.
 const NEAR: f32 = 6.0;
 /// A piece is this square (px), stretched and turned into its line: so it moves without a new layout.
-const SQUARE: f32 = 10.0;
+pub const SQUARE: f32 = 10.0;
 
 #[derive(Component)]
 struct Overlay;
@@ -49,7 +49,7 @@ struct Prompt;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn)
-        .add_systems(Update, update.after(crate::camera::update_camera).in_set(SimSet::Visual));
+        .add_systems(Update, (update, crate::coach::update).after(crate::camera::update_camera).in_set(SimSet::Visual));
 }
 
 fn spawn(mut commands: Commands) {
@@ -155,20 +155,25 @@ fn spawn(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 top: percent(20.0),
                 width: percent(100.0),
-                justify_content: JustifyContent::Center,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(8.0),
                 ..default()
             })
-            .with_child((
-                Prompt,
-                Text::default(),
-                font(24.0),
-                TextColor(color(P.text)),
-                TextLayout::justify(Justify::Center),
-                BackgroundColor(alpha(P.screen, 0.55)),
-                // (Between the readings on the left and the game panel on the right.)
-                Node { padding: UiRect::axes(px(12.0), px(4.0)), max_width: px(620.0), ..default() },
-                Visibility::Hidden,
-            ));
+            .with_children(|column| {
+                column.spawn((
+                    Prompt,
+                    Text::default(),
+                    font(24.0),
+                    TextColor(color(P.text)),
+                    TextLayout::justify(Justify::Center),
+                    BackgroundColor(alpha(P.screen, 0.55)),
+                    // (Between the readings on the left and the game panel on the right.)
+                    Node { padding: UiRect::axes(px(12.0), px(4.0)), max_width: px(620.0), ..default() },
+                    Visibility::Hidden,
+                ));
+                crate::coach::spawn(column);
+            });
         });
 }
 
@@ -359,7 +364,7 @@ fn ball(at: Vec2, size: Vec2) -> UiTransform {
 }
 
 /// The square stretched and turned to the line from `a` to `b` on the screen, `width` thick (px).
-fn piece(a: Vec2, b: Vec2, width: f32) -> UiTransform {
+pub fn piece(a: Vec2, b: Vec2, width: f32) -> UiTransform {
     let d = b - a;
     let corner = (a + b) * 0.5 - Vec2::splat(0.5 * SQUARE);
     UiTransform {
@@ -474,7 +479,9 @@ fn update(
             }
         }
     }
-    if let Some(line) = c.domain.tricks.as_ref().and_then(|t| t.line()) {
+    // The line of the trick, from the ground only: from the plane, or right behind it, you see it from its end.
+    let from_the_ground = pilot_view.as_ref().is_none_or(|v| v.mode == CamMode::LineOfSight);
+    if let Some(line) = c.domain.tricks.as_ref().and_then(|t| t.line()).filter(|_| from_the_ground) {
         for w in line.windows(2) {
             if let (Some(a), Some(b)) = (on_screen(w[0]), on_screen(w[1])) {
                 lines.push((a, b, WIDTH, alpha(P.caution, 0.85)));
@@ -525,7 +532,6 @@ fn update(
         };
         let look = Look::of(name.0, aimed);
         let mut said = label(p, plane);
-        let from_the_ground = pilot_view.as_ref().is_none_or(|v| v.mode == CamMode::LineOfSight);
         if let Some((_, eye)) = view.filter(|_| from_the_ground && look != Look::Dim)
             && let Some(way) = depth(p, plane, eye.translation())
         {
@@ -708,6 +714,23 @@ mod tests {
             fly(&mut c, &mut Stunt::new(Trick::Loop), secs);
             c
         };
+        // The whoop in its first lesson, level or in the roll.
+        let whoop = |roll: f32| {
+            let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
+            c.next_tricks();
+            c.set_arm_switch(true);
+            c.domain.sticks.throttle = 0.6;
+            for _ in 0..900 {
+                c.step_standalone(1.0 / 600.0);
+            }
+            c.domain.mode = FlightMode::Acro;
+            c.domain.sticks =
+                crate::sim::Sticks { roll, throttle: if roll > 0.0 { 0.2 } else { 0.45 }, ..Default::default() };
+            for _ in 0..if roll > 0.0 { 60 } else { 1 } {
+                c.step_standalone(1.0 / 600.0);
+            }
+            c
+        };
         let mut calls = flying();
         calls.next_tricks();
         calls.next_tricks();
@@ -728,6 +751,8 @@ mod tests {
                 },
                 false,
             ),
+            ("whoop-ready", whoop(0.0), true),
+            ("whoop-roll", whoop(1.0), true),
             ("lesson-start", lesson(1.0), false),
             ("lesson-loop", lesson(3.4), true),
             (
@@ -743,6 +768,9 @@ mod tests {
             ),
             ("calls", calls, false),
         ] {
+            if std::env::var("SIM001_PICTURE").is_ok_and(|only| !name.starts_with(&only)) {
+                continue;
+            }
             let mut app = App::new();
             app.add_plugins(
                 DefaultPlugins

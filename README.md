@@ -146,7 +146,7 @@ To start tag without the keyboard, **fly into the red balloon TAG** on the left 
 
 **Tricks** (K, or the other balloons) are an overlay: they only watch the plane, and change nothing in the sim.
 
-- **Trick lessons:** the roll, the loop, inverted flight, the Immelmann, the split S and the half Cuban eight (for the Air65 II and the Seeker 3: the roll, the flips and the split S). The view says each step as you fly it and draws the line of the trick, and gives one to three stars.
+- **Trick lessons:** the roll, the loop, inverted flight, the Immelmann, the split S and the half Cuban eight (for the Air65 II and the Seeker 3: the roll, the flips and the split S). The view says each step as you fly it, and a small picture under it shows a toy craft that flies the step and where to hold the sticks (yours are the white dots; a target turns green when you are on it). From the pilot box the line of the trick is in the sky too. You get one to three stars.
 - **Call-outs:** the view calls a trick; fly it before the time runs out. Three misses end the game.
 - **Freestyle:** ninety seconds for points. Hard tricks, stars and chains pay more, and repeats pay less.
 
