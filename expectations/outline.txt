@@ -27,6 +27,7 @@ Part: Learn to fly
   Section: Setting up the radio
   Section: Flying with a radio
   Section: Pylon race and tag
+  Section: Tricks
   Section: Pylon race and tag from the station
 
 Part: Ground control

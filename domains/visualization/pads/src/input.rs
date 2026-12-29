@@ -73,6 +73,10 @@ pub enum Action {
     Race,
     /// Start a game of tag, or stop the one being played.
     Tag,
+    /// The trick lessons, then each game of tricks, then none.
+    Tricks,
+    /// Show or hide the places in the sky that start the games.
+    Places,
     /// Take the flight back 10 s (see `crate::replay`).
     Rewind,
 }
@@ -560,6 +564,8 @@ pub fn read_input(
         (KeyCode::Escape, Action::Dismiss),
         (KeyCode::KeyG, Action::Race),
         (KeyCode::KeyT, Action::Tag),
+        (KeyCode::KeyK, Action::Tricks),
+        (KeyCode::KeyI, Action::Places),
         (KeyCode::Backspace, Action::Rewind),
     ];
     let in_wizard = input.wizard.is_some();

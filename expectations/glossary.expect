@@ -206,7 +206,15 @@ Term: Cut
 
 Term: Tag
   A game where one plane is [[it]] and chases the others. When it touches another plane, that
-  plane is it. In the simulator, T starts one. The [[runner]] plays one with ArduPilot planes.
+  plane is it. In the simulator, T starts one, and so does its [[game place]]. The [[runner]] plays one with ArduPilot planes.
+
+Term: Game place
+  A blue ring in the sky that starts a game when you fly into it. It is only on the view: it
+  cannot hit the plane. I shows and hides the game places.
+
+Term: Trick lessons
+  The lessons that lead you through each aerobatic trick, step by step, on top of the view. K
+  starts them.
 
 Term: It
   The plane that chases the others in a game of [[tag]]. The pilot who is it for the least

@@ -11,7 +11,9 @@ use crate::camera::{CamMode, CamState};
 use crate::hud::HudState;
 use crate::input::PilotInput;
 use crate::loading::{AppState, Shown};
+use crate::places::Start;
 use crate::sim::{FlightMode, SimCore, Sticks};
+use crate::stunts::Stunt;
 use crate::{SharedSim, SimSet};
 use bevy::app::AppExit;
 use bevy::prelude::*;
@@ -20,6 +22,7 @@ use bevy::window::WindowOccluded;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions};
 use expectation_model::{Event, Value, Variable};
 use recreation_games::{Clock, Errand, Kind, StandIn};
+use recreation_tricks::{Mode, Trick};
 use simulation_physics::{Phase, Shape, tree};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -49,6 +52,9 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot fits a fresh battery", KeyCode::KeyV),
     ("pilot starts a race", KeyCode::KeyG),
     ("pilot starts a game of tag", KeyCode::KeyT),
+    ("pilot starts the trick lessons", KeyCode::KeyK),
+    ("pilot changes the tricks", KeyCode::KeyK),
+    ("pilot toggles the game places", KeyCode::KeyI),
     // With ArduPilot flying the plane (a VTOL): B is its arm switch, and 4 sets the throttle to 80 %.
     ("pilot arms the plane", KeyCode::KeyB),
     ("pilot opens the throttle to climb", KeyCode::Digit4),
@@ -70,6 +76,9 @@ const FLOWN: &[&str] = &[
     "chaser tags the plane",
     "pilot leaves the arena",
     "clock runs out",
+    "pilot flies into the place for tag",
+    "pilot flies into the place for the lessons",
+    "pilot flies a roll",
     "pilot sends the plane home",
     "whoop drifts into a tree",
     "whoop flies fast into a tree",
@@ -111,6 +120,9 @@ const OBSERVED: &[&str] = &[
     "lap count",
     "cut count",
     "chaser",
+    "tricks",
+    "tricks flown",
+    "game places",
     "plane on the loading screen",
     "place on the loading screen",
     "picture on the loading screen",
@@ -183,6 +195,8 @@ struct Standin {
     held: Sticks,
     errand: Option<Errand>,
     pilot: StandIn,
+    /// A trick it flies, outside a game.
+    stunt: Option<Stunt>,
 }
 
 type Shared = Arc<Mutex<Standin>>;
@@ -421,6 +435,10 @@ fn install_standin(sim: &Arc<Mutex<SimCore>>, standin: Shared) {
     sim.lock().unwrap().hook = Some(Box::new(move |c: &mut SimCore, dt: f32| {
         let mut st = standin.lock().unwrap();
         c.sticks = st.held;
+        if let Some(stunt) = &mut st.stunt {
+            c.sticks = stunt.fly(c, dt);
+            return;
+        }
         let Some(game) = &c.game else {
             st.errand = None;
             return;
@@ -641,6 +659,18 @@ impl SimDriver {
             "reset countdown ends" => {
                 self.until(40.0, "the sim to reset the plane", |c| c.state.phase != Phase::Crashed)
             }
+            "pilot flies into the place for tag" => self.fly_into(Start::Tag),
+            "pilot flies into the place for the lessons" => self.fly_into(Start::Tricks(Mode::Lessons)),
+            "pilot flies a roll" => {
+                let flown = |c: &SimCore| c.tricks.as_ref().map_or(0, |t| t.flown.len());
+                let before = self.sim(move |c| {
+                    // High enough for the trick: the climb is not what the test is about.
+                    c.state.pos.y = c.state.pos.y.max(crate::terrain::pilot_pos().y + 60.0);
+                    flown(c)
+                })?;
+                self.standin.lock().unwrap().stunt = Some(Stunt::new(Trick::Roll));
+                self.until(20.0, "a roll", move |c| flown(c) > before)
+            }
             "minute passes" => self.wait(60.0),
             "pilot turns the whoop over" => self.turn_over(),
             "whoop drifts into a tree" => self.hit_a_tree(3.0),
@@ -668,6 +698,19 @@ impl SimDriver {
             }
             other => Err(format!("no way to do `{other}`")),
         }
+    }
+
+    /// Puts the plane in level flight a little before a place, and waits until it has flown in. The
+    /// stand-in keeps it flying from there.
+    fn fly_into(&self, start: Start) -> Result<(), String> {
+        self.sim(move |c| {
+            let p = c.places.iter().find(|p| p.start == start).copied().expect("every place is there");
+            c.state.phase = Phase::Flying;
+            c.state.on_ground = false;
+            (c.state.pos, c.state.vel) = (p.at + Vec3::Z * 2.0 * p.radius, Vec3::NEG_Z * 18.0);
+            (c.state.rot, c.state.omega) = (Quat::IDENTITY, Vec3::ZERO);
+        })?;
+        self.until(5.0, "the plane to fly into the place", |c| c.game.is_some() || c.tricks.is_some())
     }
 
     /// Holds the stick to the right until the whoop goes over, and waits until it lies still.
@@ -797,6 +840,7 @@ impl Driver for SimDriver {
         {
             let mut st = self.standin.lock().unwrap();
             st.errand = None;
+            st.stunt = None;
             st.held = Sticks::default();
         }
         let whoop = self.fitted == "Betaflight";
@@ -815,6 +859,8 @@ impl Driver for SimDriver {
                 c.diff_thrust = true;
                 c.paused = false;
                 c.game = None;
+                c.tricks = None;
+                c.places_on = true;
             }
             let mut cam = w.resource_mut::<CamState>();
             cam.mode = CamMode::LineOfSight;
@@ -966,7 +1012,24 @@ impl Driver for SimDriver {
             }
             // These follow from the game; they can only be what they already are.
             "takeoff steps" => Ok(()),
-            "game clock" | "lap count" | "cut count" | "opponents" | "chaser" => {
+            "tricks" => {
+                let want = match name()?.as_str() {
+                    "lessons" => Some(Mode::Lessons),
+                    "call-outs" => Some(Mode::Calls),
+                    "freestyle" => Some(Mode::Freestyle),
+                    _ => None,
+                };
+                self.sim(move |c| {
+                    while c.tricks.as_ref().map(|t| t.mode) != want {
+                        c.next_tricks();
+                    }
+                })
+            }
+            "game places" => {
+                let on = name()? == "shown";
+                self.sim(move |c| c.places_on = on)
+            }
+            "tricks flown" | "game clock" | "lap count" | "cut count" | "opponents" | "chaser" => {
                 let now = self.observe(var)?;
                 if now == *value {
                     Ok(())
@@ -1139,6 +1202,14 @@ impl Driver for SimDriver {
                         "launching"
                     })
                 }
+                "tricks" => Value::from(match c.tricks.as_ref().map(|t| t.mode) {
+                    None => "off",
+                    Some(Mode::Lessons) => "lessons",
+                    Some(Mode::Calls) => "call-outs",
+                    Some(Mode::Freestyle) => "freestyle",
+                }),
+                "tricks flown" => Value::from(c.tricks.as_ref().map_or(0, |t| t.flown.len()) as f64),
+                "game places" => on_off(c.places_on, "shown", "hidden"),
                 "lap count" => Value::from(c.game.as_ref().map_or(0, |g| g.your_laps()) as f64),
                 "cut count" => Value::from(c.game.as_ref().map_or(0, |g| g.your_cuts()) as f64),
                 "chaser" => match c.game.as_ref().and_then(|g| g.chaser()) {
