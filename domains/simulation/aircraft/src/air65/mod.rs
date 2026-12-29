@@ -18,9 +18,13 @@ pub const MASS: f32 = 0.025;
 pub const ARM: f32 = 0.023;
 pub const MOTOR_Y: f32 = 0.004;
 pub const PROP_RADIUS: f32 = 0.0155;
+/// The outside of a duct, from its motor (m).
+pub const DUCT_RADIUS: f32 = PROP_RADIUS + 0.0022;
 /// The bottom of the ducts and the battery, and the top of the canopy, from the CG (m).
 pub const BOTTOM: f32 = -0.012;
 pub const TOP: f32 = 0.022;
+/// The ducts' upper rims (m).
+const RIM: f32 = 0.0055;
 
 /// (x, z, channel, the prop turns counter-clockwise from above): the props turn in at the front.
 pub const LAYOUT: [(f32, f32, usize, bool); 4] =
@@ -53,10 +57,10 @@ pub fn params() -> AircraftParams {
             blades: 3,
         })
         .collect();
-    // It rests on the ducts, and lies on its canopy when it is upside down. The ducts guard the
-    // props, so touching the ground is no prop strike.
-    let corner = ARM + PROP_RADIUS;
-    let contacts = [(BOTTOM, corner), (TOP, 0.5 * ARM)]
+    // It rests on the ducts, and lies on its canopy and their upper rims when it is upside down. The
+    // ducts guard the props, so touching the ground is no prop strike.
+    let corner = ARM + DUCT_RADIUS;
+    let contacts = [(BOTTOM, corner), (RIM, corner), (TOP, 0.5 * ARM)]
         .into_iter()
         .flat_map(|(y, r)| [(r, r), (r, -r), (-r, r), (-r, -r)].map(|(x, z)| Vec3::new(x, y, z)))
         .map(|pos| ContactPoint { pos, prop: None })

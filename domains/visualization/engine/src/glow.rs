@@ -321,6 +321,9 @@ fn gather() -> Lights {
         let half = b.size.xz() / 2.0;
         let block = Block { center: b.center.xz(), half, yaw: b.yaw };
         blocks.push(block);
+        if crate::clubhouse::is_it(&b) {
+            walls.extend(walls_of(&block, 0.35));
+        }
         if matches!(b.roof, crate::terrain::Roof::Other) {
             continue;
         }

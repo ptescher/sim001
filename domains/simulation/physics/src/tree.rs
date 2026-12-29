@@ -30,6 +30,10 @@ pub fn obstacle(foot: Vec3, height: f32, conifer: bool) -> Obstacle {
 const BRANCHES_SPRING: f32 = 14.0;
 const TRUNK_SPRING: f32 = 40.0;
 const WALL_SPRING: f32 = 80.0;
+/// A thin wall (or ceiling, or tabletop) is stiffer, so that nothing that survives the hit gets as far
+/// as the middle of it, where it would come out on the other side; but no stiffer than the steps of the
+/// physics can follow.
+const STIFFEST: f32 = 400.0;
 const DAMPING: f32 = 0.3;
 /// Twigs dragging along the airframe slow it by this much of its speed past them each second, and
 /// turn it by this much (rad/s² for each m/s²).
@@ -144,7 +148,8 @@ impl Push {
     }
 }
 
-/// The push of the wall of a building, for an aircraft that survives it at up to `most` (m/s).
+/// The push of the wall of a building, or of its underside, for an aircraft that survives it at up to
+/// `most` (m/s).
 pub fn push_off_wall(o: &Obstacle, pos: Vec3, vel: Vec3, reach: f32, most: f32) -> Result<Push, f32> {
     let side = Vec3::new(pos.x - o.pos.x, 0.0, pos.z - o.pos.z);
     let mut push = Push::default();
@@ -152,12 +157,22 @@ pub fn push_off_wall(o: &Obstacle, pos: Vec3, vel: Vec3, reach: f32, most: f32) 
     if side.length_squared() >= far * far {
         return Ok(push);
     }
-    let (out, gap) = match o.shape {
-        Shape::Block { half, yaw } => off_block(side, half, yaw),
-        _ => (side.normalize_or(Vec3::X), side.length() - o.radius),
+    let ((out, gap), half) = match o.shape {
+        Shape::Block { half, yaw } => (off_block(side, half, yaw), half.min_element()),
+        _ => ((side.normalize_or(Vec3::X), side.length() - o.radius), o.radius),
+    };
+    // Its underside is the nearer way out for what comes from below, and all there is below it.
+    let below = o.bottom - pos.y;
+    let (out, gap, half) = match below > gap {
+        true if gap < 0.0 => (Vec3::NEG_Y, below, 0.5 * (o.top - o.bottom)),
+        // Past its edge and below it: round the corner.
+        true => return Ok(push),
+        false if below > 0.0 => return Ok(push),
+        false => (out, gap, half),
     };
     if gap < reach {
-        push.add(&Touch { out, depth: reach - gap, trunk: false }, vel, WALL_SPRING, most)?;
+        let spring = (most / (0.7 * half)).clamp(WALL_SPRING, STIFFEST);
+        push.add(&Touch { out, depth: reach - gap, trunk: false }, vel, spring, most)?;
     }
     Ok(push)
 }

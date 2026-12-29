@@ -13,6 +13,7 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `--aircraft seeker3-betaflight` | The DeepSpace Seeker 3 on Betaflight, with a 4S 850 mAh battery and no ArduPilot |
 | `--raytrace` | Ray-traced shadows, global illumination and reflections |
 | `--map NAME` | A real place: `cypress` or `berkeley` |
+| `--scene NAME` | The Alpine Valley in summer (`valley`, the default) or in winter (`winter`). With `clubhouse`, it is winter and a small quadcopter on Betaflight starts indoors. |
 | `--fullscreen` | Start in borderless full screen |
 | `--ardupilot` | Use the sim as the physics of an ArduPlane SITL that you start yourself |
 | `--direct` | With ArduPilot: your sticks fly the plane through the sim's own modes |
