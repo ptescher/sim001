@@ -505,7 +505,7 @@ fn spawn_whoop(
     m: &Mats,
     plane: usize,
 ) -> Entity {
-    use simulation_aircraft::air65::{BOTTOM, LAYOUT, MOTOR_Y, PROP_RADIUS};
+    use simulation_aircraft::air65::{BOTTOM, DUCT_RADIUS, LAYOUT, MOTOR_Y, PROP_RADIUS};
     let root = commands.spawn((Variant(plane, Look::Whoop), Transform::IDENTITY, Visibility::default())).id();
     let mut parts: Vec<Entity> = Vec::new();
     let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
@@ -523,7 +523,7 @@ fn spawn_whoop(
     let glass = meshes.add(cuboid(Vec3::new(0.008, 0.008, 0.003)));
     add(commands, glass, &m.glass, tilt * Transform::from_xyz(0.0, 0.001, -0.012));
     // Each duct: a thin wall round the prop, and a strut across it that holds the motor.
-    let duct = meshes.add(Extrusion::new(Annulus::new(PROP_RADIUS + 0.001, PROP_RADIUS + 0.0022), 0.011));
+    let duct = meshes.add(Extrusion::new(Annulus::new(PROP_RADIUS + 0.001, DUCT_RADIUS), 0.011));
     let strut = meshes.add(cuboid(Vec3::new(2.0 * PROP_RADIUS + 0.002, 0.0015, 0.002)));
     let bell = meshes.add(loft(&[(-0.004, 0.0045, 0.0045, 0.0), (0.004, 0.0045, 0.0045, 0.0)], 0.0, 14, true));
     let mut motors = Vec::new();

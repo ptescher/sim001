@@ -1,0 +1,32 @@
+Feature: Flying indoors
+  The clubhouse is a chalet beside the airfield, and you can fly the whoop in it. It has a great
+  room that is open to the roof, a kitchen, a boot room and a gallery with a bunk room. The rooms make a
+  loop: fly from the great room through the kitchen and the boot room, and back. The stairs go up
+  to the gallery. Over the great room there is space to fly between the roof beams.
+
+  To start in the great room, click ALPINE CLUBHOUSE on the PLACE step of [[The launcher]], with the
+  AIR65 II (WHOOP) or the SEEKER 3 (BETAFLIGHT). (From source, add `--scene clubhouse`.) It is
+  winter there. The clubhouse is also in the valley in summer and in winter, south of the
+  pilot box. Its terrace door is open, so you can fly in from the field and out again.
+
+  There is no wind indoors. The walls, the ceilings, the beams, the stairs and the furniture push the whoop
+  back, as trees do: see [[Flying near trees]]. You can land on the floors, the rugs, the tables and the gallery.
+
+  Expectation: The whoop bounces off a wall indoors
+    Given the plane is flying
+    When the whoop flies into a wall of the clubhouse
+    Then the plane is flying
+    And the place of the whoop is indoors
+
+  Expectation: The ceiling stops the whoop
+    The ceiling pushes the whoop down. Close the throttle a little, and it continues to fly.
+    Given the plane is flying
+    When the whoop climbs into a ceiling of the clubhouse
+    Then the plane is flying
+    And the place of the whoop is indoors
+
+  Expectation: The whoop flies out through the terrace door
+    Given the plane is flying
+    When the whoop flies out through the terrace door
+    Then the plane is flying
+    And the place of the whoop is outdoors

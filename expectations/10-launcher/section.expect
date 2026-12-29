@@ -54,7 +54,7 @@ Vocabulary:
   State: the hand-flown plane choice is T1-S RANGER | AIR65 II (WHOOP) | SEEKER 3 (BETAFLIGHT)
     Set: click the {value} picture on the PLANE step, with FLY and WITHOUT ARDUPILOT picked
     Shows: the {value} picture has a green frame
-  State: the place choice is ALPINE VALLEY | ALPINE WINTER | CYPRESS | BERKELEY
+  State: the place choice is ALPINE VALLEY | ALPINE WINTER | ALPINE CLUBHOUSE | CYPRESS | BERKELEY
     Set: click the picture of {value} on the PLACE step
     Shows: the picture of {value} has a green frame
   # The map pack of a real place (the tests have the pack of Cypress from the start).
@@ -65,7 +65,7 @@ Vocabulary:
   # FLY and GROUND STATION offer a picture of each place; TOWERS offers the places a game of
   # Towers is played in: its own valley and the Alpine Valley, in summer or in winter.
   State: the place pictures are the places | the places of Towers
-    Shows: the places: the PLACE step has a picture of ALPINE VALLEY and ALPINE WINTER, and of each real place
+    Shows: the places: the PLACE step has a picture of ALPINE VALLEY and ALPINE WINTER, and of each real place. With AIR65 II (WHOOP) or SEEKER 3 (BETAFLIGHT), there is also one of ALPINE CLUBHOUSE
     Shows: the places of Towers: the PLACE step has pictures of THE VALLEY OF TOWERS, ALPINE VALLEY and ALPINE WINTER
   State: the Towers place choice is THE VALLEY OF TOWERS | ALPINE VALLEY | ALPINE WINTER
     Set: click the picture of {value} on the PLACE step, with TOWERS picked
@@ -115,9 +115,10 @@ Vocabulary:
   State: the drone cameras of the started game are on | off
     Shows: on: the command in the first line of the log has `--serve`, and not `--no-cameras`
     Shows: off: the command in the first line of the log has `--no-cameras`
-  State: the place of the started program is the Alpine Valley | the Alpine Valley in winter | Cypress | Berkeley
+  State: the place of the started program is the Alpine Valley | the Alpine Valley in winter | the Alpine Clubhouse | Cypress | Berkeley
     Shows: the Alpine Valley: the command in the first line of the log has no `--map` and no `--scene`
     Shows: the Alpine Valley in winter: the command in the first line of the log has `--scene winter`
+    Shows: the Alpine Clubhouse: the command in the first line of the log has `--scene clubhouse`
     Shows: Cypress: the command in the first line of the log has `--map cypress`
     Shows: Berkeley: the command in the first line of the log has `--map berkeley`
   State: the place of the started game is the valley of Towers | the Alpine Valley | the Alpine Valley in winter

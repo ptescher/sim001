@@ -119,6 +119,9 @@ fn about_place(target: Target, id: &str) -> &'static str {
         "scene-winter" => {
             "The same valley on a December afternoon: snow, the sun behind the peaks, and the houses lit up for the holidays."
         }
+        "scene-clubhouse" => {
+            "Indoors, in the chalet beside the airfield: a great room, a kitchen, a boot room and a gallery. No wind."
+        }
         "map-cypress" => "A real place: the gravel airstrip on Cypress Island, Washington.",
         "map-berkeley" => "A real place: the open fields of the park at the Berkeley waterfront, on the bay.",
         "place-towers" => "The valley made for the game. It has five towers, known from the start.",
@@ -133,7 +136,11 @@ fn about_place(target: Target, id: &str) -> &'static str {
 impl Launcher {
     /// Has every picture decoded (in the background, once), so that no step opens on empty cards.
     pub(super) fn load_pictures(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let places = [Target::Sim, Target::Towers].into_iter().flat_map(|t| place_tiles(t, &self.maps));
+        // The whoop has all the places of the sim: the clubhouse is only for the small quadcopters.
+        let whoop =
+            Choices { target: Target::Sim, flight_controller: false, hand_flown: "air65", ..Choices::default() };
+        let towers = Choices { target: Target::Towers, ..Choices::default() };
+        let places = [whoop, towers].into_iter().flat_map(|c| place_tiles(&c, &self.maps));
         for p in choice_ids().filter_map(choice_picture).chain(places.filter_map(|t| picture(&t.id))) {
             let _ = p.use_render_image(window, cx);
         }
@@ -427,10 +434,11 @@ impl Launcher {
     /// The id of the picture of the place that is picked.
     fn picked_place(&self) -> String {
         let c = &self.choices;
-        match (&c.map, c.scene) {
+        match (&c.map, c.scene_flown()) {
             _ if c.target == Target::Towers => c.towers_place.id().into(),
             (Some(m), _) => format!("map-{m}"),
             (None, "winter") => "scene-winter".into(),
+            (None, "clubhouse") => "scene-clubhouse".into(),
             (None, _) => "map-none".into(),
         }
     }
@@ -553,10 +561,17 @@ mod tests {
     #[test]
     fn every_place_says_what_it_is() {
         let maps = ["berkeley".to_string(), "cypress".to_string()];
-        for target in [Target::Sim, Target::Towers] {
-            for t in place_tiles(target, &maps) {
-                assert!(!about_place(target, &t.id).is_empty(), "{}", t.name);
+        let whoop =
+            Choices { target: Target::Sim, flight_controller: false, hand_flown: "air65", ..Choices::default() };
+        let towers = Choices { target: Target::Towers, ..Choices::default() };
+        let mut ids = vec![];
+        for picked in [whoop, towers] {
+            for t in place_tiles(&picked, &maps) {
+                assert!(!about_place(picked.target, &t.id).is_empty(), "{}", t.name);
+                ids.push(t.id);
             }
         }
+        assert!(ids.iter().any(|id| id == "scene-clubhouse"));
+        assert_ne!(about_place(Target::Sim, "scene-clubhouse"), about_place(Target::Sim, "map-elsewhere"));
     }
 }

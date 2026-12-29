@@ -7,7 +7,8 @@
 //!   --tcp ADDR          connect to MAVLink on TCP instead (SITL's spare port is 127.0.0.1:5762)
 //!   --home LAT,LON,ALT  where the pilot box is; default the map's home, or what the plane says
 //!   --map NAME          the scenery of a real place, from maps/NAME (see domains/visualization/mapbuild)
-//!   --scene NAME        the Alpine Valley (with its ski village) in summer (valley) or in winter (winter)
+//!   --scene NAME        the Alpine Valley (with its ski village) in summer (valley) or in winter (winter,
+//!                       or clubhouse: the pilot is indoors)
 //!   --battlefield       serve the ground station's battlefield: the 3D picture of the place from its
 //!                       camera, with the plane in it (TCP 5620, see visualization_battlefield)
 //!   --raytrace          ray-traced lighting (Bevy Solari) instead of rasterized

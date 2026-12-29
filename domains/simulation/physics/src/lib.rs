@@ -349,7 +349,10 @@ const BACKWARDS_THRUST: f32 = 0.5;
 /// How fast the ground stops the prop of an aircraft that survives it (s).
 const PROP_STOPS: f32 = 0.02;
 /// How deep below the edge of a roof is still the roof, and not the wall (m).
-const ROOF: f32 = 0.25;
+const ROOF: f32 = 0.06;
+/// How far what survives a hit goes into what it lands on (m). The springs under a light drone are
+/// too soft to stop it in that, and stiffer ones would shake it.
+const GIVE: f32 = 0.004;
 
 /// Open-circuit LiPo cell voltage vs state of charge (0..1).
 fn cell_ocv(soc: f32, hv: bool) -> f32 {
@@ -576,13 +579,22 @@ pub fn step(
     let mut world_torque_extra = Vec3::ZERO;
     let mut tree_turn = Vec3::ZERO; // rad/s², world frame
     s.on_ground = false;
+    let mut roofs: Vec<&Obstacle> = vec![];
+    let mut low = false;
+    // The top of what a point is over, if that is a roof and not the ground: a building can stand on
+    // boxes whose tops are under its floor.
+    let roof_at = |roofs: &[&Obstacle], at: Vec3| {
+        let top = roofs.iter().filter(|o| within(o, at)).map(|o| o.top).reduce(f32::max)?;
+        (top >= ground.height(at.x, at.z)).then_some(top)
+    };
     if s.phase != Phase::Held {
         let ground_clearance = s.pos.y - ground.height(s.pos.x, s.pos.z);
-        // What survives a touch can lie on a roof.
-        let roof = p.survives.and_then(|_| obstacles.iter().find(|o| on_roof(o, s.pos)));
+        // What survives a touch can lie on a roof: the highest one under it.
+        let higher = |a: &&Obstacle, b: &&Obstacle| a.top.total_cmp(&b.top);
+        let roof = p.survives.and_then(|_| obstacles.iter().filter(|o| on_roof(o, s.pos)).max_by(higher));
         // A building can be several boxes: the ones beside this one that are as high carry on its roof.
         let reach = p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
-        let roofs: Vec<&Obstacle> = roof.map_or_else(Vec::new, |r| {
+        roofs = roof.map_or_else(Vec::new, |r| {
             let near = |o: &&Obstacle| {
                 let far = o.radius + reach;
                 (o.top - r.top).abs() < ROOF
@@ -591,12 +603,13 @@ pub fn step(
             };
             obstacles.iter().filter(near).collect()
         });
-        if ground_clearance < 1.5 || roof.is_some() {
+        low = ground_clearance < 1.5 || roof.is_some();
+        if low {
             for c in &p.contacts {
                 let r = s.rot * c.pos;
                 let wp = s.pos + r;
-                let roof = roofs.iter().find(|o| within(o, wp));
-                let h = roof.map_or_else(|| ground.height(wp.x, wp.z), |o| o.top);
+                let roof = roof_at(&roofs, wp);
+                let h = roof.unwrap_or_else(|| ground.height(wp.x, wp.z));
                 let pen = h - wp.y;
                 if pen <= 0.0 {
                     continue;
@@ -657,11 +670,12 @@ pub fn step(
                     }
                     continue;
                 }
-                if s.pos.y >= o.top || s.pos.y <= o.bottom {
+                // (What reaches it from below meets its underside: a ceiling, a table.)
+                if s.pos.y >= o.top || s.pos.y <= o.bottom - reach {
                     continue;
                 }
                 let Some(most) = p.survives else {
-                    if within(o, s.pos) {
+                    if s.pos.y > o.bottom && within(o, s.pos) {
                         crash(s, "Hit an obstacle");
                         return;
                     }
@@ -755,6 +769,16 @@ pub fn step(
     s.omega = s.omega.clamp_length_max(40.0);
     s.rot = (s.rot * Quat::from_scaled_axis(s.omega * dt)).normalize();
 
+    // What survives a hit is stopped where it lands, however fast it came.
+    if low && p.survives.is_some() {
+        let deep = |c: &simulation_aircraft::ContactPoint| {
+            let at = s.pos + s.rot * c.pos;
+            roof_at(&roofs, at).unwrap_or_else(|| ground.height(at.x, at.z)) - at.y
+        };
+        let deepest = p.contacts.iter().map(deep).fold(0.0, f32::max);
+        s.pos.y += (deepest - GIVE).max(0.0);
+    }
+
     // Settle when resting on the ground to avoid jitter.
     if s.on_ground
         && s.vel.length() < 0.05
@@ -780,9 +804,11 @@ fn within(o: &Obstacle, at: Vec3) -> bool {
         }
 }
 
-/// It is just over the roof of a building, or has pushed a little into it.
+/// It is just over the roof of a building, or has pushed a little into it. (In the lower half of a
+/// thin one, a floor or a table, it came from below.)
 fn on_roof(o: &Obstacle, at: Vec3) -> bool {
-    matches!(o.shape, Shape::Solid | Shape::Block { .. }) && (-ROOF..1.5).contains(&(at.y - o.top)) && within(o, at)
+    let into = ROOF.min(0.5 * (o.top - o.bottom));
+    matches!(o.shape, Shape::Solid | Shape::Block { .. }) && (-into..1.5).contains(&(at.y - o.top)) && within(o, at)
 }
 
 fn crash(s: &mut FlightState, reason: &str) {

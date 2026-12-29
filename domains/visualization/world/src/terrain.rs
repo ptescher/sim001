@@ -100,7 +100,11 @@ pub fn site_title() -> String {
     if arena().is_some() {
         return "Towers Valley".to_string();
     }
-    let alpine = if crate::environment::winter() { "Alpine Winter" } else { "Alpine Valley" };
+    let alpine = match crate::environment::environment() {
+        e if e.indoors => "Alpine Clubhouse",
+        e if e.season == crate::environment::Season::Winter => "Alpine Winter",
+        _ => "Alpine Valley",
+    };
     real().map_or_else(|| alpine.to_string(), |r| r.meta.title.clone())
 }
 
@@ -409,6 +413,7 @@ pub struct Plant {
 /// Probability of a tree at a spot: patchy woods plus a ring around the field edge.
 pub fn forest_density(x: f32, z: f32) -> f32 {
     wild_forest(x, z)
+        - 3.0 * crate::clubhouse::clearing(x, z)
         - 3.0 * crate::farms::clearing(x, z)
         - 3.0 * crate::trails::clearing(x, z)
         - 3.0 * crate::stream::clearing(x, z)
@@ -713,6 +718,7 @@ pub fn buildings() -> Vec<Building> {
         b(-120.0, 160.0, 10.0, 7.0, 16.0),
         b(-108.0, 182.0, 8.0, 9.0, 8.0),
     ];
+    all.extend(crate::clubhouse::building());
     all.extend(crate::village::buildings());
     all.extend(crate::farms::buildings());
     all.extend(crate::lakeside::buildings());
@@ -725,7 +731,10 @@ pub fn buildings() -> Vec<Building> {
 pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {
     let mut o: Vec<Obstacle> =
         trees.iter().map(|t| simulation_physics::tree::obstacle(t.pos, t.height, t.conifer)).collect();
-    o.extend(buildings.iter().map(|b| block(b.center, b.size, b.yaw)));
+    // The clubhouse is open to fly in: its walls are in the way, not its box.
+    let (open, shut): (Vec<&Building>, Vec<&Building>) = buildings.iter().partition(|b| crate::clubhouse::is_it(b));
+    o.extend(shut.into_iter().map(|b| block(b.center, b.size, b.yaw)));
+    o.extend(open.into_iter().flat_map(|_| crate::clubhouse::obstacles()));
     o.extend(real().into_iter().flat_map(|r| crate::town::obstacles(&r.docks, &r.boats)));
     o
 }
@@ -761,13 +770,25 @@ impl simulation_physics::Terrain for WorldTerrain {
     }
 }
 
-/// Where a plane starts: on the ground at the pilot box, pointing down the runway.
+/// Where the pilot stands, on the ground, and which way they face: at the pilot box, or indoors in the
+/// scene `clubhouse`. (ArduPilot's home and the games stay at the pilot box.)
+pub fn pilot_stand() -> simulation_physics::Start {
+    let indoors = crate::environment::environment().indoors.then(crate::clubhouse::stand).flatten();
+    indoors.unwrap_or_else(|| {
+        let p = pilot_pos();
+        simulation_physics::Start { pos: Vec3::new(p.x, ground_height(p.x, p.z), p.z), heading: launch_heading() }
+    })
+}
+
+/// Where a plane starts: on the ground at the pilot box, pointing down the runway; or, indoors, where
+/// the pilot stands.
 pub fn start() -> simulation_physics::Start {
-    let p = pilot_pos();
-    simulation_physics::Start {
-        pos: Vec3::new(p.x - 0.5, ground_height(p.x, p.z), p.z - 0.6),
-        heading: launch_heading(),
+    let stand = pilot_stand();
+    if crate::clubhouse::indoors(stand.pos) {
+        return stand;
     }
+    let p = stand.pos;
+    simulation_physics::Start { pos: Vec3::new(p.x - 0.5, p.y, p.z - 0.6), ..stand }
 }
 
 #[cfg(test)]
