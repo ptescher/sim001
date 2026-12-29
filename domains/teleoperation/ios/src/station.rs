@@ -83,7 +83,7 @@ impl Station {
             "link" => if v.link.alive() { "connected" } else { "lost" }.into(),
             "vehicle" => if v.armed { "armed" } else { "disarmed" }.into(),
             "autopilot mode" => v.mode().into(),
-            "home position" => if v.home.is_some() { "set" } else { "not set" }.into(),
+            "home position" => if v.home.is_some() { "set" } else { "unset" }.into(),
             _ => return None,
         })
     }
@@ -103,7 +103,7 @@ mod tests {
         let s = alone();
         assert_eq!(s.observe("link").as_deref(), Some("lost"));
         assert_eq!(s.observe("vehicle").as_deref(), Some("disarmed"));
-        assert_eq!(s.observe("home position").as_deref(), Some("not set"));
+        assert_eq!(s.observe("home position").as_deref(), Some("unset"));
         assert_eq!(s.observe("no such state"), None);
     }
 

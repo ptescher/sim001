@@ -8,7 +8,7 @@
 //! Nothing here knows about a renderer or a particular world: the ground comes in through
 //! [`Terrain`], and the plane through `simulation_aircraft`.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use simulation_aircraft::{ActuatorCommands, AeroSurface, AircraftParams, MAX_MOTORS, StartStyle, SurfaceControl};
 use std::f32::consts::PI;
 
@@ -20,7 +20,10 @@ pub const DEG: f32 = PI / 180.0;
 /// a flow speed equal to its tip speed (the rotor's H-force).
 const ROTOR_H_FORCE: f32 = 0.25;
 
+mod obstacles;
 pub mod tree;
+
+pub use obstacles::Obstacles;
 
 /// The ground the plane flies over.
 pub trait Terrain {
@@ -76,11 +79,15 @@ pub struct Obstacle {
 }
 
 /// What an obstacle is like to fly into.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Shape {
-    /// A cylinder of `radius`: a building, a pylon. Any touch is a crash.
+    /// A cylinder of `radius`: a pylon. Any touch is a crash, except for an aircraft that
+    /// [survives](AircraftParams::survives) it: that one bounces off, and can lie on top.
     #[default]
     Solid,
+    /// A box inside `radius`, turned by `yaw` about +Y, with these half sides along its own x and z: a
+    /// building, a dock. To fly into, it is like [`Solid`](Shape::Solid).
+    Block { half: Vec2, yaw: f32 },
     /// A spruce: a cone of branches round a trunk. A gentle touch bounces off (see [`tree`]).
     Conifer,
     /// An aspen: a rounded crown on a bare trunk.
@@ -107,6 +114,8 @@ pub struct FlightState {
     /// Per motor: how spun up it is (0..1), its thrust (N), and the propeller's angle.
     pub spool: Vec<f32>,
     pub thrust: Vec<f32>,
+    /// Per motor: it turns backwards, as in a quadcopter's turtle mode. The thrust is then below 0.
+    pub backwards: Vec<bool>,
     pub deflection: Vec<f32>,
     pub alpha: Vec<f32>,
     pub stalled: Vec<bool>,
@@ -224,6 +233,7 @@ impl FlightState {
             omega: Vec3::ZERO,
             spool: vec![0.0; params.motors.len()],
             thrust: vec![0.0; params.motors.len()],
+            backwards: vec![false; params.motors.len()],
             deflection: vec![0.0; n],
             alpha: vec![0.0; n],
             stalled: vec![false; n],
@@ -279,6 +289,7 @@ impl FlightState {
         self.launch_timer = 0.0;
         self.on_ground = false;
         self.spool.fill(0.0);
+        self.backwards.fill(false);
         self.specific_force = self.rot.inverse() * Vec3::Y * GRAVITY;
     }
 
@@ -333,6 +344,19 @@ impl FlightState {
     }
 }
 
+/// A motor below this spool can start the other way round.
+const TURNS_ROUND: f32 = 0.03;
+/// The thrust of a prop that turns backwards, of what it has forwards: its camber and its twist are
+/// the wrong way round.
+const BACKWARDS_THRUST: f32 = 0.5;
+/// How fast the ground stops the prop of an aircraft that survives it (s).
+const PROP_STOPS: f32 = 0.02;
+/// How deep below the edge of a roof is still the roof, and not the wall (m).
+const ROOF: f32 = 0.06;
+/// How far what survives a hit goes into what it lands on (m). The springs under a light drone are
+/// too soft to stop it in that, and stiffer ones would shake it.
+const GIVE: f32 = 0.004;
+
 /// Open-circuit LiPo cell voltage vs state of charge (0..1).
 fn cell_ocv(soc: f32, hv: bool) -> f32 {
     let soc = soc.clamp(0.0, 1.0);
@@ -371,7 +395,7 @@ pub fn step(
     cmd: &ActuatorCommands,
     env: &Environment,
     ground: &dyn Terrain,
-    obstacles: &[Obstacle],
+    obstacles: &Obstacles,
     dt: f32,
 ) {
     s.time += dt as f64;
@@ -400,9 +424,19 @@ pub fn step(
     let soc = 1.0 - s.used_mah / p.battery_capacity_mah;
     let ocv = cell_ocv(soc, p.battery_hv) * p.battery_cells;
     let mut current = 0.25; // electronics, VTX, camera
-    for m in 0..p.motors.len() {
-        let target = if soc > 0.0 { cmd.out[p.motors[m].channel].clamp(0.0, 1.0) } else { 0.0 };
+    let mut spin_up = [0.0f32; MAX_MOTORS]; // how fast each spool changes (1/s)
+    for (m, spin_up) in spin_up.iter_mut().enumerate().take(p.motors.len()) {
+        let before = s.spool[m];
+        // (Only the ESCs of a quadcopter on Betaflight turn a motor backwards.)
+        let least = if p.betaflight.is_some() { -1.0 } else { 0.0 };
+        let want = if soc > 0.0 { cmd.out[p.motors[m].channel].clamp(least, 1.0) } else { 0.0 };
+        // To turn the other way, it has to run down first.
+        if want != 0.0 && s.spool[m] < TURNS_ROUND {
+            s.backwards[m] = want < 0.0;
+        }
+        let target = if s.backwards[m] == (want < 0.0) { want.abs() } else { 0.0 };
         s.spool[m] += (target - s.spool[m]) * (dt / p.motors[m].spool_tau).min(1.0);
+        *spin_up = (s.spool[m] - before) / dt;
         current += p.motors[m].max_current * s.spool[m].powf(2.6);
     }
     let v_bat = (ocv - current * p.battery_resistance).max(0.0);
@@ -433,15 +467,25 @@ pub fn step(
         let dir = motor_dir(p, s, m);
         dirs[m] = dir;
         let va_raw = air_body.dot(dir);
-        let va = va_raw.max(0.0);
+        let back = s.backwards[m];
+        let va = if back { -va_raw } else { va_raw }.max(0.0);
         let f = s.spool[m];
-        let mut t = if f > 0.001 {
+        let mut t = if back {
+            -BACKWARDS_THRUST
+                * spec.static_thrust
+                * volt_scale
+                * f
+                * f
+                * (1.0 - va / (spec.pitch_speed * f.max(0.05))).max(0.0)
+        } else if f > 0.001 {
             spec.static_thrust * volt_scale * f * f * (1.0 - va / (spec.pitch_speed * f.max(0.05)))
         } else {
             0.0
         };
         // Windmilling drag when the prop is overrun.
-        t = t.max(-0.08 * spec.static_thrust * (va / spec.pitch_speed).powi(2));
+        if !back {
+            t = t.max(-0.08 * spec.static_thrust * (va / spec.pitch_speed).powi(2));
+        }
         if spec.lift && t > 0.0 {
             let radius = (spec.disk_area / PI).sqrt();
             let axis = s.rot * dir;
@@ -468,12 +512,19 @@ pub fn step(
         torque += spec.pos.cross(dir * t);
         // A rotor turning one way pushes the airframe round the other.
         torque += dir * (spec.reaction * t);
+        // And while it speeds up, by what it takes to turn the rotor.
+        if spec.rotor_inertia > 0.0 {
+            let full = 2.0 * PI * spec.full_rps;
+            let way = if back { -spec.reaction.signum() } else { spec.reaction.signum() };
+            torque += dir * (way * spec.rotor_inertia * full * spin_up[m]);
+        }
         if t > 0.0 {
             let vi = 0.5 * (-va + (va * va + 2.0 * t / (RHO * spec.disk_area)).sqrt());
             slipstream[m] = 2.0 * vi;
         }
         let rps = f * 560.0; // ~33,600 rpm at full throttle
-        s.prop_angle[m] = (s.prop_angle[m] + rps * 2.0 * PI * dt * if m == 0 { 1.0 } else { -1.0 }) % (2.0 * PI);
+        s.prop_angle[m] =
+            (s.prop_angle[m] + rps * 2.0 * PI * dt * if (m == 0) != back { 1.0 } else { -1.0 }) % (2.0 * PI);
     }
 
     // Wing downwash at the tail, from last step's wing lift coefficient.
@@ -531,31 +582,64 @@ pub fn step(
     let mut world_torque_extra = Vec3::ZERO;
     let mut tree_turn = Vec3::ZERO; // rad/s², world frame
     s.on_ground = false;
+    let mut roofs: Vec<&Obstacle> = vec![];
+    let mut low = false;
+    // The top of what a point is over, if that is a roof and not the ground: a building can stand on
+    // boxes whose tops are under its floor.
+    let roof_at = |roofs: &[&Obstacle], at: Vec3| {
+        let top = roofs.iter().filter(|o| within(o, at)).map(|o| o.top).reduce(f32::max)?;
+        (top >= ground.height(at.x, at.z)).then_some(top)
+    };
     if s.phase != Phase::Held {
         let ground_clearance = s.pos.y - ground.height(s.pos.x, s.pos.z);
-        if ground_clearance < 1.5 {
+        // What survives a touch can lie on a roof: the highest one under it.
+        let higher = |a: &&Obstacle, b: &&Obstacle| a.top.total_cmp(&b.top);
+        let roof = p.survives.and_then(|_| obstacles.near(s.pos, 0.0).filter(|o| on_roof(o, s.pos)).max_by(higher));
+        // A building can be several boxes: the ones beside this one that are as high carry on its roof.
+        let reach = p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
+        roofs = roof.map_or_else(Vec::new, |r| {
+            let near = |o: &&Obstacle| {
+                let far = o.radius + reach;
+                (o.top - r.top).abs() < ROOF
+                    && !matches!(o.shape, Shape::Conifer | Shape::Broadleaf)
+                    && (o.pos.x - s.pos.x).powi(2) + (o.pos.z - s.pos.z).powi(2) < far * far
+            };
+            obstacles.near(s.pos, reach).filter(near).collect()
+        });
+        low = ground_clearance < 1.5 || roof.is_some();
+        if low {
             for c in &p.contacts {
                 let r = s.rot * c.pos;
                 let wp = s.pos + r;
-                let h = ground.height(wp.x, wp.z);
+                let roof = roof_at(&roofs, wp);
+                let h = roof.unwrap_or_else(|| ground.height(wp.x, wp.z));
                 let pen = h - wp.y;
                 if pen <= 0.0 {
                     continue;
                 }
                 s.on_ground = true;
-                let n = ground.normal(wp.x, wp.z);
+                let n = if roof.is_some() { Vec3::Y } else { ground.normal(wp.x, wp.z) };
                 let v = s.vel + (s.rot * s.omega).cross(r);
                 let vn = v.dot(n);
                 let speed = v.length();
-                if ground.is_water(wp.x, wp.z) {
+                if roof.is_none() && ground.is_water(wp.x, wp.z) {
                     crash(s, "Splashdown in the lake");
                     return;
                 }
-                if -vn > 5.0 || (speed > 14.0 && -vn > 2.0) {
+                let breaks = match p.survives {
+                    Some(most) => -vn > most,
+                    None => -vn > 5.0 || (speed > 14.0 && -vn > 2.0),
+                };
+                if breaks {
                     crash(s, &format!("Hard impact at {:.1} m/s", speed));
                     return;
                 }
-                if c.prop.is_some_and(|m| s.spool[m] > 0.25) && speed > 4.0 {
+                if p.survives.is_some() {
+                    // The ground slows the prop.
+                    if let Some(m) = c.prop {
+                        s.spool[m] *= (1.0 - dt / PROP_STOPS).max(0.0);
+                    }
+                } else if c.prop.is_some_and(|m| s.spool[m] > 0.25) && speed > 4.0 {
                     // Prop strike: kills the motors, like the real thing would.
                     crash(s, "Prop strike");
                     return;
@@ -571,12 +655,13 @@ pub fn step(
         }
 
         // Trees and buildings.
-        if ground_clearance < 40.0 {
+        // (Towers go up to 60 m.)
+        if ground_clearance < 70.0 {
             // About half the airframe is in the twigs before they push back.
             let reach = 0.5 * p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
-            for o in obstacles {
-                if o.shape != Shape::Solid {
-                    match tree::push(o, s.pos, s.vel, reach) {
+            for o in obstacles.near(s.pos, reach) {
+                if matches!(o.shape, Shape::Conifer | Shape::Broadleaf) {
+                    match tree::push(o, s.pos, s.vel, reach, p.survives) {
                         Ok(push) => {
                             world_force += push.accel * p.mass;
                             tree_turn += push.turn;
@@ -588,11 +673,30 @@ pub fn step(
                     }
                     continue;
                 }
-                let dx = s.pos.x - o.pos.x;
-                let dz = s.pos.z - o.pos.z;
-                if s.pos.y < o.top && s.pos.y > o.bottom && dx * dx + dz * dz < o.radius * o.radius {
-                    crash(s, "Hit an obstacle");
-                    return;
+                // (What reaches it from below meets its underside: a ceiling, a table.)
+                if s.pos.y >= o.top || s.pos.y <= o.bottom - reach {
+                    continue;
+                }
+                let Some(most) = p.survives else {
+                    if s.pos.y > o.bottom && within(o, s.pos) {
+                        crash(s, "Hit an obstacle");
+                        return;
+                    }
+                    continue;
+                };
+                // (On a roof, the box beside it that is no higher is more roof, not a wall.)
+                if on_roof(o, s.pos) || roof.is_some_and(|r| o.top < r.top + ROOF) {
+                    continue;
+                }
+                match tree::push_off_wall(o, s.pos, s.vel, reach, most) {
+                    Ok(push) => {
+                        world_force += push.accel * p.mass;
+                        tree_turn += push.turn;
+                    }
+                    Err(speed) => {
+                        crash(s, &format!("Hit an obstacle at {speed:.1} m/s"));
+                        return;
+                    }
                 }
             }
         }
@@ -668,15 +772,46 @@ pub fn step(
     s.omega = s.omega.clamp_length_max(40.0);
     s.rot = (s.rot * Quat::from_scaled_axis(s.omega * dt)).normalize();
 
+    // What survives a hit is stopped where it lands, however fast it came.
+    if low && p.survives.is_some() {
+        let deep = |c: &simulation_aircraft::ContactPoint| {
+            let at = s.pos + s.rot * c.pos;
+            roof_at(&roofs, at).unwrap_or_else(|| ground.height(at.x, at.z)) - at.y
+        };
+        let deepest = p.contacts.iter().map(deep).fold(0.0, f32::max);
+        s.pos.y += (deepest - GIVE).max(0.0);
+    }
+
     // Settle when resting on the ground to avoid jitter.
     if s.on_ground
         && s.vel.length() < 0.05
         && s.omega.length() < 0.05
-        && p.motors.iter().map(|m| cmd.out[m.channel]).sum::<f32>() < 0.05
+        && p.motors.iter().map(|m| cmd.out[m.channel].abs()).sum::<f32>() < 0.05
     {
         s.vel = Vec3::ZERO;
         s.omega = Vec3::ZERO;
     }
+}
+
+/// A point is over or in a building.
+fn within(o: &Obstacle, at: Vec3) -> bool {
+    let (dx, dz) = (at.x - o.pos.x, at.z - o.pos.z);
+    // The circle round a box comes first: a town has thousands of boxes.
+    dx * dx + dz * dz < o.radius * o.radius
+        && match o.shape {
+            Shape::Block { half, yaw } => {
+                let (sin, cos) = yaw.sin_cos();
+                (dx * cos - dz * sin).abs() <= half.x && (dx * sin + dz * cos).abs() <= half.y
+            }
+            _ => true,
+        }
+}
+
+/// It is just over the roof of a building, or has pushed a little into it. (In the lower half of a
+/// thin one, a floor or a table, it came from below.)
+fn on_roof(o: &Obstacle, at: Vec3) -> bool {
+    let into = ROOF.min(0.5 * (o.top - o.bottom));
+    matches!(o.shape, Shape::Solid | Shape::Block { .. }) && (-into..1.5).contains(&(at.y - o.top)) && within(o, at)
 }
 
 fn crash(s: &mut FlightState, reason: &str) {
@@ -704,6 +839,9 @@ pub fn body_rates(omega: Vec3) -> (f32, f32, f32) {
 }
 
 #[cfg(test)]
+mod crashes;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use simulation_aircraft::t1s_ranger;
@@ -711,6 +849,29 @@ mod tests {
     /// A pilot standing at the origin, facing north.
     fn pilot() -> Start {
         Start { pos: Vec3::new(-0.5, 0.0, -0.6), heading: 0.0 }
+    }
+
+    #[test]
+    fn a_long_building_is_hit_in_its_box_and_not_beside_it() {
+        let p = t1s_ranger::params();
+        // 60 m by 10 m and 50 m high, its long side turned to 30 degrees.
+        let half = Vec2::new(5.0, 30.0);
+        let yaw = std::f32::consts::FRAC_PI_6;
+        let shape = Shape::Block { half, yaw };
+        let house = Obstacle { pos: Vec3::Y * 25.0, radius: half.length(), top: 50.0, bottom: -1.0, shape };
+        let town = Obstacles::new(vec![house]);
+        let crashes = |x: f32, y: f32, z: f32| {
+            let mut s = FlightState::new(&p, &pilot());
+            s.phase = Phase::Flying;
+            s.pos = Quat::from_rotation_y(yaw) * Vec3::new(x, y, z);
+            let calm = Environment { wind: Vec3::ZERO };
+            step(&p, &mut s, &ActuatorCommands::default(), &calm, &Flat, &town, 1.0 / 1200.0);
+            s.phase == Phase::Crashed
+        };
+        assert!(crashes(4.0, 10.0, 0.0) && crashes(-4.0, 10.0, 28.0), "inside it");
+        assert!(!crashes(7.0, 10.0, 0.0) && !crashes(-12.0, 10.0, 0.0), "beside its long wall");
+        assert!(!crashes(0.0, 10.0, 31.5), "past its end");
+        assert!(crashes(0.0, 47.0, 0.0) && !crashes(0.0, 51.0, 0.0), "up to its roof, however high");
     }
 
     /// After a crash, reset turns the plane into the hand with body rates that integrate to the
@@ -728,7 +889,7 @@ mod tests {
         let dt = 1.0 / 1200.0;
         let mut gyro_att = s.rot;
         for _ in 0..(2.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             gyro_att = (gyro_att * Quat::from_scaled_axis(s.omega * dt)).normalize();
         }
         assert!(s.rot.angle_between(s.hand_rot) < 1e-3, "settled in the hand");
@@ -759,7 +920,7 @@ mod tests {
         let (mut ins_pos, mut ins_vel) = (s.pos, Vec3::ZERO);
         let mut peak = 0.0f32;
         for _ in 0..(30.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             // What an INS integrates: specific force rotated to world, plus gravity.
             let a = s.rot * s.specific_force - Vec3::Y * GRAVITY;
             peak = peak.max(s.specific_force.length());
@@ -776,6 +937,35 @@ mod tests {
 mod rotor_tests {
     use super::*;
     use simulation_aircraft::t1s_vtol;
+
+    /// Two motors that turn the same way speed up: at once the airframe turns the other way, by
+    /// what the rotors gained, long before the air on the props does as much.
+    #[test]
+    fn a_rotor_that_speeds_up_turns_the_airframe_the_other_way() {
+        let turn = |rotor_inertia: f32| {
+            let mut p = simulation_aircraft::seeker3::betaflight_params();
+            p.motors.iter_mut().for_each(|m| m.rotor_inertia = rotor_inertia);
+            let mut s = FlightState::new(&p, &Start { pos: Vec3::ZERO, heading: 0.0 });
+            (s.carry, s.phase, s.pos) = (None, Phase::Flying, Vec3::Y * 50.0);
+            s.spool.fill(0.35);
+            let mut cmd = ActuatorCommands::default();
+            for m in &p.motors {
+                // Those whose reaction turns the nose to the right (about -Y).
+                cmd.out[m.channel] = if m.reaction < 0.0 { 0.5 } else { 0.2 };
+            }
+            for _ in 0..10 {
+                step(&p, &mut s, &cmd, &Environment { wind: Vec3::ZERO }, &Flat, &Obstacles::NONE, 0.001);
+            }
+            (s.omega.y, s.spool.clone(), p)
+        };
+        let ((without, ..), (with, spool, p)) = (turn(0.0), turn(8.0e-7));
+        let full = 2.0 * PI * p.motors[0].full_rps;
+        let gained: f32 =
+            p.motors.iter().zip(&spool).map(|(m, f)| m.reaction.signum() * 8.0e-7 * full * (f - 0.35)).sum();
+        assert!(without < 0.0 && with < 5.0 * without, "{with:.2} against {without:.2} rad/s");
+        let kick = (with - without) * p.inertia.y;
+        assert!((kick / gained - 1.0).abs() < 0.05, "the airframe gets what the rotors gain: {kick:e} {gained:e}");
+    }
 
     /// The thrust of the first lift rotor after one step, with the lift motors at a steady
     /// throttle, the plane at `height` (m, the CG) moving at `vel`.
@@ -794,7 +984,7 @@ mod rotor_tests {
                 s.spool[i] = 0.6;
             }
         }
-        step(&p, &mut s, &c, &Environment::default(), &Flat, &[], 1.0 / 600.0);
+        step(&p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, 1.0 / 600.0);
         s.thrust[2]
     }
 
@@ -835,7 +1025,7 @@ mod rotor_tests {
                     s.spool[i] = lift_throttle;
                 }
             }
-            step(&p, &mut s, &c, &Environment::default(), &Flat, &[], 1.0 / 600.0);
+            step(&p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, 1.0 / 600.0);
             s.vel.z
         };
         // Moving along -Z, drag shows as a velocity change towards +Z.
@@ -862,7 +1052,7 @@ mod tilt_tests {
     fn run(p: &AircraftParams, s: &mut FlightState, c: &ActuatorCommands, seconds: f32) {
         let dt = 1.0 / 600.0;
         for _ in 0..(seconds / dt) as usize {
-            step(p, s, c, &Environment::default(), &Flat, &[], dt);
+            step(p, s, c, &Environment::default(), &Flat, &Obstacles::NONE, dt);
         }
     }
 
@@ -985,7 +1175,7 @@ mod hover_tests {
         let dt = 1.0 / 600.0;
         for _ in 0..(seconds / dt) as usize {
             let cmd = hover.command(&s, dt);
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             inspect(&s);
         }
         (p, s)
@@ -1039,7 +1229,7 @@ mod hover_tests {
             cmd.out[MOTOR_RIGHT] = thr;
             cmd.out[TILT_LEFT] = 1.0;
             cmd.out[TILT_RIGHT] = 1.0;
-            step(&p, &mut s, &cmd, &Environment::default(), &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &Environment::default(), &Flat, &Obstacles::NONE, dt);
             if t > total - 20.0 {
                 if y0 == 0.0 {
                     y0 = s.pos.y;
@@ -1112,11 +1302,11 @@ mod rest_tests {
         let c = ActuatorCommands::default();
         let dt = 1.0 / 1200.0;
         for _ in 0..(3.0 / dt) as usize {
-            step(p, &mut s, &c, &Environment::default(), &Flat, &[], dt);
+            step(p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, dt);
         }
         let mut samples = vec![];
         for _ in 0..(5.0 / dt) as usize {
-            step(p, &mut s, &c, &Environment::default(), &Flat, &[], dt);
+            step(p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, dt);
             samples.push(s.specific_force);
         }
         let mean = samples.iter().copied().sum::<Vec3>() / samples.len() as f32;
@@ -1148,7 +1338,7 @@ mod throw_tests {
         let mut s = FlightState::new(&p, &Start { pos: Vec3::ZERO, heading: 0.0 });
         let (cmd, env, dt) = (ActuatorCommands::default(), Environment { wind: Vec3::ZERO }, 1.0 / 1200.0);
         for _ in 0..(3.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
         }
         assert!(s.phase == Phase::Flying && s.on_ground, "it waits on the ground: {:?}", s.phase);
         let ground = s.pos.y;
@@ -1157,7 +1347,7 @@ mod throw_tests {
         let (mut highest, mut launched, mut jump) = (ground, false, 0.0f32);
         let mut last = s.pos;
         for _ in 0..(4.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             jump = jump.max((s.pos - last).length());
             last = s.pos;
             highest = highest.max(s.pos.y);

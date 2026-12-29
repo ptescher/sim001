@@ -59,7 +59,7 @@ pub fn ports() -> Ports {
 
 /// The map pack's metadata (home position etc.), if `name` has been built.
 pub fn pack_meta(name: &str) -> Option<visualization_mappack::PackMeta> {
-    visualization_mappack::PackMeta::read(&repo_root().join("maps").join(name).join("build")).ok()
+    visualization_mappack::PackMeta::read(&visualization_mappack::folders::pack_dir(name)).ok()
 }
 
 /// Repository root (the sim's crate), three levels above this crate (domains/teleoperation/console).
@@ -69,6 +69,15 @@ pub fn repo_root() -> PathBuf {
         return PathBuf::from(home);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// The tactical map of a place: a real place's is in its pack, and the Alpine Valley's is exported
+/// under the resources, so that it is the same folder from cargo, from the launcher and in a bundle.
+pub fn map_dir(root: &Path, map: Option<&str>) -> PathBuf {
+    match map {
+        Some(name) => visualization_mappack::folders::console_dir(name),
+        None => root.join("assets/maps/valley"),
+    }
 }
 
 /// Where the sim's working files go (controls.cfg, flight logs): the checkout, or the user's data folder in an app bundle.
@@ -163,11 +172,7 @@ fn start_native(program: &Path, instance: usize, aircraft: &str, home_loc: Optio
     let container = ports().container(instance);
     let _ = Command::new("docker").args(["rm", "-f", &container]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     // And an ArduPlane of this instance and this checkout left behind by an earlier station that did not get to stop it.
-    let _ = Command::new("pkill")
-        .args(["-f", &simulation_sitl::launch::stale_pattern(&repo_root(), instance)])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    simulation_sitl::launch::stop_leftover(&repo_root(), instance);
     std::thread::sleep(std::time::Duration::from_millis(200));
     let (out, err) = process_log(&logs).map_err(|e| format!("opening the log of ArduPlane {instance}: {e}"))?;
     let mut child = Command::new(program)
@@ -389,31 +394,31 @@ pub fn prepare(opts: &Options, assets: &Path) -> Result<(), String> {
 
     if let Some(name) = &opts.map {
         step(2, total, &format!("map pack for {name}"));
-        if pack_meta(name).is_some() && assets.join("terrain_map.txt").exists() {
-            println!("  maps/{name}/build (present)");
-        } else {
-            // Downloads USGS lidar + NAIP photos + OSM (a few minutes the first time).
-            println!(
-                "  building maps/{name} (USGS 3DEP lidar, NAIP photos, OpenStreetMap): a few minutes the first time"
-            );
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            run(
-                Command::new(cargo)
-                    .args(["run", "--release", "-p", "visualization_mapbuild", "--", name])
-                    .current_dir(&root),
-                "building the map pack",
-            )?;
+        // Downloads USGS lidar + NAIP photos + OSM the first time (a few minutes), unless the
+        // launcher has.
+        let mut build = match std::env::var_os("SIM001_BIN") {
+            Some(bin) => Command::new(PathBuf::from(bin).join(format!("mapbuild{}", std::env::consts::EXE_SUFFIX))),
+            None => {
+                let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+                c.args(["run", "--release", "-p", "visualization_mapbuild", "--"]);
+                c
+            }
+        };
+        let made = run(build.arg(name).arg("--if-changed").current_dir(&root), "building the map pack");
+        if let Err(e) = made {
+            use visualization_mappack::{PackState, folders, pack_state};
+            if pack_state(&root.join("maps"), name, &folders::pack_dir(name)) == PackState::Missing {
+                return Err(e);
+            }
+            println!("  {e}: flying the pack there is");
         }
     } else {
         step(2, total, "terrain map for the tactical display");
-        if assets.join("terrain_map.png").exists() && assets.join("terrain_map.txt").exists() {
-            println!("  {} (present)", assets.display());
-        } else {
-            run(
-                Command::new(sim_binary()).arg("--export-map").arg(assets).current_dir(&root),
-                "exporting the terrain map",
-            )?;
-        }
+        // The sim leaves a map of today's terrain as it is.
+        run(
+            Command::new(sim_binary()).arg("--export-map").arg(assets).arg("--if-changed").current_dir(&root),
+            "exporting the terrain map",
+        )?;
     }
 
     let native = native_arduplane();
@@ -702,6 +707,13 @@ pub fn exit(code: i32) -> ! {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_place_has_its_map_in_one_folder() {
+        let home = Path::new("/home");
+        assert_eq!(map_dir(home, None), home.join("assets/maps/valley"));
+        assert_eq!(map_dir(home, Some("cypress")), visualization_mappack::folders::pack_dir("cypress").join("console"));
+    }
+
     /// Your autopilot talks to the console on tcp:5760. Each computer pilot's is an instance of
     /// its own (so its physics port is 9002 + 10·N), publishes no port, and logs on its own.
     #[test]
@@ -762,116 +774,6 @@ mod tests {
         assert_eq!(text.matches("--- started ").count(), 2, "{text}");
     }
 
-    /// An autopilot that dies (ArduPlane panics now and then as it comes up) is started again,
-    /// and the log says so; one that is running is left alone, and so is the next of another instance.
-    #[test]
-    fn an_autopilot_that_died_is_started_again_and_one_that_runs_is_left_alone() {
-        let dir = std::env::temp_dir().join(format!("sim001-supervise-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut children: Vec<(usize, Child)> =
-            vec![(0, Command::new("true").spawn().unwrap()), (1, Command::new("sleep").arg("30").spawn().unwrap())];
-        let running_pid = children[1].1.id();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let mut respawned = vec![];
-        let said = restart_dead(
-            &mut children,
-            &mut Tries::default(),
-            |_| dir.clone(),
-            |instance| {
-                respawned.push(instance);
-                Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
-            },
-        );
-        assert_eq!(respawned, vec![0]);
-        assert_eq!(said.len(), 1);
-        assert!(said[0].contains("ArduPlane 0") && said[0].contains("exited") && said[0].contains("again"), "{said:?}");
-        assert_eq!(children[1].1.id(), running_pid, "the one that was running is the same one");
-        assert!(children[0].1.try_wait().unwrap().is_none(), "the new one runs");
-        // The log has a line that says it died.
-        let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap_or_default();
-        assert!(log.contains("--- exited"), "{log}");
-        // Nothing dead, nothing done.
-        assert!(
-            restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("nothing is dead"))
-                .is_empty()
-        );
-        for (_, c) in &mut children {
-            let _ = c.kill();
-        }
-    }
-
-    /// ArduPlane that panics does not always exit: it can hang with its panic on screen, and a station
-    /// that waits for its heartbeat waits for ever. A panic in the output since the last start is as
-    /// good as an exit: the autopilot is stopped and started again.
-    #[test]
-    fn an_autopilot_that_panicked_and_hung_is_stopped_and_started_again() {
-        let dir = std::env::temp_dir().join(format!("sim001-panic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("arduplane.log"), "--- started 1 ---\nSetting SIM_SPEEDUP=1.0\nPANIC: Should not be called on invalid location\nRunning: sh dumpstack.sh 1\n").unwrap();
-        let hung = Command::new("sleep").arg("30").spawn().unwrap();
-        let hung_pid = hung.id();
-        let mut children = vec![(0, hung)];
-        let said = restart_dead(
-            &mut children,
-            &mut Tries::default(),
-            |_| dir.clone(),
-            |_| Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string()),
-        );
-        assert_eq!(said.len(), 1);
-        assert!(said[0].contains("panicked") && said[0].contains("again"), "{said:?}");
-        assert_ne!(children[0].1.id(), hung_pid);
-        let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap();
-        assert!(log.contains("--- exited (panicked"), "{log}");
-        // A panic of an earlier start, with a start since, is history.
-        std::fs::write(
-            dir.join("arduplane.log"),
-            "--- started 1 ---\nPANIC: old\n--- exited (killed) ---\n--- started 2 ---\nStarting SITL\n",
-        )
-        .unwrap();
-        assert!(
-            restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("it is fine")).is_empty()
-        );
-        for (_, c) in &mut children {
-            let _ = c.kill();
-        }
-    }
-
-    /// An autopilot that panics at every start is not started for ever: after a few in a row the
-    /// station gives up, says why, and the run can fail at once instead of waiting out its budgets.
-    #[test]
-    fn an_autopilot_that_keeps_panicking_is_given_up_on() {
-        let dir = std::env::temp_dir().join(format!("sim001-giveup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let panics = "--- started 1 ---\nPANIC: Should not be called on invalid location\n";
-        std::fs::write(dir.join("arduplane.log"), panics).unwrap();
-        let mut children = vec![(0, Command::new("sleep").arg("30").spawn().unwrap())];
-        let mut tries = Tries::default();
-        let mut starts = 0;
-        for _ in 0..10 {
-            restart_dead(
-                &mut children,
-                &mut tries,
-                |_| dir.clone(),
-                |_| {
-                    starts += 1;
-                    // The new start panics at once, as the last did.
-                    std::fs::write(dir.join("arduplane.log"), panics).unwrap();
-                    Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
-                },
-            );
-        }
-        assert_eq!(starts, MAX_PANIC_RESTARTS, "started again only so many times");
-        assert!(children.is_empty(), "and then left alone");
-        let why = tries.gave_up();
-        assert!(
-            why.as_deref().is_some_and(|w| w.contains("ArduPlane 0") && w.contains("PANIC") && w.contains("giving up")),
-            "{why:?}"
-        );
-    }
-
     #[test]
     fn each_autopilot_is_a_container_of_its_own() {
         let logs = std::path::Path::new("/logs");
@@ -884,5 +786,125 @@ mod tests {
         assert!(!kestrel.contains(&"-p".to_string()), "nobody connects to it");
         assert!(kestrel.contains(&"INSTANCE=1".to_string()) && kestrel.contains(&"HOME_LOC=1,2,3,4".to_string()));
         assert!(kestrel.contains(&"AIRCRAFT=t1s-vtol".to_string()), "a plane like yours");
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        /// An autopilot that dies (ArduPlane panics now and then as it comes up) is started again,
+        /// and the log says so; one that is running is left alone, and so is the next of another instance.
+        #[test]
+        fn an_autopilot_that_died_is_started_again_and_one_that_runs_is_left_alone() {
+            let dir = std::env::temp_dir().join(format!("sim001-supervise-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut children: Vec<(usize, Child)> =
+                vec![(0, Command::new("true").spawn().unwrap()), (1, Command::new("sleep").arg("30").spawn().unwrap())];
+            let running_pid = children[1].1.id();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut respawned = vec![];
+            let said = restart_dead(
+                &mut children,
+                &mut Tries::default(),
+                |_| dir.clone(),
+                |instance| {
+                    respawned.push(instance);
+                    Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
+                },
+            );
+            assert_eq!(respawned, vec![0]);
+            assert_eq!(said.len(), 1);
+            assert!(
+                said[0].contains("ArduPlane 0") && said[0].contains("exited") && said[0].contains("again"),
+                "{said:?}"
+            );
+            assert_eq!(children[1].1.id(), running_pid, "the one that was running is the same one");
+            assert!(children[0].1.try_wait().unwrap().is_none(), "the new one runs");
+            // The log has a line that says it died.
+            let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap_or_default();
+            assert!(log.contains("--- exited"), "{log}");
+            // Nothing dead, nothing done.
+            assert!(
+                restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("nothing is dead"))
+                    .is_empty()
+            );
+            for (_, c) in &mut children {
+                let _ = c.kill();
+            }
+        }
+
+        /// ArduPlane that panics does not always exit: it can hang with its panic on screen, and a station
+        /// that waits for its heartbeat waits for ever. A panic in the output since the last start is as
+        /// good as an exit: the autopilot is stopped and started again.
+        #[test]
+        fn an_autopilot_that_panicked_and_hung_is_stopped_and_started_again() {
+            let dir = std::env::temp_dir().join(format!("sim001-panic-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("arduplane.log"), "--- started 1 ---\nSetting SIM_SPEEDUP=1.0\nPANIC: Should not be called on invalid location\nRunning: sh dumpstack.sh 1\n").unwrap();
+            let hung = Command::new("sleep").arg("30").spawn().unwrap();
+            let hung_pid = hung.id();
+            let mut children = vec![(0, hung)];
+            let said = restart_dead(
+                &mut children,
+                &mut Tries::default(),
+                |_| dir.clone(),
+                |_| Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string()),
+            );
+            assert_eq!(said.len(), 1);
+            assert!(said[0].contains("panicked") && said[0].contains("again"), "{said:?}");
+            assert_ne!(children[0].1.id(), hung_pid);
+            let log = std::fs::read_to_string(dir.join("arduplane.log")).unwrap();
+            assert!(log.contains("--- exited (panicked"), "{log}");
+            // A panic of an earlier start, with a start since, is history.
+            std::fs::write(
+                dir.join("arduplane.log"),
+                "--- started 1 ---\nPANIC: old\n--- exited (killed) ---\n--- started 2 ---\nStarting SITL\n",
+            )
+            .unwrap();
+            assert!(
+                restart_dead(&mut children, &mut Tries::default(), |_| dir.clone(), |_| panic!("it is fine"))
+                    .is_empty()
+            );
+            for (_, c) in &mut children {
+                let _ = c.kill();
+            }
+        }
+
+        /// An autopilot that panics at every start is not started for ever: after a few in a row the
+        /// station gives up, says why, and the run can fail at once instead of waiting out its budgets.
+        #[test]
+        fn an_autopilot_that_keeps_panicking_is_given_up_on() {
+            let dir = std::env::temp_dir().join(format!("sim001-giveup-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let panics = "--- started 1 ---\nPANIC: Should not be called on invalid location\n";
+            std::fs::write(dir.join("arduplane.log"), panics).unwrap();
+            let mut children = vec![(0, Command::new("sleep").arg("30").spawn().unwrap())];
+            let mut tries = Tries::default();
+            let mut starts = 0;
+            for _ in 0..10 {
+                restart_dead(
+                    &mut children,
+                    &mut tries,
+                    |_| dir.clone(),
+                    |_| {
+                        starts += 1;
+                        // The new start panics at once, as the last did.
+                        std::fs::write(dir.join("arduplane.log"), panics).unwrap();
+                        Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())
+                    },
+                );
+            }
+            assert_eq!(starts, MAX_PANIC_RESTARTS, "started again only so many times");
+            assert!(children.is_empty(), "and then left alone");
+            let why = tries.gave_up();
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("ArduPlane 0") && w.contains("PANIC") && w.contains("giving up")),
+                "{why:?}"
+            );
+        }
     }
 }

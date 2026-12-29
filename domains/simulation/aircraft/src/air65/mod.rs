@@ -3,8 +3,8 @@
 //! Betaflight of its own (the root crate's `betaflight`), so it needs no ArduPilot.
 //!
 //! BETAFPV gives the wheelbase, the 0702 motors and the 31 mm props, and up to about 28 to 37 g of
-//! thrust a motor, depending on its KV and prop. The inertia, the drag, the current and the prop's
-//! torque are estimates.
+//! thrust a motor, depending on its KV and prop. Its load chart gives the current: 4.19 A at 32 g
+//! for the 0702SE II 23000KV. The inertia, the drag and the prop's torque are estimates.
 //!
 //! Outputs, in Betaflight's motor order: 1 rear right, 2 front right, 3 rear left, 4 front left.
 
@@ -18,9 +18,13 @@ pub const MASS: f32 = 0.025;
 pub const ARM: f32 = 0.023;
 pub const MOTOR_Y: f32 = 0.004;
 pub const PROP_RADIUS: f32 = 0.0155;
+/// The outside of a duct, from its motor (m).
+pub const DUCT_RADIUS: f32 = PROP_RADIUS + 0.0022;
 /// The bottom of the ducts and the battery, and the top of the canopy, from the CG (m).
 pub const BOTTOM: f32 = -0.012;
 pub const TOP: f32 = 0.022;
+/// The ducts' upper rims (m).
+const RIM: f32 = 0.0055;
 
 /// (x, z, channel, the prop turns counter-clockwise from above): the props turn in at the front.
 pub const LAYOUT: [(f32, f32, usize, bool); 4] =
@@ -35,7 +39,7 @@ pub fn params() -> AircraftParams {
             // 32 g.
             static_thrust: 0.314,
             pitch_speed: 30.0,
-            max_current: 5.5,
+            max_current: 4.19,
             spool_tau: 0.02,
             disk_area: PI * PROP_RADIUS * PROP_RADIUS,
             channel,
@@ -43,6 +47,8 @@ pub fn params() -> AircraftParams {
             tilt: None,
             lift: true,
             reaction: if ccw { -0.0035 } else { 0.0035 },
+            // A 0.7 g bell 7 mm across, and a 0.2 g prop: an estimate from their sizes.
+            rotor_inertia: 2.0e-8,
             tip_speed: 88.0,
             // An estimate: what the prop needs for this thrust with a thrust coefficient of 0.18,
             // and about 27000 KV * 4 V * 0.7 loaded.
@@ -51,10 +57,10 @@ pub fn params() -> AircraftParams {
             blades: 3,
         })
         .collect();
-    // It rests on the ducts, and lies on its canopy when it is upside down. The ducts guard the
-    // props, so touching the ground is no prop strike.
-    let corner = ARM + PROP_RADIUS;
-    let contacts = [(BOTTOM, corner), (TOP, 0.5 * ARM)]
+    // It rests on the ducts, and lies on its canopy and their upper rims when it is upside down. The
+    // ducts guard the props, so touching the ground is no prop strike.
+    let corner = ARM + DUCT_RADIUS;
+    let contacts = [(BOTTOM, corner), (RIM, corner), (TOP, 0.5 * ARM)]
         .into_iter()
         .flat_map(|(y, r)| [(r, r), (r, -r), (-r, r), (-r, -r)].map(|(x, z)| Vec3::new(x, y, z)))
         .map(|pos| ContactPoint { pos, prop: None })
@@ -71,6 +77,8 @@ pub fn params() -> AircraftParams {
         contacts,
         contact_stiffness: 100.0,
         contact_damping: 0.75,
+        // Light, with guards round the props: an estimate. It falls at 9 m/s, and flies at 12.
+        survives: Some(15.0),
         servo_rate: 0.0,
         battery_cells: 1.0,
         battery_hv: true,
@@ -78,7 +86,9 @@ pub fn params() -> AircraftParams {
         battery_resistance: 0.03,
         start: StartStyle::Ground { rest_height: -BOTTOM },
         flight_controller: false,
+        whoop: true,
         betaflight: Some(Betaflight {
+            name: "air65",
             angle_limit: 60f32.to_radians(),
             rate_centre: 70f32.to_radians(),
             rate_max: 670f32.to_radians(),

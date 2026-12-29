@@ -1,0 +1,8 @@
+[package]
+name = "recreation_tricks"
+version = "0.1.0"
+edition = "2024"
+description = "Recreation domain: aerobatics. A judge that recognises tricks from a plane's motion, the lessons, and the games"
+
+[dependencies]
+glam.workspace = true

@@ -1,0 +1,41 @@
+Feature: Trick lessons
+  Each lesson teaches one trick. For the T1-S, the tricks are the roll, the loop, inverted
+  flight, the Immelmann, the split S and the half Cuban eight. For the Air65 II and the
+  Seeker 3, they are the roll, the back flip, the front flip and the split S.
+
+  The middle of the view tells you what to do next. A small picture under it shows a toy craft
+  that flies the trick: all of it while you get ready, and then only the next step. The two
+  sticks next to the toy show where to hold yours. The white dots are your sticks, and a target
+  becomes green when your stick is on it. In the line-of-sight view, an orange line in the sky
+  also shows the path of the trick.
+
+  Before the takeoff, the game panel lists all the steps. When
+  you complete the trick, you get one to three stars, and the next lesson starts. Three stars
+  mean that you finished the trick on the correct heading and near the correct height. If the
+  trick goes wrong, the lesson starts again from its first step.
+
+  A flight mode that keeps the plane level cannot fly tricks. If you use ANGLE, the view tells
+  you to change to ACRO.
+
+  Expectation: K starts the trick lessons
+    Your plane stays where it is.
+    Given the tricks are off
+    And the game is free flight
+    When the pilot starts the trick lessons
+    Then the tricks are lessons
+    And the tricks flown are 0
+
+  Expectation: A completed trick completes its lesson
+    Given the tricks are lessons
+    And the tricks flown are 0
+    And the plane is flying
+    When the pilot flies a roll
+    Then the tricks flown are 1
+
+  Expectation: Fly into its place to start the lessons
+    Given the tricks are off
+    And the game is free flight
+    And the game places are shown
+    When the pilot flies into the place for the lessons
+    Then the tricks are lessons
+    And the plane is flying

@@ -2,9 +2,10 @@
 
 use super::theme::{FONT, c};
 use gpui::{
-    App, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window, font, point, px, quad,
+    App, Bounds, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, Window, font, point, px, quad,
     transparent_black,
 };
+pub use teleoperation_battlefield::draw::{dashed, fill_poly, polyline};
 
 pub fn pt(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
@@ -19,51 +20,8 @@ pub fn rect(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
     (f(b.origin.x), f(b.origin.y), f(b.size.width), f(b.size.height))
 }
 
-pub fn polyline(window: &mut Window, pts: &[(f32, f32)], width: f32, color: Hsla) {
-    if pts.len() < 2 {
-        return;
-    }
-    let mut b = PathBuilder::stroke(px(width));
-    b.move_to(pt(pts[0].0, pts[0].1));
-    for p in &pts[1..] {
-        b.line_to(pt(p.0, p.1));
-    }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, color);
-    }
-}
-
-pub fn dashed(window: &mut Window, pts: &[(f32, f32)], width: f32, dash: f32, color: Hsla) {
-    if pts.len() < 2 {
-        return;
-    }
-    let mut b = PathBuilder::stroke(px(width)).dash_array(&[px(dash), px(dash * 0.8)]);
-    b.move_to(pt(pts[0].0, pts[0].1));
-    for p in &pts[1..] {
-        b.line_to(pt(p.0, p.1));
-    }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, color);
-    }
-}
-
 pub fn line(window: &mut Window, a: (f32, f32), b: (f32, f32), width: f32, color: Hsla) {
     polyline(window, &[a, b], width, color);
-}
-
-pub fn fill_poly(window: &mut Window, pts: &[(f32, f32)], color: Hsla) {
-    if pts.len() < 3 {
-        return;
-    }
-    let mut b = PathBuilder::fill();
-    b.move_to(pt(pts[0].0, pts[0].1));
-    for p in &pts[1..] {
-        b.line_to(pt(p.0, p.1));
-    }
-    b.close();
-    if let Ok(path) = b.build() {
-        window.paint_path(path, color);
-    }
 }
 
 fn circle_pts(cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
@@ -127,7 +85,7 @@ pub fn text(window: &mut Window, cx: &mut App, s: &str, x: f32, y: f32, size: f3
         Align::Right => x - w,
     };
     let lh = size * 1.25;
-    let _ = shaped.paint(pt(x0, y - lh * 0.5), px(lh), window, cx);
+    let _ = shaped.paint(pt(x0, y - lh * 0.5), px(lh), TextAlign::Left, None, window, cx);
     w
 }
 

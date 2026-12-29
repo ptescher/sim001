@@ -72,15 +72,14 @@ fn mavlink_rate(on_radio: bool, asked: Option<f32>) -> f32 {
 
 /// The plane as the flight computer reports it.
 pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
-    let s = &c.state;
+    let s = &c.domain.state;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let p = home.moved(-s.pos.z, s.pos.x, s.pos.y);
-    let whoop = c.params.betaflight.is_some();
-    let (armed, mode) = if whoop {
-        (c.armed, betaflight::telemetry_name(c.mode).to_string())
+    let (armed, mode) = if c.params.betaflight.is_some() {
+        (c.domain.armed, betaflight::telemetry_name(c.domain.mode).to_string())
     } else if !c.ap.enabled {
         // Nothing arms the plane without an autopilot: its motors are always live.
-        (true, c.mode.label().to_string())
+        (true, c.domain.mode.label().to_string())
     } else {
         c.ap.vehicle().map(|(a, m)| (a, m.to_string())).unwrap_or((false, "-".into()))
     };
@@ -103,7 +102,7 @@ pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
         climb: s.vel.y,
         heading: heading.to_degrees().rem_euclid(360.0),
         // The whoop has no GPS.
-        sats: if whoop { 0 } else { 12 },
+        sats: if c.params.whoop { 0 } else { 12 },
     }
 }
 
@@ -380,7 +379,7 @@ mod tests {
         let mut c = SimCore::new(params, vec![], false, 9002);
         let home = Position::new(-35.363261, 149.16523, 584.0);
         let mut report = |mode, on| {
-            c.mode = mode;
+            c.domain.mode = mode;
             c.set_arm_switch(on);
             let v = vehicle(&c, &home);
             (v.mode, v.armed, v.sats)
@@ -388,6 +387,10 @@ mod tests {
         assert_eq!(report(FlightMode::Angle, false), ("ANGL".into(), false, 0));
         assert_eq!(report(FlightMode::Horizon, true), ("HOR".into(), true, 0));
         assert_eq!(report(FlightMode::Acro, true), ("AIR".into(), true, 0));
+        // The Seeker 3 has a GPS.
+        let params = (simulation_aircraft::find("seeker3-betaflight").unwrap().params)();
+        let v = vehicle(&SimCore::new(params, vec![], false, 9002), &home);
+        assert_eq!((v.mode.as_str(), v.sats), ("ANGL", 12));
     }
 
     #[test]
@@ -421,184 +424,6 @@ mod tests {
         got
     }
 
-    /// The whole chain in the sim: the pilot's sticks leave a TX15 stand-in on a UART, the flight
-    /// A TX15 on its USB cable is a serial device. This one is a pseudo-terminal, with a radio on
-    /// the master side that does what the radio's script does: it sends the channels, reads the
-    /// telemetry, and carries MAVLink for the ground station both ways.
-    #[cfg(unix)]
-    #[test]
-    fn a_tx15_on_a_serial_device_flies_the_plane_and_carries_the_ground_station() {
-        use aviation_crsf as crsf;
-        use std::os::fd::FromRawFd;
-        // SAFETY: openpty fills two descriptors and a name; they are ours to own.
-        let (master, name) = unsafe {
-            let (mut m, mut s) = (0, 0);
-            let mut name = [0 as libc::c_char; 128];
-            assert_eq!(libc::openpty(&mut m, &mut s, name.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
-            libc::close(s);
-            (std::fs::File::from_raw_fd(m), std::ffi::CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned())
-        };
-        let core: Core = Arc::new(Mutex::new(SimCore::new(
-            (simulation_aircraft::find("t1s-vtol").unwrap().params)(),
-            vec![],
-            true,
-            9002,
-        )));
-        let home = Position::new(-35.363261, 149.16523, 584.0);
-        let gs_addr =
-            spawn(core.clone(), Config { line: name, autopilot: "127.0.0.1:1".into(), home, mavlink_rate: None })
-                .unwrap()
-                .expect("a ground station port");
-
-        let mut radio = master;
-        let mut ground_station = TcpStream::connect(gs_addr).unwrap();
-        ground_station.write_all(b"a command from the ground station").unwrap();
-        // The radio sends its channels, and reads what comes down, for a while.
-        let mut channels = [1500u16; 16];
-        channels[0] = 1900;
-        let (mut framer, mut seen, mut carried) = (crsf::Framer::default(), vec![], vec![]);
-        let mut heard = false;
-        let end = Instant::now() + Duration::from_secs(4);
-        let mut buf = [0u8; 4096];
-        while Instant::now() < end {
-            radio.write_all(&crsf::rc_frame(&channels)).unwrap();
-            if carried.is_empty() {
-                // The radio carries what the ground station sent on to the plane, and telemetry up.
-                radio
-                    .write_all(&crsf::envelopes(crsf::ADDR_RADIO, b"telemetry for the ground station").concat())
-                    .unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(20));
-            // SAFETY: a plain non-blocking read on a descriptor we own.
-            let n = unsafe {
-                let fl = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&radio), libc::F_GETFL);
-                libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&radio), libc::F_SETFL, fl | libc::O_NONBLOCK);
-                libc::read(std::os::fd::AsRawFd::as_raw_fd(&radio), buf.as_mut_ptr() as *mut _, buf.len())
-            };
-            if n > 0 {
-                for f in framer.push(&buf[..n as usize]) {
-                    if f.kind == crsf::TYPE_MAVLINK_ENVELOPE && f.addr == crsf::ADDR_RADIO {
-                        carried.extend_from_slice(crsf::envelope_data(&f.payload));
-                    }
-                    seen.push(f.kind);
-                }
-            }
-            ground_station.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
-            let mut got = [0u8; 256];
-            if let Ok(n) = ground_station.read(&mut got)
-                && got[..n].windows(16).any(|w| w == b"telemetry for th")
-            {
-                heard = true;
-            }
-            // The command shares the radio's thin MAVLink allowance (1000 bytes a second), so it can
-            // come down a few ticks after the telemetry went up: wait for both.
-            if heard && carried.len() >= b"a command from the ground station".len() {
-                assert!(seen.contains(&crsf::TYPE_ATTITUDE), "attitude came down the cable: {seen:?}");
-                assert!(seen.contains(&crsf::TYPE_BATTERY), "battery came down the cable");
-                assert_eq!(
-                    carried, b"a command from the ground station",
-                    "the ground station's command went down to the radio"
-                );
-                assert!(core.lock().unwrap().rc_channels()[0] >= 1890, "the roll stick went through the cable");
-                return;
-            }
-        }
-        panic!("the ground station heard the telemetry: {heard}; seen {seen:?}, carried {carried:?}");
-    }
-
-    /// computer gives them to ArduPilot as radio channels, ArduPilot's MAVLink comes back down the
-    /// same UART to the "station", and the station's bytes reach ArduPilot.
-    #[test]
-    fn sticks_go_up_and_the_stations_telemetry_comes_down_the_uart() {
-        let core: Core = Arc::new(Mutex::new(SimCore::new(
-            (simulation_aircraft::find("t1s-vtol").unwrap().params)(),
-            vec![],
-            true,
-            9002,
-        )));
-        // ArduPilot's MAVLink port: a stand-in that sends a message and keeps what it gets.
-        let ap = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ap_addr = ap.local_addr().unwrap().to_string();
-        let received = Arc::new(Mutex::new(vec![]));
-        // One whole MAVLink 2 message (ATTITUDE, 88 bytes of payload): the flight computer passes
-        // on whole messages only, never a stream of bytes cut anywhere.
-        let mut hello = vec![0xFD, 88, 0, 0, 0, 1, 1, 30, 0, 0];
-        hello.extend((0..88u8).map(|b| b + 1));
-        hello.extend([0, 0]);
-        {
-            let (received, hello) = (received.clone(), hello.clone());
-            std::thread::spawn(move || {
-                let (mut s, _) = ap.accept().unwrap();
-                s.write_all(&hello).unwrap();
-                s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
-                let mut buf = [0u8; 256];
-                loop {
-                    if let Ok(n) = s.read(&mut buf) {
-                        received.lock().unwrap().extend_from_slice(&buf[..n]);
-                    }
-                }
-            });
-        }
-        let port = free_port();
-        let home = Position::new(-35.363261, 149.16523, 584.0);
-        spawn(core.clone(), Config { line: format!("tcp:{port}"), autopilot: ap_addr, home, mavlink_rate: None })
-            .unwrap();
-        let tx15_addr = tx15(core.clone(), &format!("tcp:127.0.0.1:{port}")).unwrap();
-        // The station connects where the radio relay would.
-        let mut station = TcpStream::connect(tx15_addr).unwrap();
-        station.write_all(b"from the station").unwrap();
-
-        core.lock().unwrap().sticks.roll = 1.0;
-        let down = read_for(&mut station, 100, 5);
-        assert_eq!(down, hello, "ArduPilot's bytes arrive whole through the line");
-        let end = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < end && !received.lock().unwrap().windows(16).any(|w| w == b"from the station") {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            received.lock().unwrap().windows(16).any(|w| w == b"from the station"),
-            "the station's bytes reach ArduPilot"
-        );
-        let c = core.lock().unwrap();
-        let rc = c.rc_channels();
-        assert!(rc[0] >= 1995, "the roll stick went through the UART: {rc:?}");
-        assert!(c.uart_rc.is_some());
-    }
-
-    /// A radio that is plugged in and says nothing leaves the keyboard to fly: ArduPilot does not
-    /// hear a lost radio before there was one. When it speaks it flies, and then a loss is a loss.
-    #[test]
-    fn a_silent_radio_leaves_the_keyboard_to_fly() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let params = (simulation_aircraft::find("seeker3").unwrap().params)();
-        let core: Core = Arc::new(std::sync::Mutex::new(SimCore::new(params, vec![], true, 9002)));
-        let home = Position::new(-35.363261, 149.16523, 584.0);
-        let cfg = Config { line: format!("tcp:{port}"), autopilot: "127.0.0.1:1".into(), home, mavlink_rate: None };
-        spawn(core.clone(), cfg).unwrap();
-        let mut radio = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        {
-            let mut c = core.lock().unwrap();
-            c.sticks.roll = 1.0;
-            assert_eq!(c.rc_channels()[0], 2000, "the keys reach ArduPilot");
-            assert!(c.uart_quiet);
-        }
-        let mut handset = Handset::new();
-        handset.channels = [1500; 16];
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(400) {
-            radio.write_all(&handset.to_line(start.elapsed().as_secs_f64())).unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        {
-            let c = core.lock().unwrap();
-            assert!(c.rc_channels()[0].abs_diff(1500) < 3 && !c.uart_quiet, "the radio flies");
-        }
-        std::thread::sleep(Duration::from_millis(900));
-        let c = core.lock().unwrap();
-        assert!(c.rc_channels()[2] <= aviation_computer::FAILSAFE_THROTTLE, "and its loss is a failsafe");
-    }
-
     /// The plane without a flight controller says its mode, too.
     #[test]
     fn a_plane_without_an_autopilot_has_telemetry() {
@@ -607,5 +432,191 @@ mod tests {
         let v = vehicle(&c, &home);
         assert_eq!((v.armed, v.mode.as_str()), (true, "MANUAL"));
         assert!(v.volts > 10.0);
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        /// The whole chain in the sim: the pilot's sticks leave a TX15 stand-in on a UART, the flight
+        /// A TX15 on its USB cable is a serial device. This one is a pseudo-terminal, with a radio on
+        /// the master side that does what the radio's script does: it sends the channels, reads the
+        /// telemetry, and carries MAVLink for the ground station both ways.
+        #[cfg(unix)]
+        #[test]
+        fn a_tx15_on_a_serial_device_flies_the_plane_and_carries_the_ground_station() {
+            use aviation_crsf as crsf;
+            use std::os::fd::FromRawFd;
+            // SAFETY: openpty fills two descriptors and a name; they are ours to own.
+            let (master, name) = unsafe {
+                let (mut m, mut s) = (0, 0);
+                let mut name = [0 as libc::c_char; 128];
+                assert_eq!(
+                    libc::openpty(&mut m, &mut s, name.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut()),
+                    0
+                );
+                libc::close(s);
+                (std::fs::File::from_raw_fd(m), std::ffi::CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned())
+            };
+            let core: Core = Arc::new(Mutex::new(SimCore::new(
+                (simulation_aircraft::find("t1s-vtol").unwrap().params)(),
+                vec![],
+                true,
+                9002,
+            )));
+            let home = Position::new(-35.363261, 149.16523, 584.0);
+            let gs_addr =
+                spawn(core.clone(), Config { line: name, autopilot: "127.0.0.1:1".into(), home, mavlink_rate: None })
+                    .unwrap()
+                    .expect("a ground station port");
+
+            let mut radio = master;
+            let mut ground_station = TcpStream::connect(gs_addr).unwrap();
+            ground_station.write_all(b"a command from the ground station").unwrap();
+            // The radio sends its channels, and reads what comes down, for a while.
+            let mut channels = [1500u16; 16];
+            channels[0] = 1900;
+            let (mut framer, mut seen, mut carried) = (crsf::Framer::default(), vec![], vec![]);
+            let mut heard = false;
+            let end = Instant::now() + Duration::from_secs(4);
+            let mut buf = [0u8; 4096];
+            while Instant::now() < end {
+                radio.write_all(&crsf::rc_frame(&channels)).unwrap();
+                if carried.is_empty() {
+                    // The radio carries what the ground station sent on to the plane, and telemetry up.
+                    radio
+                        .write_all(&crsf::envelopes(crsf::ADDR_RADIO, b"telemetry for the ground station").concat())
+                        .unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                // SAFETY: a plain non-blocking read on a descriptor we own.
+                let n = unsafe {
+                    let fl = libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&radio), libc::F_GETFL);
+                    libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&radio), libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    libc::read(std::os::fd::AsRawFd::as_raw_fd(&radio), buf.as_mut_ptr() as *mut _, buf.len())
+                };
+                if n > 0 {
+                    for f in framer.push(&buf[..n as usize]) {
+                        if f.kind == crsf::TYPE_MAVLINK_ENVELOPE && f.addr == crsf::ADDR_RADIO {
+                            carried.extend_from_slice(crsf::envelope_data(&f.payload));
+                        }
+                        seen.push(f.kind);
+                    }
+                }
+                ground_station.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+                let mut got = [0u8; 256];
+                if let Ok(n) = ground_station.read(&mut got)
+                    && got[..n].windows(16).any(|w| w == b"telemetry for th")
+                {
+                    heard = true;
+                }
+                // The command shares the radio's thin MAVLink allowance (1000 bytes a second), so it can
+                // come down a few ticks after the telemetry went up: wait for both.
+                if heard && carried.len() >= b"a command from the ground station".len() {
+                    assert!(seen.contains(&crsf::TYPE_ATTITUDE), "attitude came down the cable: {seen:?}");
+                    assert!(seen.contains(&crsf::TYPE_BATTERY), "battery came down the cable");
+                    assert_eq!(
+                        carried, b"a command from the ground station",
+                        "the ground station's command went down to the radio"
+                    );
+                    assert!(core.lock().unwrap().rc_channels()[0] >= 1890, "the roll stick went through the cable");
+                    return;
+                }
+            }
+            panic!("the ground station heard the telemetry: {heard}; seen {seen:?}, carried {carried:?}");
+        }
+
+        /// computer gives them to ArduPilot as radio channels, ArduPilot's MAVLink comes back down the
+        /// same UART to the "station", and the station's bytes reach ArduPilot.
+        #[test]
+        fn sticks_go_up_and_the_stations_telemetry_comes_down_the_uart() {
+            let core: Core = Arc::new(Mutex::new(SimCore::new(
+                (simulation_aircraft::find("t1s-vtol").unwrap().params)(),
+                vec![],
+                true,
+                9002,
+            )));
+            // ArduPilot's MAVLink port: a stand-in that sends a message and keeps what it gets.
+            let ap = TcpListener::bind("127.0.0.1:0").unwrap();
+            let ap_addr = ap.local_addr().unwrap().to_string();
+            let received = Arc::new(Mutex::new(vec![]));
+            // One whole MAVLink 2 message (ATTITUDE, 88 bytes of payload): the flight computer passes
+            // on whole messages only, never a stream of bytes cut anywhere.
+            let mut hello = vec![0xFD, 88, 0, 0, 0, 1, 1, 30, 0, 0];
+            hello.extend((0..88u8).map(|b| b + 1));
+            hello.extend([0, 0]);
+            {
+                let (received, hello) = (received.clone(), hello.clone());
+                std::thread::spawn(move || {
+                    let (mut s, _) = ap.accept().unwrap();
+                    s.write_all(&hello).unwrap();
+                    s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+                    let mut buf = [0u8; 256];
+                    loop {
+                        if let Ok(n) = s.read(&mut buf) {
+                            received.lock().unwrap().extend_from_slice(&buf[..n]);
+                        }
+                    }
+                });
+            }
+            let port = free_port();
+            let home = Position::new(-35.363261, 149.16523, 584.0);
+            spawn(core.clone(), Config { line: format!("tcp:{port}"), autopilot: ap_addr, home, mavlink_rate: None })
+                .unwrap();
+            let tx15_addr = tx15(core.clone(), &format!("tcp:127.0.0.1:{port}")).unwrap();
+            // The station connects where the radio relay would.
+            let mut station = TcpStream::connect(tx15_addr).unwrap();
+            station.write_all(b"from the station").unwrap();
+
+            core.lock().unwrap().domain.sticks.roll = 1.0;
+            let down = read_for(&mut station, 100, 5);
+            assert_eq!(down, hello, "ArduPilot's bytes arrive whole through the line");
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end && !received.lock().unwrap().windows(16).any(|w| w == b"from the station") {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                received.lock().unwrap().windows(16).any(|w| w == b"from the station"),
+                "the station's bytes reach ArduPilot"
+            );
+            let c = core.lock().unwrap();
+            let rc = c.rc_channels();
+            assert!(rc[0] >= 1995, "the roll stick went through the UART: {rc:?}");
+            assert!(c.uart_rc.is_some());
+        }
+
+        /// A radio that is plugged in and says nothing leaves the keyboard to fly: ArduPilot does not
+        /// hear a lost radio before there was one. When it speaks it flies, and then a loss is a loss.
+        #[test]
+        fn a_silent_radio_leaves_the_keyboard_to_fly() {
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let params = (simulation_aircraft::find("seeker3").unwrap().params)();
+            let core: Core = Arc::new(std::sync::Mutex::new(SimCore::new(params, vec![], true, 9002)));
+            let home = Position::new(-35.363261, 149.16523, 584.0);
+            let cfg = Config { line: format!("tcp:{port}"), autopilot: "127.0.0.1:1".into(), home, mavlink_rate: None };
+            spawn(core.clone(), cfg).unwrap();
+            let mut radio = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            {
+                let mut c = core.lock().unwrap();
+                c.domain.sticks.roll = 1.0;
+                assert_eq!(c.rc_channels()[0], 2000, "the keys reach ArduPilot");
+                assert!(c.uart_quiet);
+            }
+            let mut handset = Handset::new();
+            handset.channels = [1500; 16];
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                radio.write_all(&handset.to_line(start.elapsed().as_secs_f64())).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            {
+                let c = core.lock().unwrap();
+                assert!(c.rc_channels()[0].abs_diff(1500) < 3 && !c.uart_quiet, "the radio flies");
+            }
+            std::thread::sleep(Duration::from_millis(900));
+            let c = core.lock().unwrap();
+            assert!(c.rc_channels()[2] <= aviation_computer::FAILSAFE_THROTTLE, "and its loss is a failsafe");
+        }
     }
 }

@@ -45,6 +45,11 @@ pub const AIRCRAFT: &[Aircraft] = &[
     Aircraft { id: "t1s-ranger", title: "HEEWING T1-S Ranger", params: t1s_ranger::params },
     Aircraft { id: "t2-cruza", title: "HEEWING T2 Cruza VTOL", params: t2_cruza::params },
     Aircraft { id: "seeker3", title: "DeepSpace Seeker 3", params: seeker3::params },
+    Aircraft {
+        id: "seeker3-betaflight",
+        title: "DeepSpace Seeker 3 on Betaflight",
+        params: seeker3::betaflight_params,
+    },
     Aircraft { id: "air65", title: "BETAFPV Air65 II", params: air65::params },
 ];
 
@@ -208,6 +213,10 @@ pub struct MotorSpec {
     /// Reaction torque on the airframe about the thrust axis, per newton of thrust (m): the
     /// sign is the direction (right-hand rule about `dir`), 0 for none.
     pub reaction: f32,
+    /// The moment of inertia of what turns: the prop and the bell (kg m²). As it speeds up, the
+    /// airframe is pushed the other way: most of a small quad's quick answer to the yaw stick.
+    /// 0 leaves it out.
+    pub rotor_inertia: f32,
     /// Blade tip speed at full throttle (m/s): how fast the rotor turns, for the force it
     /// makes in sideways flow.
     pub tip_speed: f32,
@@ -221,13 +230,16 @@ pub struct MotorSpec {
 #[derive(Clone, Copy, Debug)]
 pub struct ContactPoint {
     pub pos: Vec3,
-    /// A propeller tip: touching the ground with this motor spinning is a prop strike.
+    /// A propeller tip: touching the ground with this motor spinning is a prop strike. On an
+    /// aircraft that [`survives`](AircraftParams::survives) a hit, the ground only slows the prop.
     pub prop: Option<usize>,
 }
 
 /// The settings of a small quadcopter's Betaflight flight controller, which the sim runs itself.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Betaflight {
+    /// Its settings are `betaflight/<name>.txt`, and the pilot's own `betaflight-<name>.txt`.
+    pub name: &'static str,
     /// The lean at full stick in ANGLE (rad).
     pub angle_limit: f32,
     /// The turn rate per stick round the centre, and at full stick (rad/s): yaw always, and roll
@@ -258,6 +270,9 @@ pub struct AircraftParams {
     /// the mass: too stiff for a light plane, and it shakes itself off the ground.
     pub contact_stiffness: f32,
     pub contact_damping: f32,
+    /// A hit slower than this (m/s) does not break it, whatever it hits: it bounces off, and can fly
+    /// on or be turned over. `None`: an airframe that breaks much sooner (see the physics).
+    pub survives: Option<f32>,
     pub servo_rate: f32,
     pub battery_cells: f32,
     /// High-voltage LiPo cells (LiHV): 4.35 V full instead of 4.2 V.
@@ -268,6 +283,8 @@ pub struct AircraftParams {
     /// The plane carries a flight controller that ArduPilot runs on. Without one there is only a receiver and ESCs: no
     /// ArduPilot, no telemetry, no self-levelling modes, just the sticks moving the surfaces.
     pub flight_controller: bool,
+    /// It is a tiny ducted whoop: the view draws it and sits close to it, and a breeze would carry it away.
+    pub whoop: bool,
     /// The plane is a quadcopter on Betaflight, which the sim runs itself (no ArduPilot).
     pub betaflight: Option<Betaflight>,
     /// The ArduPilot modes on the radio's mode switch, in the order of FLTMODE1 to FLTMODE6 (and

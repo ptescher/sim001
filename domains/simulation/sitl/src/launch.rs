@@ -94,6 +94,17 @@ pub fn stale_pattern(root: &Path, n: usize) -> String {
     format!("arduplane --model JSON:.* --defaults {esc}/.ardupilot/.* -I{n}$")
 }
 
+/// Stops a native ArduPlane of instance `n` that an earlier run of the checkout `root` left behind. With
+/// SIGKILL: on a SIGTERM ArduPlane only sets a flag for its main loop, which it never gets back to
+/// while it waits for the physics of a sim that is gone.
+pub fn stop_leftover(root: &Path, n: usize) {
+    let _ = Command::new("pkill")
+        .args(["-KILL", "-f", &stale_pattern(root, n)])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// The `docker run` arguments of the station's image for `aircraft`.
 pub fn docker_args(aircraft: &str) -> Vec<String> {
     let a = |s: &str| s.to_string();
@@ -376,5 +387,56 @@ mod tests {
             format!("arduplane {}", native_instance_args(Path::new("/work/a.b"), "t1s-vtol", 2, HOME, 1.0).join(" "));
         let re_ok = line.contains("/work/a.b/.ardupilot/") && line.ends_with("-I2");
         assert!(re_ok, "{line}");
+    }
+
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        /// An ArduPlane whose sim is gone waits for its physics for ever and never acts on a SIGTERM, so
+        /// it kept its MAVLink port and the next station's ArduPlane could not start. It is stopped all
+        /// the same, and another checkout's is left alone.
+        #[cfg(unix)]
+        #[test]
+        fn a_leftover_that_ignores_sigterm_is_stopped() {
+            use std::io::BufRead;
+            let dir = std::env::temp_dir().join(format!("sim001-leftover-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let start = |checkout: &str| {
+                let root = dir.join(checkout);
+                std::fs::create_dir_all(&root).unwrap();
+                let program = root.join("arduplane");
+                std::fs::write(&program, "trap '' TERM\necho ready\nwhile :; do sleep 0.1; done\n").unwrap();
+                let mut child = Command::new("sh")
+                    .arg(&program)
+                    .args(native_instance_args(&root, "t1s-vtol", 2, HOME, 1.0))
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+                assert_eq!(line, "ready\n");
+                (root, child)
+            };
+            let (root, mut ours) = start("ours");
+            let (_, mut other) = start("other");
+
+            stop_leftover(&root, 2);
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut stopped = false;
+            while !stopped && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                stopped = ours.try_wait().unwrap().is_some();
+            }
+            let other_runs = other.try_wait().unwrap().is_none();
+            for c in [&mut ours, &mut other] {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(stopped, "the leftover still runs");
+            assert!(other_runs, "another checkout's ArduPlane was stopped");
+        }
     }
 }

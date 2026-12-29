@@ -13,7 +13,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | Space | Throw the plane |
 | R | Pick the plane up again |
 | V | Fit a fresh battery |
-| M | Flight mode: MANUAL, ANGLE (self-levelling), ACRO (rate). On the Air65 II without a radio: ANGLE, HORIZON, ACRO |
+| M | Flight mode: MANUAL, ANGLE (self-levelling), ACRO (rate). On the Air65 II and the Seeker 3 on Betaflight, without a radio: ANGLE, HORIZON, ACRO |
 | L | Low and high rates |
 | X | Differential thrust on and off |
 | C | Camera: line of sight, chase, FPV |
@@ -26,9 +26,13 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | F2 | Radio calibration |
 | F3 | Raw controller axes |
 | F4 | Radio and gamepad profile |
+| F8 | The readings of the sim in the FPV view, on and off (only with the real Betaflight) |
 | F11 | Full screen |
 | G / T | Start a pylon race or a game of tag. The same key stops it. |
-| B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II without a radio, B arms and disarms. |
+| K | [[Trick lessons]], then the games CALL-OUTS and FREESTYLE, then off |
+| I | Show and hide the [[game places]], the balloons that start the games |
+| B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II and the Seeker 3 on Betaflight, without a radio, B arms and disarms. |
+| F | Turtle mode of the Air65 II and the Seeker 3 on Betaflight, without a radio |
 | J | Station: change between ArduPilot and Direct control |
 | Esc | Close help, the controller overlay or the calibration wizard |
 | Cmd+Q | Quit |
@@ -51,6 +55,7 @@ On macOS the sim reads the controller directly over USB or Bluetooth. It uses Mo
 | L / R | ArduPilot arm, ArduPilot mode |
 | HOME | Controller layout overlay |
 | D-pad up | Auto-zoom in the line-of-sight view |
+| D-pad right | Turtle mode of a quadcopter on Betaflight |
 
 ## RadioMaster TX15
 
@@ -74,7 +79,7 @@ The *SIM001FC* widget does the work on the radio. A radio without it on the mode
 2. On the radio, set *USB Serial (VCP)* to *LUA* in the hardware settings.
 3. Do this for each model that you fly: open *Screen setup*, and choose *SIM001FC* for a zone of a main view.
 4. Plug the radio in, and choose the serial port (*VCP*) when EdgeTX asks.
-5. In the launcher, *TX15 ON SERIAL* is on. Press LAUNCH.
+5. In the launcher, click READY at the top of the window. *TX15 ON SERIAL* is on. Click LAUNCH.
 
 The second line of the HUD says *Radio on its serial line* when the sticks arrive. If the radio sends no sticks, the HUD says so, and the keyboard flies until it does. When the radio has sent its sticks and then stops, the autopilot sees a lost radio, as in the air.
 
@@ -88,10 +93,26 @@ The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the mo
 | --- | --- | --- |
 | CH5 (AUX1) | SA | Arms the whoop from 1700 to 2100 µs. The throttle must be closed. |
 | CH6 (AUX2) | SB | ANGLE from 900 to 1300 µs, HORIZON from 1300 to 1700 µs, and ACRO above 1700 µs |
-| CH7 (AUX3) | SC | Nothing in the sim (turtle mode on the real whoop) |
+| CH7 (AUX3) | SC | Turtle mode from 1700 to 2100 µs, when you arm the whoop: see [[Turning the whoop over after a crash]] |
 | CH8 (AUX4) | SD | The beeper from 1700 to 2100 µs: the HUD shows BEEPER |
 
-The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6` or `radio.ch8` of `controls.cfg`.
+#### Limit the throttle with S1
+
+The whoop has much more power than it needs indoors. In our *Air65 II* model, the knob S1 limits the throttle, for the sim and for the real whoop:
+
+| S1 | Full throttle gives | The whoop hovers at approximately |
+| --- | --- | --- |
+| All the way down | 50 % | 80 % of the stick |
+| In the centre | 75 % | 53 % of the stick |
+| All the way up | 100 % | 40 % of the stick |
+
+Set S1 before you arm. It also works in flight, and then the power changes as you turn it. The closed throttle is always 0 %, so the whoop arms at each position of S1. Do not also set a throttle limit in Betaflight: the two limits multiply.
+
+#### Turtle mode on the real whoop
+
+In turtle mode the motors stop by themselves when the whoop is over. The simulated Betaflight has `crashflip_rate = 30` for this. Betaflight has 0 if you do not change it: the motors then push for as long as the stick is out, and the whoop can go on round to its back. To get the same on your real whoop, enter `set crashflip_rate = 30` and `save` in the CLI of Betaflight Configurator.
+
+The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6`, `radio.ch7` or `radio.ch8` of `controls.cfg`.
 
 The sim starts in the view from the pilot box. Press C twice for the FPV view. If you gave P2 to the view, you can turn it all the way up instead. P2 changes the view only when you turn it.
 
@@ -119,13 +140,27 @@ Before you fly, lean the right stick forward with the whoop on the ground. The d
 The sim can fly the Air65 II with the real Betaflight (2026.12.2), as a program on your computer. Then the arming rules, the modes, the PID loop and the rates are Betaflight's own. The motors, the battery and the air are the sim's.
 
 1. In the folder of the repository, run `betaflight/build_native.sh` once. It takes about a minute.
-2. Start the launcher and choose the Air65 II. The line above LAUNCH says *Betaflight built*. Press LAUNCH.
+2. Start the launcher and choose the Air65 II. The READY step says *Betaflight built*. Click LAUNCH.
 
 The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the middle of the screen gives Betaflight's reason. With Betaflight you cannot rewind the flight, and the high and low rates of the sim do nothing.
 
 **Use the settings of your own whoop.** Connect the real whoop to Betaflight Configurator, open the *CLI* tab, enter `diff all`, and save the text as `betaflight-air65.txt`. Put the file in the folder of the repository, or for the app in `~/Library/Application Support/SIM001`. The sim takes the PIDs, the filters, the rates and the switches from it when it starts. It leaves out what belongs to the real board, such as pins, ports and the motor protocol.
 
 **Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
+
+**What the goggles show.** In the FPV view you see what the pilot of the real quadcopter sees: the OSD that Betaflight draws. It shows the name, the flight mode, the throttle, the voltage, the current, the used capacity and the flight timer. The voltage and the current are those of the simulated battery. The readings of the sim and the two stick boxes go away. Press F8 to show them again.
+
+- If you use the settings of your own whoop, the OSD has the layout of your whoop.
+- To use the letters of your real OSD, put a font file of Betaflight Configurator, with the name `betaflight.mcm`, in the same folder as `betaflight-air65.txt`.
+- If you built Betaflight before the sim had the OSD, run `betaflight/build_native.sh` again. Until then, the FPV view shows the readings of the sim.
+
+### The Seeker 3 and Betaflight
+
+The Seeker 3 uses the same build of Betaflight. In the launcher, choose *SEEKER 3 (BETAFLIGHT)*. Its settings are the tune and the rates of the factory, with the switches of the Air65 II. Thus one radio setup flies the two.
+
+- For the settings of your own Seeker 3, save its `diff all` as `betaflight-seeker3.txt`, in the same folder as `betaflight-air65.txt`. If your drone has other switches, the sim then uses them.
+- The sim ignores `yaw_motors_reversed`. The propellers of the simulated Seeker 3 turn out at the front, as from the factory.
+- The radio gets the position from the GPS, but Betaflight does not. GPS Rescue does not work in the sim.
 
 To fly the VTOL with the radio, see [[Setting up the TX15]] and [[Flying with a radio]].
 
@@ -140,16 +175,17 @@ There is one model for each aircraft, in `domains/teleoperation/edgetx/MODELS`:
 | Seeker 3 | `seeker3.yml` | SE | QHOVER, QLOITER, GUIDED, AUTO, QRTL, QLAND |
 | T1S Ranger | `t1s-ranger.yml` | SE | MANUAL, FBWA, CRUISE, AUTO, RTL, LOITER |
 | Air65 II | `air65.yml` | SA | None. CH6 is the mode. |
+| Seeker 3 BF | `seeker3-betaflight.yml` | SA | None. SB (CH6) is the mode. |
 
 Each model has these screens and alerts:
 
-- The first view shows the battery and the time armed. The Air65 II also shows the flight mode. The top bar shows the link quality (RQly).
+- The first view shows the battery and the time armed. The Air65 II and the Seeker 3 BF also show the flight mode. The top bar shows the link quality (RQly).
 - The last view is the *SIM001FC* widget, which connects the radio to the sim on the serial line. The planes have a view of the channels before it.
 - While the aircraft is armed, the radio says *low battery* below 3.5 V a cell, and *critical low battery* below 3.3 V. It warns when the link quality is below 70 %.
 
-The *Air65 II* model is for a beginner: it locks CH6 in ANGLE, the rates are 70 %, and the throttle stops at 80 %. To use SB for the mode, open *Mixes*, and set the source of CH6 to SB and its weight to 100.
+In the *Air65 II* and *Seeker 3 BF* models, SB is the mode: up is ANGLE, the middle is HORIZON and down is ACRO. ACRO does not make the aircraft level. The radio warns you when you choose the model and SA, SB or SC is not up, so you start disarmed and in ANGLE.
 
-If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. If your model has another name, add `--as "Air65 II=My whoop"`.
+If the card already has a model with the same name, the program keeps its sticks, switches, rates and trims, and replaces only its screens, timers, alerts, special functions and sensors. The old file goes to `BACKUP/MODELS` on the card. The program tells you when the sticks or switches of your model differ from ours. To get all of our model, add `--replace "Air65 II"`: you then lose your own switches, rates and trims in that model. If your model has another name, add `--as "Air65 II=My whoop"`.
 
 You can also copy a model by hand. EdgeTX lists only the files named `model` and a number, so give the copy a name that is free, for example `model7.yml`.
 

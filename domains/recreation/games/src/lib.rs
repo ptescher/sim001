@@ -22,7 +22,7 @@ use recreation_pilot::{ACE, CLUB, Fbwa, Path, Pilot, ROOKIE, Skill};
 use recreation_racing::{Course, Race};
 use recreation_tag::{Plane, Rules, Tag};
 use simulation_aircraft::{AircraftParams, t1s_ranger};
-use simulation_physics::{self as physics, Environment, FlightState, Obstacle, Phase, Start, Terrain};
+use simulation_physics::{self as physics, Environment, FlightState, Obstacles, Phase, Start, Terrain};
 
 /// From the start of a game to GO (s).
 pub const COUNTDOWN: f32 = 5.0;
@@ -134,7 +134,7 @@ pub enum Referee {
 /// The world the planes fly in.
 pub struct Surroundings<'a> {
     pub ground: &'a dyn Terrain,
-    pub obstacles: &'a [Obstacle],
+    pub obstacles: &'a Obstacles,
     /// The wind at a point and time (world frame, m/s).
     pub wind: &'a dyn Fn(Vec3, f64) -> Vec3,
 }
@@ -296,6 +296,8 @@ pub struct Session {
     time: f32,
     /// Your plane has been in the air since GO.
     you_flew: bool,
+    /// You were flying when it started (see `Session::in_the_air`).
+    air_start: bool,
     /// A computer chaser goes for you (player 0) whenever it can tag you, whatever else is near.
     /// Off in a game; the acceptance tests turn it on to be tagged without waiting for the
     /// chaser to choose you.
@@ -352,6 +354,7 @@ impl Session {
             params,
             time: 0.0,
             you_flew: false,
+            air_start: false,
             autopilots: None,
             chase_you: false,
             you_now: (field.pilot, Vec3::ZERO, false),
@@ -435,9 +438,17 @@ impl Session {
         self
     }
 
-    /// Whether a plane may be thrown now: not during the countdown.
+    /// A game that you start as you fly: the countdown runs at once, and you fly on through it.
+    pub fn in_the_air(mut self) -> Session {
+        self.air_start = true;
+        self.clock = Clock::CountingDown { left: COUNTDOWN };
+        self
+    }
+
+    /// Whether a plane may be thrown (or its autopilot armed) now: not during the countdown, unless
+    /// you were flying when it began.
     pub fn may_launch(&self) -> bool {
-        !matches!(self.clock, Clock::CountingDown { .. })
+        self.air_start || !matches!(self.clock, Clock::CountingDown { .. })
     }
 
     /// Seconds since GO (negative before it).
@@ -449,7 +460,8 @@ impl Session {
     pub fn step(&mut self, you: &FlightState, world: &Surroundings, dt: f32) {
         let airborne = |s: &FlightState| matches!(s.phase, Phase::Launching | Phase::Flying) && s.carry.is_none();
         if self.clock == Clock::Waiting {
-            if !airborne(you) {
+            // (A quadcopter stands on the ground before it takes off, and is not in the air.)
+            if !airborne(you) || you.on_ground {
                 return;
             }
             self.clock = Clock::CountingDown { left: COUNTDOWN };
@@ -882,14 +894,14 @@ mod tests {
         mut done: impl FnMut(&Session, &FlightState) -> bool,
     ) -> f32 {
         let p = t1s_ranger::params();
-        let world = Surroundings { ground: &Flat, obstacles: &[], wind: &calm };
+        let world = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &calm };
         let mut t = 0.0;
         while t < seconds {
             if let Some(c) = fly(game, you) {
                 if you.phase == Phase::Held && game.may_launch() {
                     you.launch();
                 }
-                physics::step(&p, you, &c.mix(), &Environment::default(), &Flat, &[], DT);
+                physics::step(&p, you, &c.mix(), &Environment::default(), &Flat, &Obstacles::NONE, DT);
             }
             game.step(you, &world, DT);
             t += DT;
@@ -969,7 +981,7 @@ mod tests {
         let p = t1s_ranger::params();
         let mut game = Session::race(field());
         let you = FlightState::new(&p, &Start { pos: Vec3::new(-0.5, 0.0, -0.6), heading: 0.0 });
-        let world = Surroundings { ground: &Flat, obstacles: &[], wind: &breeze };
+        let world = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &breeze };
         for _ in 0..(300.0 / DT) as usize {
             game.step(&you, &world, DT);
             if (1..4).all(|i| game.race_ref().unwrap().racers[i].status != Status::Racing) {
@@ -1163,7 +1175,7 @@ mod tests {
             let (_, mut you) = your_plane();
             let mut stand_in = StandIn::default();
             game.tag_ref_mut().unwrap().it = chaser;
-            let world = Surroundings { ground: &Flat, obstacles: &[], wind: &breeze };
+            let world = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &breeze };
             let mut t = 0.0;
             while t < COUNTDOWN + 120.0 && game.chaser() != Some(0) {
                 let c = stand_in.fly(&game, &you, Errand::Loiter, &Flat, DT);
@@ -1171,7 +1183,7 @@ mod tests {
                     you.launch();
                 }
                 let wind = breeze(you.pos, you.time);
-                physics::step(&p, &mut you, &c.mix(), &Environment { wind }, &Flat, &[], DT);
+                physics::step(&p, &mut you, &c.mix(), &Environment { wind }, &Flat, &Obstacles::NONE, DT);
                 game.step(&you, &world, DT);
                 t += DT;
             }
@@ -1255,7 +1267,7 @@ mod tests {
     /// Returns the last radios.
     fn run_with_autopilots(game: &mut Session, you: &mut FlightState, seconds: f32) -> Vec<Radio> {
         let p = vtol();
-        let world = Surroundings { ground: &Flat, obstacles: &[], wind: &calm };
+        let world = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &calm };
         let mut radios = vec![];
         let mut t = 0.0;
         while t < seconds {
@@ -1267,12 +1279,12 @@ mod tests {
                     &Default::default(),
                     &Environment::default(),
                     &Flat,
-                    &[],
+                    &Obstacles::NONE,
                     DT,
                 );
                 radios.push(game.radio(i, &Flat, DT));
             }
-            physics::step(&p, you, &Default::default(), &Environment::default(), &Flat, &[], DT);
+            physics::step(&p, you, &Default::default(), &Environment::default(), &Flat, &Obstacles::NONE, DT);
             game.step(you, &world, DT);
             t += DT;
         }
@@ -1415,7 +1427,7 @@ mod probe {
         let p = t1s_aircraft();
         let you = FlightState::new(&p, &Start { pos: Vec3::new(-0.5, 0.0, -0.6), heading: 0.0 });
         let calm = |_: Vec3, _: f64| Vec3::ZERO;
-        let world = Surroundings { ground: &Flat, obstacles: &[], wind: &calm };
+        let world = Surroundings { ground: &Flat, obstacles: &Obstacles::NONE, wind: &calm };
         let dt = 1.0 / 600.0;
         let mut it_was = 2;
         let mut closest = f32::MAX;

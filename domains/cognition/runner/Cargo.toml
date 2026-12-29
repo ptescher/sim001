@@ -16,6 +16,7 @@ cognition_agent = { path = "../agent" }
 cognition_plan = { path = "../plan" }
 
 [dev-dependencies]
+section_suite = { path = "../../../tools/section_suite" }
 # The acceptance tests (tests/acceptance.rs): the section "Flying by plan" in real ArduPlane SITL.
 expectation_harness.workspace = true
 expectation_model.workspace = true

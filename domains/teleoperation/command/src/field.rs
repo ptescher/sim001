@@ -168,44 +168,86 @@ fn eyes(v: &TeamView, rules: &Rules) -> Vec<(Vec2, f32)> {
     eyes
 }
 
-/// The fog: the ground that the team does not see is dark, with a soft edge. The cells of a row
-/// that are equally dark are drawn as one strip.
+/// The steps from clear ground to full fog.
+const FOG_STEPS: u8 = 8;
+
+/// How dark layer `k` (1 to [`FOG_STEPS`]) of the fog is, so that the first `k` of them, one over
+/// the other, are `k` steps dark.
+fn fog_layer(k: u8) -> f32 {
+    let dark = |k: u8| FOG_DARK * k as f32 / FOG_STEPS as f32;
+    1.0 - (1.0 - dark(k)) / (1.0 - dark(k - 1))
+}
+
+/// The cells of a grid `n` by `n` that `is` picks, by row and column, as few rectangles: the first
+/// row and the one after the last, then the same of the columns.
+fn rectangles(n: usize, is: impl Fn(usize, usize) -> bool) -> Vec<[usize; 4]> {
+    let mut done = vec![];
+    // Those that reach down to the row before.
+    let mut open: Vec<[usize; 4]> = vec![];
+    for i in 0..n {
+        let mut row = vec![];
+        let mut j = 0;
+        while j < n {
+            let from = j;
+            while j < n && is(i, j) {
+                j += 1;
+            }
+            if j > from {
+                row.push([i, i + 1, from, j]);
+            }
+            j += 1;
+        }
+        for above in open {
+            match row.iter_mut().find(|r| r[2..] == above[2..]) {
+                Some(r) => r[0] = above[0],
+                None => done.push(above),
+            }
+        }
+        open = row;
+    }
+    done.extend(open);
+    done
+}
+
+/// The rectangle of ground from `a` to `b` (south-west and north-east) on screen. One that is partly
+/// behind the camera is cut in two, and its parts again while they are longer than `least`.
+fn ground_rect(lens: Lens, a: Vec2, b: Vec2, least: f32, out: &mut Vec<Vec<(f32, f32)>>) {
+    let corners = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)].map(|p| lens.ground(p));
+    if let Some(q) = corners.into_iter().collect::<Option<Vec<_>>>() {
+        out.push(q);
+        return;
+    }
+    let size = b - a;
+    if corners.iter().all(Option::is_none) && size.max_element() <= least * 8.0 || size.max_element() <= least {
+        return;
+    }
+    let half = if size.x > size.y { Vec2::new(size.x * 0.5, 0.0) } else { Vec2::new(0.0, size.y * 0.5) };
+    let rest = size - half;
+    let far = if size.x > size.y { Vec2::new(rest.x, size.y) } else { Vec2::new(size.x, rest.y) };
+    ground_rect(lens, a, a + far, least, out);
+    ground_rect(lens, a + half, b, least, out);
+}
+
+/// The fog: the ground that the team does not see is dark, with a soft edge. It is drawn in layers,
+/// each a single shape of all the cells at least that dark: where two shapes only meet, both cover
+/// part of the pixels between them, and the ground shows through as a line.
 fn paint_fog(window: &mut Window, lens: Lens, v: &TeamView, rules: &Rules) {
     let eyes = eyes(v, rules);
     let extent = rules.field_radius * 1.6;
-    let n = (2.0 * extent / FOG_CELL).ceil() as i32;
+    let n = (2.0 * extent / FOG_CELL).ceil() as usize;
+    let at = |i: usize, j: usize| Vec2::new(i as f32, j as f32) * FOG_CELL - extent;
     let level = |p: Vec2| -> u8 {
         let d = eyes.iter().map(|(at, r)| p.distance(*at) - r).fold(f32::MAX, f32::min);
         let t = ((d + 20.0) / 40.0).clamp(0.0, 1.0);
-        (t * 8.0).round() as u8
+        (t * FOG_STEPS as f32).round() as u8
     };
-    for i in 0..n {
-        let north = -extent + i as f32 * FOG_CELL;
-        let mut j = 0;
-        while j < n {
-            let east = -extent + j as f32 * FOG_CELL;
-            let l = level(Vec2::new(north + FOG_CELL * 0.5, east + FOG_CELL * 0.5));
-            let mut run = 1;
-            while j + run < n
-                && run < 8
-                && level(Vec2::new(north + FOG_CELL * 0.5, east + (run as f32 + 0.5) * FOG_CELL)) == l
-            {
-                run += 1;
-            }
-            if l > 0 {
-                let e1 = east + run as f32 * FOG_CELL;
-                let corners = [
-                    Vec2::new(north, east),
-                    Vec2::new(north + FOG_CELL, east),
-                    Vec2::new(north + FOG_CELL, e1),
-                    Vec2::new(north, e1),
-                ];
-                if let Some(q) = corners.map(|p| lens.ground(p)).into_iter().collect::<Option<Vec<_>>>() {
-                    fill_poly(window, &q, ca(FOG, FOG_DARK * l as f32 / 8.0));
-                }
-            }
-            j += run;
+    let levels: Vec<u8> = (0..n * n).map(|c| level(at(c / n, c % n) + FOG_CELL * 0.5)).collect();
+    for k in 1..=FOG_STEPS {
+        let mut shapes = vec![];
+        for [i0, i1, j0, j1] in rectangles(n, |i, j| levels[i * n + j] >= k) {
+            ground_rect(lens, at(i0, j0), at(i1, j1), FOG_CELL, &mut shapes);
         }
+        fill_polys(window, shapes.iter().map(Vec::as_slice), ca(FOG, fog_layer(k)));
     }
 }
 
@@ -361,7 +403,7 @@ pub fn paint_minimap(
             let (left, top) = flat.to_screen(g.centre + Vec2::new(half, -half));
             let side = g.size_m * flat.scale;
             let at = Bounds { origin: pt(left, top), size: gpui::size(px(side), px(side)) };
-            let _ = window.paint_image(at, Corners::default(), g.image.clone(), 0, false);
+            let _ = window.paint_image(at, at, Corners::default(), g.image.clone(), 0, false);
             fill_rect(window, mx, my, mw, mh, ca(FOG, 0.55));
         }
         for (at, range) in eyes(v, rules) {
@@ -405,5 +447,33 @@ mod found_tests {
         assert!(found(&v).all(|t| t.found));
         assert_eq!(chip_name(&v.towers[1]), "?");
         assert_eq!(chip_name(&v.towers[0]), v.towers[0].name.to_uppercase());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rectangles_cover_each_cell_picked_once_and_no_other() {
+        // A round hole in a square: as the fog round a drone.
+        let is = |i: usize, j: usize| (i as f32 - 9.0).hypot(j as f32 - 11.0) > 5.0;
+        let mut covered = vec![0; 30 * 30];
+        let all = rectangles(30, is);
+        for &[i0, i1, j0, j1] in &all {
+            for i in i0..i1 {
+                for j in j0..j1 {
+                    covered[i * 30 + j] += 1;
+                }
+            }
+        }
+        assert!((0..900).all(|c| covered[c] == is(c / 30, c % 30) as i32));
+        assert!(all.len() < 25, "{} rectangles", all.len());
+    }
+
+    #[test]
+    fn the_layers_of_the_fog_add_up_to_its_darkness() {
+        let clear: f32 = (1..=FOG_STEPS).map(|k| 1.0 - fog_layer(k)).product();
+        assert!((1.0 - clear - FOG_DARK).abs() < 1e-5, "{clear}");
     }
 }

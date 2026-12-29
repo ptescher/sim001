@@ -78,13 +78,47 @@ mixData:
    speedPrec: 0
    flightModes: 000000000
    weight: 100
-   offset: 0
+   offset: 100
    swtch: "NONE"
    delayUp: 0
    delayDown: 0
    speedUp: 0
    speedDown: 0
    name: "Thr"
+ -
+   destCh: 2
+   srcRaw: "P1"
+   carryTrim: 0
+   mixWarn: 0
+   mltpx: MUL
+   delayPrec: 0
+   speedPrec: 0
+   flightModes: 000000000
+   weight: 25
+   offset: 75
+   swtch: "NONE"
+   delayUp: 0
+   delayDown: 0
+   speedUp: 0
+   speedDown: 0
+   name: "Limit"
+ -
+   destCh: 2
+   srcRaw: "MAX"
+   carryTrim: 0
+   mixWarn: 0
+   mltpx: ADD
+   delayPrec: 0
+   speedPrec: 0
+   flightModes: 000000000
+   weight: -100
+   offset: 0
+   swtch: "NONE"
+   delayUp: 0
+   delayDown: 0
+   speedUp: 0
+   speedDown: 0
+   name: "Down"
  -
    destCh: 3
    srcRaw: "I0"
@@ -121,14 +155,14 @@ mixData:
    name: "Arm"
  -
    destCh: 5
-   srcRaw: "MAX"
+   srcRaw: "SB"
    carryTrim: 0
    mixWarn: 0
    mltpx: ADD
    delayPrec: 0
    speedPrec: 0
    flightModes: 000000000
-   weight: -100
+   weight: 100
    offset: 0
    swtch: "NONE"
    delayUp: 0
@@ -176,12 +210,12 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Rud"
-   weight: 70
+   weight: 100
    offset: 0
    swtch: "NONE"
    curve: 
       type: 1
-      value: 30
+      value: 0
    chn: 0
    flightModes: 000000000
    name: ""
@@ -190,12 +224,12 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Ele"
-   weight: 70
+   weight: 100
    offset: 0
    swtch: "NONE"
    curve: 
       type: 1
-      value: 30
+      value: 0
    chn: 1
    flightModes: 000000000
    name: ""
@@ -204,8 +238,8 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Thr"
-   weight: 80
-   offset: -20
+   weight: 100
+   offset: 0
    swtch: "NONE"
    curve: 
       type: 1
@@ -218,12 +252,12 @@ expoData:
    scale: 0
    trimSource: 0
    srcRaw: "Ail"
-   weight: 70
+   weight: 100
    offset: 0
    swtch: "NONE"
    curve: 
       type: 1
-      value: 30
+      value: 0
    chn: 3
    flightModes: 000000000
    name: ""
@@ -301,6 +335,8 @@ flightModeData:
 thrTraceSrc: Thr
 switchWarning: 
    SA:
+      pos: up
+   SB:
       pos: up
    SC:
       pos: up

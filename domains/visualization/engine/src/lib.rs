@@ -17,6 +17,7 @@ pub mod camera;
 pub mod capture;
 pub mod cards;
 pub mod church;
+pub mod cityscape;
 pub mod cliff;
 pub mod clouds;
 pub mod impostor;
@@ -24,6 +25,7 @@ pub mod lakeside;
 
 pub mod facade;
 pub mod farglow;
+pub mod farland;
 pub mod festive;
 pub mod field;
 pub mod foam;
@@ -35,25 +37,31 @@ pub mod grass;
 pub mod haze;
 pub mod loading;
 pub mod mapgen;
+pub mod marina;
 pub mod meadow;
 pub mod mesh_util;
 pub mod model;
 pub mod mountainside;
 pub mod optics;
 pub mod outskirts;
+pub mod painted;
 pub mod paragliding;
 pub mod people;
 pub mod piste;
 pub mod pod;
+pub mod prop;
 pub mod railway;
 pub mod recreation;
 pub mod rocks;
 pub mod rooftops;
+pub mod rooms;
 pub mod scatter;
 pub mod scenery;
+pub mod seawall;
 pub mod sensor;
 pub mod shade;
 pub mod skylight;
+pub mod smallparts;
 pub mod snow;
 pub mod stream;
 pub mod streetscape;
@@ -64,14 +72,17 @@ pub mod treegen;
 pub mod upscale;
 pub mod vegetation;
 pub mod village;
+pub mod whoop;
 pub mod wildlife;
 
-pub use visualization_world::{environment, realsite, terrain};
+/// The clubhouse as it is built; [`rooms`] draws it.
+pub use visualization_world::clubhouse;
+pub use visualization_world::{environment, realsite, surface, terrain};
 
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use model::PLANES;
-use simulation_physics::Obstacle;
+use std::sync::Arc;
 
 #[derive(Resource, Clone)]
 pub struct RenderSettings {
@@ -160,7 +171,7 @@ pub struct ViewInput {
 
 /// What the world puts in a plane's way, ready once loading is done. A simulation flies into it.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct Obstacles(pub Vec<Obstacle>);
+pub struct Obstacles(pub Arc<simulation_physics::Obstacles>);
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EngineSet {
@@ -171,6 +182,8 @@ pub enum EngineSet {
 /// The engine: world, sky, planes, cameras and the loading screen.
 pub struct EnginePlugin {
     pub raytracing: bool,
+    /// The heading of the loading screen: the plane that is flown, or what the view is for.
+    pub title: String,
     /// The colour of each plane slot's markings.
     pub liveries: Vec<Color>,
     /// Shown one at a time on the loading screen.
@@ -179,7 +192,7 @@ pub struct EnginePlugin {
 
 impl Default for EnginePlugin {
     fn default() -> Self {
-        Self { raytracing: false, liveries: vec![Color::srgb(1.0, 0.36, 0.05)], tips: vec![] }
+        Self { raytracing: false, title: "SIM001".into(), liveries: vec![Color::srgb(1.0, 0.36, 0.05)], tips: vec![] }
     }
 }
 
@@ -202,6 +215,7 @@ impl Plugin for EnginePlugin {
             .expect("the metering curve's handle is free");
         app.insert_resource(RenderSettings { raytracing: self.raytracing })
             .insert_resource(Liveries(self.liveries.clone()))
+            .insert_resource(loading::Title(self.title.clone()))
             .insert_resource(loading::Tips(self.tips.clone()))
             .insert_resource(ClearColor(Color::BLACK))
             .insert_resource(GlobalAmbientLight::NONE)
@@ -225,6 +239,8 @@ impl Plugin for EnginePlugin {
                     .chain()
                     .in_set(EngineSet::Draw),
             );
+        let rooms = (rooms::light_rooms, rooms::adapt_cameras).after(camera::park_main_camera);
+        app.add_systems(Update, rooms.in_set(EngineSet::Draw));
         app.add_systems(Update, (piste::move_chairs, piste::runs::move_snowcat).in_set(EngineSet::Draw));
         app.add_systems(Update, lakeside::move_lakeside.in_set(EngineSet::Draw));
         app.add_systems(Update, (recreation::move_rounders, recreation::move_sledders).in_set(EngineSet::Draw));
@@ -238,9 +254,11 @@ impl Plugin for EnginePlugin {
         cards::cards_plugin(app);
         impostor::impostor_plugin(app);
         farglow::farglow_plugin(app);
+        farland::farland_plugin(app);
         snow::snow_plugin(app);
         rooftops::rooftops_plugin(app);
         shade::shade_plugin(app);
+        app.add_plugins(rooms::shadows::ShadowsPlugin);
     }
 }
 

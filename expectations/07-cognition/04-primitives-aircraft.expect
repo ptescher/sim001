@@ -57,6 +57,6 @@ Feature: Flying after other aircraft
     It circles where it is, as for a plan that runs out.
 
     Given the reported primitive is pursue
-    When the track of the other aircraft is not heard
+    When the track of the other aircraft is lost
     And the plane flies on for 5 seconds
     Then the reported fallback is plan expired

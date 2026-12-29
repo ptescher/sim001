@@ -14,8 +14,8 @@ mod snapshot;
 mod theme;
 
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, px,
+    size,
 };
 use std::path::PathBuf;
 
@@ -41,6 +41,19 @@ pub fn main() {
     }
     let args = cli::args(HELP);
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    if args.iter().any(|a| a == "--expect") {
+        // A data folder of the run's own (controls.cfg, the logs, the maps), and a stand-in for every
+        // program. Before the first `job::layout()`, which reads SIM001_DATA once: the tests delete what is there.
+        let data = std::env::temp_dir().join(format!("sim001_launcher_expect_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&data);
+        // SAFETY: no other thread runs yet.
+        unsafe { std::env::set_var("SIM001_DATA", &data) };
+        // ...and real places of its own.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("SIM001_MAPS", data.join("maps")) };
+        job::use_stand_in(std::env::current_exe().expect("the launcher's own path"));
+        assert_eq!(job::layout().data, data, "the tests must not touch the user's own files");
+    }
     let expect_config = args.iter().position(|a| a == "--expect").map(|i| {
         let suite = args
             .get(i + 1)
@@ -49,54 +62,50 @@ pub fn main() {
             .unwrap_or_else(|| job::layout().home.join("expectations"));
         expect::Config { suite, only: arg("--only"), docs: arg("--docs").map(PathBuf::from) }
     });
-    if expect_config.is_some() {
-        // A data folder of the run's own (controls.cfg, the logs), and a stand-in for every program.
-        let data = std::env::temp_dir().join(format!("sim001_launcher_expect_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&data);
-        // SAFETY: no other thread runs yet.
-        unsafe { std::env::set_var("SIM001_DATA", &data) };
-        job::use_stand_in(std::env::current_exe().expect("the launcher's own path"));
-    }
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu { name: "SIM001 Launcher".into(), items: vec![MenuItem::action("Quit", Quit)] }]);
-        let bounds = Bounds::centered(None, size(px(1100.0), px(840.0)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // Below this the panels would run off the window: the left column is 520 wide.
-                    window_min_size: Some(size(px(900.0), px(560.0))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("SIM001 Launcher".into()),
-                        appears_transparent: true,
-                        traffic_light_position: None,
-                    }),
-                    focus: true,
-                    ..Default::default()
-                },
-                |_, cx| cx.new(app::Launcher::new),
-            )
-            .expect("open launcher window");
-        // Closing the launcher stops what it started.
-        let view = window.entity(cx).ok();
-        cx.on_window_closed(|cx| {
+        cx.set_menus(vec![Menu::new("SIM001 Launcher").items(vec![MenuItem::action("Quit", Quit)])]);
+        let bounds = Bounds::centered(None, size(px(1240.0), px(860.0)), cx);
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Below this the text on the pictures would not fit.
+                window_min_size: Some(size(px(900.0), px(640.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("SIM001 Launcher".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                focus: true,
+                ..Default::default()
+            },
+            |_, cx| cx.new(app::Launcher::new),
+        );
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        cx.on_app_quit(move |cx| {
-            if let Some(v) = &view {
-                v.update(cx, |l, _| l.shutdown());
-            }
-            async {}
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("open launcher window");
+            cx.update(|cx| {
+                // Closing the launcher stops what it started.
+                let view = window.entity(cx).ok();
+                cx.on_app_quit(move |cx| {
+                    if let Some(v) = &view {
+                        v.update(cx, |l, _| l.shutdown());
+                    }
+                    async {}
+                })
+                .detach();
+                if let Some(config) = expect_config {
+                    expect::start(cx, window, config);
+                }
+            });
         })
         .detach();
-        if let Some(config) = expect_config {
-            expect::start(cx, window, config);
-        }
         cx.activate(true);
     });
     std::process::exit(expect::EXIT.load(std::sync::atomic::Ordering::SeqCst));

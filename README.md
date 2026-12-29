@@ -32,6 +32,10 @@ Choose what to fly with `--aircraft`:
   cargo run --release --bin sim001 -- --aircraft air65
   ```
 
+  Add `--scene clubhouse` to fly it indoors, in a chalet beside the snowy airfield.
+
+- **`seeker3-betaflight`:** the DeepSpace Seeker 3, a 3 inch quadcopter on the same Betaflight, with a 4S 850 mAh battery. (`seeker3` is the one of Towers, on ArduPilot.)
+
 - **`t1s-ranger`:** the plain T1-S. It has only a receiver and two ESCs, no flight controller, so it has no ArduPilot, no console and one flight mode (MANUAL). Fly it from the keyboard or a radio:
 
   ```bash
@@ -40,7 +44,7 @@ Choose what to fly with `--aircraft`:
   cargo run --release --bin sim001 -- --selftest                         # headless flight-model numbers
   ```
 
-`rust-toolchain.toml` pins Rust 1.99, which Bevy 0.20 needs. rustup installs it automatically.
+`rust-toolchain.toml` pins Rust 1.100, which GPUI needs. rustup installs it automatically.
 
 **Sleep and gaming mode.** While the sim runs it keeps the computer awake (no display or system sleep): a power assertion on macOS (check with `pmset -g assertions`), `SetThreadExecutionState` on Windows, and `systemd-inhibit` on Linux, where it also asks Feral's GameMode (`gamemoded`) to tune the process if it is installed. The Windows and Linux paths are untested. `--fullscreen` starts borderless full screen, and F11 toggles it. macOS Game Mode can't be switched on from code: macOS turns it on for a full-screen app that its bundle marks as a game, so run `cargo build --release && tools/macos-app.sh && open "target/release/T1-S Sim.app" --args --fullscreen`. On Windows, Game Mode applies to a full-screen game by itself.
 
@@ -70,6 +74,7 @@ Every program answers `--help` with its arguments, and refuses one it does not k
 | `cognition_league` | `cognition_league` | the league that makes the executor and Towers' captains better |
 | `cognition_runner` | `cognition_runner` | a game of tag between three SITL planes, with no window |
 | `mapbuild` | `visualization_mapbuild`, `-- NAME` | builds a real place's map pack |
+| `mapfar` | `visualization_mapbuild`, `--bin mapfar -- NAME` | fetches what stands beyond a place's square (kept in git) |
 | `sim001_ios_expect` | `teleoperation_ios_driver` | the acceptance tests of the iOS station, in the Simulator |
 | `tasks` | `sim001_tasks`, `-- docs\|console\|pack-docs` | the project's chores: every acceptance runner, then the manual |
 | `expectation` | `expectation`, `-- check expectations` | the spec tool |
@@ -82,6 +87,8 @@ Besides the Alpine Valley, the sim flies real places built from USGS lidar eleva
 cd domains/teleoperation/console && cargo run --release -- --station --map cypress   # builds the map pack the first time
 cargo run --release --bin sim001 -- --map berkeley                     # the sim alone
 ```
+
+Round Berkeley the far shore is there too: the Golden Gate Bridge, San Francisco, the Bay Bridge, Marin and the East Bay hills, where they really are.
 
 See [maps/README.md](maps/README.md) for the data, licenses and how to add a place.
 
@@ -100,13 +107,13 @@ The 3D view is its own domain, [domains/visualization](domains/visualization/REA
 
 The terrain is 81 chunks with level-of-detail geometry. Each chunk has its own texture, baked at startup (about 10 s, multithreaded) at up to 14 cm/texel around the field. Solari only ray traces Bevy's standard material, so materials are blended in these baked textures rather than in custom shaders.
 
-`vendor/bevy_solari` is Bevy Solari 0.20.0 with one shader change, wired in through `[patch.crates-io]`. Smooth terrain normals can face slightly away from the camera along ridge silhouettes seen at a grazing angle. Stock Solari shades such pixels black, which showed up as flickering dark slivers on distant ridges. The patch in `src/realtime/gbuffer_utils.wesl` bends those normals just enough to face the viewer. It also lifts each shading point off the surface by 0.15% of its distance from the camera. Without that, the coarse distant terrain (metres per triangle) shadows itself, and mountain faces fill with small dark triangles (the "shadow terminator" problem). Close up the lift is millimetres to centimetres, so tree and aircraft shadows are unaffected. Re-apply both changes if you upgrade Bevy.
+`vendor/bevy_solari` is Bevy Solari 0.20.1 with one shader change, wired in through `[patch.crates-io]`. Smooth terrain normals can face slightly away from the camera along ridge silhouettes seen at a grazing angle. Stock Solari shades such pixels black, which showed up as flickering dark slivers on distant ridges. The patch in `src/realtime/gbuffer_utils.wesl` bends those normals just enough to face the viewer. It also lifts each shading point off the surface by 0.15% of its distance from the camera. Without that, the coarse distant terrain (metres per triangle) shadows itself, and mountain faces fill with small dark triangles (the "shadow terminator" problem). Close up the lift is millimetres to centimetres, so tree and aircraft shadows are unaffected. Re-apply both changes if you upgrade Bevy.
 
 On a Retina display, ray-tracing cost scales with pixel count. The 3D view therefore renders at a reduced internal resolution and is upscaled, while the HUD stays at full resolution; F5/F6 adjust this. `SIM001_TREE_FRAC=0.5` halves the forest if you need more frame rate.
 
 ## Flying
 
-The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. The middle of the HUD lists the steps to take off, with the names of the switches, until the plane flies. After a crash the plane comes back by itself in 20 seconds. Press `R` to pick it back up at once and `V` to fit a fresh pack.
+The plane starts in your hand. **Hold the throttle above 55% to throw it**, or press Space. To land, belly it in on the grass or the runway. Until the plane flies, the middle of the HUD shows the steps to take off, with a picture of your radio or gamepad and the next control lit, or the keys to press. After a crash the plane comes back by itself in 20 seconds. The Air65 II and the Seeker 3 on Betaflight survive most crashes: fly on, or turn them over with turtle mode (SC, or `F`). Press `R` to pick it back up at once and `V` to fit a fresh pack.
 
 | Key | Action |
 | --- | --- |
@@ -114,13 +121,17 @@ The plane starts in your hand. **Hold the throttle above 55% to throw it**, or p
 | Q/E | rudder (V-tail mix + differential thrust) |
 | Shift/Ctrl, 1-5, 0 | throttle up/down, preset 20-100%, cut |
 | M | flight mode: MANUAL / ANGLE (self-level) / ACRO (rate); on the Air65 II without a radio: ANGLE / HORIZON / ACRO |
+| F | turtle mode on the Air65 II and the Seeker 3 on Betaflight without a radio: turn it over after a crash |
 | L / X | low-high rates / differential thrust on-off |
 | C / Z | camera: line-of-sight from the pilot box, chase, FPV (nose cam, 20° up) / LOS auto-zoom |
 | O | sound on / off (`--mute` starts with it off) |
 | `[` `]` `,` `.` `/` | wind speed, wind direction, turbulence |
 | F5 / F6 | render resolution down / up (default ≈1920 px wide) |
+| F8 | the sim's own readings in the FPV view of a quadcopter on the real Betaflight, which shows Betaflight's OSD |
 | P, H/F1, F2, F3, F4 | pause, help, radio calibration, raw controller axes, radio/gamepad profile |
 | G / T | start a pylon race / a game of tag against computer pilots (the same key again stops it) |
+| K | trick lessons, then the games CALL-OUTS and FREESTYLE, then off |
+| I | show / hide the places in the sky that start the games |
 | Esc | close help, the controller overlay or the calibration wizard (quit with Cmd+Q) |
 
 Line-of-sight view with auto-zoom is the closest match to flying at the field. The windsock by the pilot box shows the wind.
@@ -131,6 +142,14 @@ Press **G** for a pylon race and **T** for a game of tag, against three computer
 
 - **Pylon race:** the triangle of the pylon racing leagues (FAI F3D and F5D): three 5 m pylons, 400 m a lap, flown counterclockwise round the outside of pylon 1 (on the right), pylon 2 and pylon 3 (the twins on the left), then across the start line. Five laps. One cut (a turn inside a pylon) adds 10 % to your time, two disqualify you, and a crash or R puts you out.
 - **Tag:** you are it first. Touch another plane to tag it; it can't tag you straight back for 5 s. Stay inside the cones (90 m round the field in front of you, below 60 m), or you are it. Two minutes; the least time as it wins.
+
+To start tag without the keyboard, **fly into the red balloon TAG** on the left of the field: the game counts down as you fly, on the battery you have. The balloon you fly toward is the bright one, and its name says how far it is; near a balloon, it also says FLY OUT or COME BACK when your plane is in front of it or behind it.
+
+**Tricks** (K, or the other balloons) are an overlay: they only watch the plane, and change nothing in the sim.
+
+- **Trick lessons:** the roll, the loop, inverted flight, the Immelmann, the split S and the half Cuban eight (for the Air65 II and the Seeker 3: the roll, the flips and the split S). The view says each step as you fly it, and a small picture under it shows a toy craft that flies the step and where to hold the sticks (yours are the white dots; a target turns green when you are on it). From the pilot box the line of the trick is in the sky too. You get one to three stars.
+- **Call-outs:** the view calls a trick; fly it before the time runs out. Three misses end the game.
+- **Freestyle:** ninety seconds for points. Hard tricks, stars and chains pay more, and repeats pay less.
 
 See [domains/recreation](domains/recreation/README.md).
 
@@ -160,7 +179,7 @@ On macOS the sim reads the controller directly over HID (USB or Bluetooth), the 
 | ZL / ZR | throttle cut / throttle up | L / R | ArduPilot arm / ArduPilot mode |
 | HOME | controller layout overlay | D-pad up | LOS auto-zoom |
 
-An on-screen controller diagram shows what every button and stick does, with live labels for the current mode, rates and camera, buttons that light up when pressed, and moving stick dots. It appears when a gamepad is the active controller, hides when you launch, and HOME toggles it.
+An on-screen controller diagram shows what every button and stick does, with live labels for the current mode, rates and camera, buttons that light up when pressed, and moving stick dots. HOME shows and hides it, and it hides when you launch.
 
 Set `gamepad.stick_mode = 1` in `controls.cfg` for Mode 1.
 
@@ -250,4 +269,6 @@ cargo run --release --bin sim001 -- --aircraft t1s-vtol --direct --expect --docs
 
 The domains' own tests (what the radios tell the station, the flight computer and the TX15's screen, the view of a real plane) run with no window, and `SIM001_DOCS=docs cargo test --release -p communication_radio -p aviation_computer -p visualization_telemetry --test acceptance` puts their results and pictures in the docs beside the others. The TX15's screen is drawn as an SVG from the same layout as its widget. Each runner keeps its own results in `docs/results/`, and the docs merge them. Every runner has a budget of `SIM001_SUITE_BUDGET` seconds (120): it stops starting tests when the budget is spent and marks the rest failed (or "not supported yet", if its driver could not run them anyway), still writes its results, and `tasks docs` kills it 30 s later, so the suites can run side by side on a big box and all be over in two minutes (the league is an exception, with 900 s: it plays about 12 500 games, see `LEAGUE_SECS` in `tools/tasks/src/docs.rs`; so are the runs of the sim, with 240 s (a window, and a hover tutorial of ~70 s), and the Towers commander app, with 420 s, since the 3D view of each game takes about 2.5 minutes to load, see `COMMAND_SECS`). Other time limits: `SIM001_EXPECT_TIMEOUT` (the sim's, 100 s a test, never past the suite's budget) and `SIM001_EXPECT_SPEED` (how much faster than real time the sim runs for them, 8).
 
-The run takes a few minutes and keeps the window on top, because screenshots need it visible. Connected controllers are ignored, so the keys behave the same every time. `cargo test` checks the suite without a window. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on Linux only: `cargo fmt`, `expectation check`, clippy, and `cargo nextest run --profile ci`, every test target but the league's acceptance suite (see [.config/nextest.toml](.config/nextest.toml)). The system behind this is [expectation](https://github.com/ptescher/expectation). The repo is one Cargo workspace laid out as workspace → domain → module (see [domains/README.md](domains/README.md)).
+**The TX15's models on its own firmware (optional).** EdgeTX Companion has the TX15's firmware as a simulator. With [Companion 2.12](https://edgetx.org) in `/Applications` on a Mac, `cargo test --release -p sim001_tasks firmware -- --ignored` puts the models and widgets of the repository on an SD card (a folder), switches that radio on, moves its switches, buttons and sticks, and checks the channels that it sends and the warnings that it gives. It takes about half a minute, with no window. `SIM001_PICTURES=dir` saves the radio's screens. It does not test the cable or the radio link. `cargo test` and CI leave these tests out.
+
+The run of the sim's suite takes a few minutes and keeps the window on top, because screenshots need it visible. Connected controllers are ignored, so the keys behave the same every time. `cargo test` checks the suite without a window. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on Linux only: `cargo fmt`, `expectation check`, clippy, and the quick headless tests: `cargo test --workspace --tests -- --skip real_time:: --skip long::`. A test that waits on the clock, on a connection or on a program goes in a module `real_time` of its test module, and `cargo test` on your own machine runs it (and `long`, the league's ~12 500 games). An acceptance suite loads its own section of the spec with `section_suite::load` (tools/section_suite), which plans in a second or two what the whole spec takes a minute for. The system behind this is [expectation](https://github.com/ptescher/expectation). The repo is one Cargo workspace laid out as workspace → domain → module (see [domains/README.md](domains/README.md)).

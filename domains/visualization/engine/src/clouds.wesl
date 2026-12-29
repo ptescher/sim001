@@ -20,6 +20,7 @@ struct Clouds {
     haze_scale_height: f32,
     shadow_floor: f32,
     frame: u32,
+    air_from: f32,
     view_size: vec2<f32>,
     drift_prev: vec2<f32>,
     clip_from_world_prev: mat4x4<f32>,
@@ -399,7 +400,10 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         dist = length(p - clouds.camera);
         // The ground in a cloud's shadow keeps only its skylight.
         let lit = exp(-sun_depth(p, false, SHADOW_STEPS) * 0.8);
-        scene *= mix(clouds.shadow_floor, 1.0, lit);
+        // The haze in front of a far shore is not in that shadow: only the light that comes from the
+        // shore itself is darkened.
+        let through = exp(-2.0 * clouds.haze_density * max(dist - clouds.air_from, 0.0));
+        scene *= 1.0 - (1.0 - mix(clouds.shadow_floor, 1.0, lit)) * through;
     }
     let cloud = textureSampleLevel(low_light, screen_sampler, in.uv, 0.0);
     let cloud_t = textureSampleLevel(low_distance, screen_sampler, in.uv, 0.0).x;

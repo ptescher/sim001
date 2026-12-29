@@ -6,4 +6,4 @@ Section: Setting up the radio
   section uses the RadioMaster TX15 with EdgeTX. Another EdgeTX radio works the same way.
 
 Background:
-  Given the radio is not calibrated
+  Given the radio is uncalibrated

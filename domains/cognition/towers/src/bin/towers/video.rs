@@ -57,9 +57,9 @@ fn run(words: Vec<String>) -> Result<(), String> {
     let last = game.ticks.last().map_or(0.0, |t| t.t);
     let (from, to) = (num("--from", 0.0)?.max(0.0), num("--to", last)?.min(last));
 
-    let mut fonts = resvg::usvg::fontdb::Database::new();
-    fonts.load_system_fonts();
-    let opts = resvg::usvg::Options { fontdb: std::sync::Arc::new(fonts), ..Default::default() };
+    let fonts = resvg::usvg::FontdbResolver::system();
+    let opts = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers { font: &fonts, ..Default::default() };
     let mut ffmpeg = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{W}x{H}")])
         .args(["-r", &fps.to_string(), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"])
@@ -73,7 +73,8 @@ fn run(words: Vec<String>) -> Result<(), String> {
     let mut t = from;
     while t <= to + 1e-3 {
         let svg = game.frame(t, view, &ground);
-        let tree = resvg::usvg::Tree::from_str(&svg, &opts).map_err(|e| format!("frame at {t:.1} s: {e}"))?;
+        let tree =
+            resvg::usvg::Tree::from_str(&svg, &opts, &resolvers).map_err(|e| format!("frame at {t:.1} s: {e}"))?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(W, H).ok_or("a frame")?;
         resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
         pipe.write_all(pixmap.data()).map_err(|e| format!("ffmpeg: {e}"))?;

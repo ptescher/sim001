@@ -16,7 +16,15 @@ Round the town lie its farms: three farmsteads, each a farmhouse and a big dark 
 
 On the open meadows between the town, the west farm and the woods, a loop of about a kilometre and a half winds over the valley floor, keeping clear of the houses, the roads, the farm tracks and the stream. North of the town a sledging hill comes down a moderate slope to a flat runout. In winter the loop is a groomed cross-country ski trail, a corduroy lane for skating down its middle and a classic track of two grooves on each side. Skiers go round it in the tracks in a diagonal stride, half of them each way. On the sledging hill, children and grown-ups slide down a trodden run on wooden sledges, walk back up a path beside it pulling the sledges on a rope, and a few people stand watching at the foot. In summer the loop is a mown path worn bare down its middle, with a few people walking or jogging round it, and the sledging slope is meadow with people picnicking on checked blankets. They are only scenery: the drone flies through them.
 
-In winter it is blue hour on a December afternoon, as in an aerial photo of a ski town at dusk: the sun already behind the peaks and only their tops still catching it, the clear sky a luminous deep blue, lighter toward the horizon and faintly warm only on the sun's side, the snow and the snow-flocked forest a cool blue, and the town a warm golden cluster against it, its windows, street lamps and strings of lights throwing pools of warm light on the snow. Close up each lit window shows its own room; from the air the windows glow brighter, as a town's lights bloom in a photo. There is snow on the ground and the spruce (close up it is not smooth: wind ripples, lumps and sastrugi on the open snow, here and there a grain glinting under the lamps, corduroy combed down the runs, footprints trodden into the paths and the square, the streets packed snow worn to the dark wet road in the tyre tracks with grey slush along the kerbs, and the plough's banks rough with chunks), a frozen lake, and the houses are lit up for the holidays (a little more than half the windows are lit, some bright and some dim, amber, some redder and some more golden, some through half-drawn curtains or round a lamp in silhouette, and the rest dark), soft blue-grey wood smoke rising from about a quarter of their chimneys (faint wisps from the rest) and icicles along the eaves, with a tree in the square, a lit Christmas market, the shop windows glowing, the church's windows warm with candlelight, snow on the graves and a few red lanterns among them, awnings rolled up or out under snow, a few café tables by the doors with blankets on the chairs and a heater beside them, skis and snowboards in the racks, little lit firs in tubs by the doors, snowmen and strings of lights over the ice, skaters going round it, and skiers carving down the piste. In the launcher, pick ALPINE WINTER under Place. From the command line, add `--scene winter` to the sim or to `--station`.
+In winter it is blue hour on a December afternoon, as in an aerial photo of a ski town at dusk: the sun already behind the peaks and only their tops still catching it, the clear sky a luminous deep blue, lighter toward the horizon and faintly warm only on the sun's side, the snow and the snow-flocked forest a cool blue, and the town a warm golden cluster against it, its windows, street lamps and strings of lights throwing pools of warm light on the snow. Close up each lit window shows its own room; from the air the windows glow brighter, as a town's lights bloom in a photo. There is snow on the ground and the spruce (close up it is not smooth: wind ripples, lumps and sastrugi on the open snow, here and there a grain glinting under the lamps, corduroy combed down the runs, footprints trodden into the paths and the square, the streets packed snow worn to the dark wet road in the tyre tracks with grey slush along the kerbs, and the plough's banks rough with chunks), a frozen lake, and the houses are lit up for the holidays (a little more than half the windows are lit, some bright and some dim, amber, some redder and some more golden, some through half-drawn curtains or round a lamp in silhouette, and the rest dark), soft blue-grey wood smoke rising from about a quarter of their chimneys (faint wisps from the rest) and icicles along the eaves, with a tree in the square, a lit Christmas market, the shop windows glowing, the church's windows warm with candlelight, snow on the graves and a few red lanterns among them, awnings rolled up or out under snow, a few café tables by the doors with blankets on the chairs and a heater beside them, skis and snowboards in the racks, little lit firs in tubs by the doors, snowmen and strings of lights over the ice, skaters going round it, and skiers carving down the piste. In the launcher, pick ALPINE WINTER on the PLACE step. From the command line, add `--scene winter` to the sim or to `--station`.
+
+### The clubhouse
+
+The clubhouse is a chalet 65 m south of the pilot box, in summer and in winter. A small quadcopter can fly in it. It has a great room that is open to the roof beams, with a fire, two sofas and a dining table. It also has a kitchen, a boot room, and stairs up to a gallery with a bunk room and a den. The terrace door on the north side is always open. The walls, the ceilings, the beams, the windows, the lampshades and the furniture are solid, and there is no wind indoors. In winter there is a Christmas tree in the great room.
+
+To start indoors, pick ALPINE CLUBHOUSE on the PLACE step of the launcher. The launcher shows it with AIR65 II (WHOOP) and with SEEKER 3 (BETAFLIGHT). From the command line, add `--scene clubhouse`. See [[Flying indoors]].
+
+Everything stops an aircraft where you see it. In winter that is the top of the snow: on the slopes, on the banks along the streets and the railway, and on the frozen lake, which carries an aircraft. In summer the lake is water, and an aircraft that touches it is lost.
 
 ### The lakeside
 
@@ -38,7 +46,7 @@ Two golden eagles soar in wide circles, high above the woods. Choughs, black wit
 
 ### Trees
 
-The branches of a tree bend. If you touch them slowly, they push the drone back and turn it a little, and you can continue to fly. A fast hit is a crash: more than 6 m/s straight into the branches, or 3.5 m/s into the trunk. The trees have no branches near the ground, so a small drone can fly between the trunks. See [[Flying near trees]].
+The branches of a tree bend. If you touch them slowly, they push the drone back and turn it a little, and you can continue to fly. A fast hit is a crash for a plane: more than 6 m/s straight into the branches, or 3.5 m/s into the trunk. The Air65 II and the Seeker 3 on Betaflight survive much more. The trees have no branches near the ground, so a small drone can fly between the trunks. See [[Flying near trees]].
 
 ### The mountain stream
 
@@ -59,7 +67,25 @@ Two real places are built from USGS lidar, NAIP aerial photos and OpenStreetMap:
 - `cypress`: Cypress Island Airfield, WA
 - `berkeley`: the Park at the Berkeley Waterfront, CA
 
-Choose one with `--map NAME`. In the station, `cd domains/teleoperation/console && cargo run --release -- --station --map cypress` builds the map pack the first time. The station then starts ArduPilot with home at the pilot box of that place, and the tactical map shows its aerial photo. In `sim001_view`, use `--map NAME` so the scenery matches the real field. See [[Watching a real plane]].
+Pick one in the launcher: it downloads the maps when it starts ([[Downloading the map of a real place]]). From a terminal, choose one with `--map NAME`. In the station, `cd domains/teleoperation/console && cargo run --release -- --station --map cypress` downloads the place, if the launcher has not done it yet. The station then starts ArduPilot with home at the pilot box of that place, and the tactical map shows its aerial photo. In `sim001_view`, use `--map NAME` so the scenery matches the real field. See [[Watching a real plane]].
+
+The buildings follow their outlines on OpenStreetMap, and look like what they are: houses with pitched roofs, blocks of flats, offices, shops and warehouses. Their roofs have the colours of the aerial photo. OpenStreetMap has the height of few buildings, so most heights are a guess from the kind and size of the building.
+
+At Berkeley, the marina is full: about 900 sailing boats, motor boats and yachts lie at the docks, each where the aerial photo shows one. The hotel beside them has its four wings of rooms with balconies. The buildings, the docks, the boats and their masts are all solid for the drone. You can fly under a pier that stands on piles.
+
+The shore of the park and the marina is a wall of boulders, as it is there. The boulders are only for the eye: what the drone lands on or hits is the bank under them. The meadow is brown, because the aerial photo was taken in the dry season.
+
+### What you see from Berkeley
+
+Around the park is the real San Francisco Bay, at its real distance, size and direction. Where you launch, a rise in the ground hides the west: it all comes into view at about 7 m up, or from the top of the rise.
+
+- **The Golden Gate Bridge** is 15 km away to the west-south-west (bearing 247°). Its towers are 0.75° high, half as much again as the full Moon: small, but you can see the two towers, the cable and the deck.
+- **San Francisco** is in the south-west (bearing 215° to 240°), with Salesforce Tower, the Transamerica Pyramid, Coit Tower, and Sutro Tower on the hills behind.
+- **The Bay Bridge** goes to the left from San Francisco: four grey towers, Yerba Buena Island, then the white tower of the east span and the long, low deck to Oakland.
+- **Alcatraz and Angel Island** are in the bay, with Marin and Mount Tamalpais behind them, and the Richmond-San Rafael Bridge in the north-west.
+- **The Berkeley hills** are in the east, with houses among trees, and the Campanile in front.
+
+This is scenery only. A plane that leaves the 5 km square of the place can fly towards it, but nothing out there is solid.
 
 To add a place, see `maps/README.md` in the repository. It has the data, the licenses and the steps.
 

@@ -10,8 +10,10 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `--aircraft t1s-ranger` | The plain T1-S Ranger, with no flight controller |
 | `--aircraft seeker3` | The DeepSpace Seeker 3 quadcopter, with its own ArduPilot |
 | `--aircraft air65` | The BETAFPV Air65 II whoop, with the flight modes of Betaflight and no ArduPilot |
+| `--aircraft seeker3-betaflight` | The DeepSpace Seeker 3 on Betaflight, with a 4S 850 mAh battery and no ArduPilot |
 | `--raytrace` | Ray-traced shadows, global illumination and reflections |
 | `--map NAME` | A real place: `cypress` or `berkeley` |
+| `--scene NAME` | The Alpine Valley in summer (`valley`, the default) or in winter (`winter`). With `clubhouse`, it is winter and a small quadcopter on Betaflight starts indoors. |
 | `--fullscreen` | Start in borderless full screen |
 | `--ardupilot` | Use the sim as the physics of an ArduPlane SITL that you start yourself |
 | `--direct` | With ArduPilot: your sticks fly the plane through the sim's own modes |
@@ -48,6 +50,7 @@ Use this page when you start the programs from a terminal. The launcher ([[The l
 | `SIM001_MISSION_FILE` | The file that SAVE and LOAD of the console use. The default is `mission.wpl` in the folder that the station started in. |
 | `SIM001_TREE_FRAC` | The share of the forest to draw, for example `0.5` |
 | `SIM001_HOME`, `SIM001_BIN`, `SIM001_DATA` | Where the maps, the programs and your settings are. The app bundle sets them. |
+| `SIM001_MAPS` | A folder for the downloaded real places, in place of the usual one. See [[Downloading the map of a real place]]. |
 
 ## Files
 

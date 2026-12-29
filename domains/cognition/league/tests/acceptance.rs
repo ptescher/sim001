@@ -9,7 +9,7 @@ use cognition_league::contest::executor::ExecutorContest;
 use cognition_league::contest::{Code, Contest};
 use cognition_league::strategy::{Claude, Es};
 use cognition_league::{Entry, Generation, Judgement, League, Options, Strategy, judge, nash};
-use expectation_harness::{Acceptance, Bindings, Progress, RunOptions, Screenshot};
+use expectation_harness::{Bindings, Progress, RunOptions, Screenshot};
 use expectation_story::Status;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -355,7 +355,7 @@ fn bindings() -> Bindings<World> {
         })
         .observe("the formations in the table", |w| w.table.as_ref().map_or(0.0, |t| t.names.len() as f64))
         .observe("the cells of the table", |w| {
-            if w.table.as_ref().is_some_and(|t| nash::mirrored(&t.cells)) { "mirrored" } else { "not mirrored" }
+            if w.table.as_ref().is_some_and(|t| nash::mirrored(&t.cells)) { "mirrored" } else { "unmirrored" }
         })
         .observe("the report of the table", |w| {
             let r = &w.table_report;
@@ -373,56 +373,57 @@ fn bindings() -> Bindings<World> {
         .on_screenshot(|w| Screenshot::svg(w.svg()))
 }
 
-fn suite() -> Acceptance {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../expectations");
-    Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage()
-}
+/// Plays about 12 500 games: `tasks docs` runs it, CI does not.
+mod long {
+    use super::*;
 
-#[test]
-fn every_test_of_the_section_passes() {
-    let mut a = suite();
-    // SIM001_EXPECT_ONLY=TEXT runs only the tests whose title has TEXT in it (any case).
-    if let Ok(only) = std::env::var("SIM001_EXPECT_ONLY") {
-        a.plans.retain(|p| p.title.to_lowercase().contains(&only.to_lowercase()));
-    }
-    let section = a.suite.sections.iter().find(|s| s.slug == "league").expect("a league section").id;
-    let ours = a.suite.subtree(section);
-    // With SIM001_DOCS=DIR the results and pictures of the league's report go into the project's docs.
-    let docs = std::env::var("SIM001_DOCS").ok().map(PathBuf::from);
-    let opts = RunOptions { docs_dir: docs.clone(), ..Default::default() };
-    let mut driver = bindings();
-    let suite_time = suite_budget::Budget::from_env();
-    let report = expectation_story::Report {
-        results: a
-            .plans
-            .iter()
-            .map(|plan| {
-                if suite_time.spent() {
-                    suite_time.ran_out(&a.suite, plan, &driver)
-                } else {
-                    expectation_harness::run(&a.suite, std::slice::from_ref(plan), &mut driver, &opts).results.remove(0)
+    #[test]
+    fn every_test_of_the_section_passes() {
+        // With SIM001_DOCS=DIR the results and pictures of the league's report go into the project's docs.
+        let (mut a, docs) = section_suite::load_for_docs("league", None);
+        // SIM001_EXPECT_ONLY=TEXT runs only the tests whose title has TEXT in it (any case).
+        if let Ok(only) = std::env::var("SIM001_EXPECT_ONLY") {
+            a.plans.retain(|p| p.title.to_lowercase().contains(&only.to_lowercase()));
+        }
+        let section = a.suite.sections.iter().find(|s| s.slug == "league").expect("a league section").id;
+        let ours = a.suite.subtree(section);
+        let opts = RunOptions { docs_dir: docs.clone(), share_starts: false, ..Default::default() };
+        let mut driver = bindings();
+        let suite_time = suite_budget::Budget::from_env();
+        let report = expectation_story::Report {
+            results: a
+                .plans
+                .iter()
+                .map(|plan| {
+                    if suite_time.spent() {
+                        suite_time.ran_out(&a.suite, plan, &driver)
+                    } else {
+                        expectation_harness::run(&a.suite, std::slice::from_ref(plan), &mut driver, &opts)
+                            .results
+                            .remove(0)
+                    }
+                })
+                .collect(),
+        };
+        if let Some(dir) = &docs {
+            a.publish(dir, "league", &report).unwrap();
+        }
+        let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
+        for (p, r) in &ran {
+            println!("{:?} {} {:?}", r.status, p.title, r.start.error);
+            for (step, sr) in p.steps.iter().zip(&r.steps) {
+                for (c, cr) in step.checks.iter().zip(&sr.checks) {
+                    let var = a.suite.vocabulary.var(c.var);
+                    println!("    {}: {:?}", var.describe(&c.expect), cr.observed.as_ref().map(|v| v.to_string()));
                 }
-            })
-            .collect(),
-    };
-    if let Some(dir) = &docs {
-        a.publish(dir, "league", &report).unwrap();
-    }
-    let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
-    for (p, r) in &ran {
-        println!("{:?} {} {:?}", r.status, p.title, r.start.error);
-        for (step, sr) in p.steps.iter().zip(&r.steps) {
-            for (c, cr) in step.checks.iter().zip(&sr.checks) {
-                let var = a.suite.vocabulary.var(c.var);
-                println!("    {}: {:?}", var.describe(&c.expect), cr.observed.as_ref().map(|v| v.to_string()));
             }
         }
+        let bad: Vec<_> = ran
+            .iter()
+            .filter(|(_, r)| r.status != Status::Passed)
+            .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
+            .collect();
+        assert!(!ran.is_empty(), "no tests of the section ran");
+        assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
     }
-    let bad: Vec<_> = ran
-        .iter()
-        .filter(|(_, r)| r.status != Status::Passed)
-        .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
-        .collect();
-    assert!(!ran.is_empty(), "no tests of the section ran");
-    assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
 }

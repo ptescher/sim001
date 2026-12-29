@@ -24,9 +24,9 @@ Section: The flight computer
   controller. Only the serial line moves the plane.
 
 Vocabulary:
-  State: the TX15 is connected | not connected
+  State: the TX15 is connected | unplugged
     Set: connected: plug the TX15 into the flight computer
-    Set: not connected: unplug the TX15
+    Set: unplugged: unplug the TX15
     Shows: connected: the TX15 sends its channels down the serial line 150 times a second
   State: the TX15 roll stick is -100..100 %
     Set: move the roll stick of the TX15 to {value}
@@ -75,9 +75,9 @@ Vocabulary:
   State: the ground station map distance is 0..2000 m
     Set: fly the plane {value} north of home
     Shows: the plane on the map of the ground station is {value} m north of home
-  State: the ground station command is not sent | sent
+  State: the ground station command is unsent | sent
     Set: sent: press RTL on the ground station
-  State: the autopilot command is not received | received
+  State: the autopilot command is awaited | received
     Shows: received: ArduPilot gets the command of the ground station
   State: the ground station telemetry rate is 0..10000 bytes per second
     Shows: the ground station gets {value} bytes of telemetry each second

@@ -259,7 +259,7 @@ pub fn paint_minimap(
             let (left, top) = flat.to_screen(Vec2::new(t.centre_n + half, t.centre_e - half));
             let side = t.size_m * flat.scale;
             let at = Bounds { origin: pt(left, top), size: gpui::size(gpui::px(side), gpui::px(side)) };
-            let _ = window.paint_image(at, Corners::default(), img.clone(), 0, false);
+            let _ = window.paint_image(at, at, Corners::default(), img.clone(), 0, false);
         }
         let line: Vec<_> = data.mission.iter().filter_map(|(_, at, _)| at.map(|a| flat.to_screen(v2(a)))).collect();
         polyline(window, &line, 1.5, ca(WHITE, 0.8));

@@ -11,8 +11,8 @@ use crate::vehicle::{Vehicle, Waypoint, WpKind, mode_number};
 use glam::Vec2;
 use gpui::{
     AnyElement, Bounds, Context, Corners, Div, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderImage, ScrollDelta, ScrollWheelEvent,
-    SharedString, Stateful, Window, canvas, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString,
+    Stateful, Window, canvas, div, prelude::*, px,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -329,7 +329,7 @@ impl Gcs {
     }
 
     fn bf_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let p = (f32::from(ev.position.x), f32::from(ev.position.y));
         let Some((n, e)) = self.battlefield_ground(p) else { return };
         if ev.button == MouseButton::Left && self.circle.press(Vec2::new(n, e)) {
@@ -486,11 +486,11 @@ impl Gcs {
         cx.notify();
     }
 
-    fn map_scroll(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn map_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         self.map.bounds = self.map_bounds.get();
         let dy = match ev.delta {
             ScrollDelta::Pixels(p) => f32::from(p.y),
-            ScrollDelta::Lines(l) => l.y * 20.0,
+            ScrollDelta::Lines(l) | ScrollDelta::Pages(l) => l.y * 20.0,
         };
         let (sx, sy) = (f32::from(ev.position.x), f32::from(ev.position.y));
         if self.map.follow {
@@ -1259,7 +1259,7 @@ impl Render for Gcs {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev, _, cx| this.map_mouse_down(ev, cx)))
             .on_mouse_move(cx.listener(|this, ev, _, cx| this.map_mouse_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.map.drag = None))
-            .on_scroll_wheel(cx.listener(|this, ev, _, cx| this.map_scroll(ev, cx)));
+            .on_scroll(cx.listener(|this, ev, _, cx| this.map_scroll(ev, cx)));
 
         let map_screen =
             screen("TACTICAL SITUATION", Some(toolbar.into_any_element()), map_area.into_any_element()).flex_1();
@@ -1369,7 +1369,7 @@ impl Gcs {
         let view = button("view", "VIEW", if battlefield { Style::Active } else { Style::Normal }).on_click(
             cx.listener(|this, _, window, cx| {
                 this.switch_view();
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }),
         );
@@ -1449,7 +1449,7 @@ impl Gcs {
                 super::draw::fill_rect(window, x, y, w, h, c(0x000000));
                 match &feed {
                     Some(img) => {
-                        let _ = window.paint_image(b, Corners::default(), img.clone(), 0, false);
+                        let _ = window.paint_image(b, b, Corners::default(), img.clone(), 0, false);
                     }
                     None => {
                         super::draw::text(
@@ -1531,7 +1531,7 @@ impl Gcs {
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.rig.scroll(ev.delta);
                 cx.notify();
             }));
@@ -1591,7 +1591,7 @@ impl Gcs {
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.arm_circle();
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                         )

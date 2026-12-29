@@ -18,8 +18,8 @@ use teleoperation_core::{geo, link, vehicle};
 
 use geo::{Origin, TerrainMap};
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, point, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
+    px, size,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -57,7 +57,7 @@ sim001_gcs [options]
                      USB serial set to LUA and the t1sfc script running): the sticks, the telemetry and
                      the console's MAVLink all go through the radio
   --origin LAT,LON[,ALT]  SITL --home = the sim's pilot box (default matches ardupilot/start.sh)
-  --assets DIR       output of `sim001 --export-map` (default domains/teleoperation/console/assets)
+  --assets DIR       output of `sim001 --export-map` (default assets/maps/PLACE)
   --expect [SUITE]   run the acceptance tests in SUITE (default ../../../expectations) against this console
                      by clicking it, and exit; needs a vehicle, so use it with --station
   --only TEXT        with --expect: run only the tests whose title contains TEXT
@@ -83,11 +83,8 @@ fn main() {
     });
     let map = arg("--map");
     let mut origin = arg("--origin").and_then(|s| Origin::parse(&s)).unwrap_or(Origin::SITL_DEFAULT);
-    // A real place's map lives in domains/teleoperation/console/assets/<name>; the Alpine Valley's in domains/teleoperation/console/assets.
-    let assets = arg("--assets").map(PathBuf::from).unwrap_or_else(|| match &map {
-        Some(m) => default_assets().join(m),
-        None => default_assets(),
-    });
+    let assets =
+        arg("--assets").map(PathBuf::from).unwrap_or_else(|| station::map_dir(&station::repo_root(), map.as_deref()));
     let layout_mode = if arg("--layout").as_deref() == Some("single") { Mode::Single } else { Mode::Auto };
     // The tests' TX15 is the console's own, on the flight computer's serial line.
     let hosted = (radio_port.is_some() && flag("--expect") && arg("--tx15-serial").is_none()).then(|| {
@@ -145,7 +142,7 @@ fn main() {
     match &terrain {
         Some(t) => println!("terrain map {} ({:.0} m square)", t.png.display(), t.size_m),
         None => println!(
-            "no terrain map in {} (run `cargo run --release -- --export-map domains/teleoperation/console/assets` in the sim)",
+            "no terrain map in {} (run `cargo run --release -- --export-map assets/maps/valley` in the sim)",
             assets.display()
         ),
     }
@@ -187,10 +184,10 @@ fn main() {
             vehicle: vehicle.clone(),
         }
     });
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu { name: "SIM001 Ground Control".into(), items: vec![MenuItem::action("Quit", Quit)] }]);
+        cx.set_menus(vec![Menu::new("SIM001 Ground Control").items(vec![MenuItem::action("Quit", Quit)])]);
         let displays = screens::displays(cx);
         // The windows are frameless (content under a transparent title bar), so a layout
         // rectangle is the content rectangle.
@@ -216,46 +213,45 @@ fn main() {
         let console_bounds = rect_of(Pane::Console)
             .map(gpui_bounds)
             .unwrap_or_else(|| Bounds::centered(None, size(px(1840.0), px(1080.0)), cx));
-        let console = cx
-            .open_window(window_options("SIM001 Ground Control", console_bounds, (800.0, 540.0)), |window, cx| {
+        let (gcs_vehicle, gcs_terrain, gcs_sensor) = (vehicle.clone(), terrain.clone(), sensor.clone());
+        let battlefield = battlefield.clone();
+        let opening = cx.open_window(
+            window_options("SIM001 Ground Control", console_bounds, (800.0, 540.0)),
+            move |window, cx| {
                 screens::hide_window_buttons(window);
-                cx.new(|cx| {
-                    ui::app::Gcs::new(
-                        vehicle.clone(),
-                        tx,
-                        origin,
-                        terrain.clone(),
-                        sensor.clone(),
-                        battlefield.clone(),
-                        vtol,
-                        cx,
-                    )
-                })
-            })
-            .expect("open console window");
+                cx.new(|cx| ui::app::Gcs::new(gcs_vehicle, tx, origin, gcs_terrain, gcs_sensor, battlefield, vtol, cx))
+            },
+        );
 
-        if let Some(sensor) = sensor.clone() {
+        let opening_sensor = sensor.clone().map(|sensor| {
             let b = rect_of(Pane::Feed)
                 .map(gpui_bounds)
                 .unwrap_or_else(|| Bounds::centered(None, size(px(1280.0), px(760.0)), cx));
             let v = vehicle.clone();
-            cx.open_window(window_options("SIM001 Sensor", b, (320.0, 240.0)), |window, cx| {
+            cx.open_window(window_options("SIM001 Sensor", b, (320.0, 240.0)), move |window, cx| {
                 screens::hide_window_buttons(window);
                 cx.new(|cx| ui::sensor::SensorView::new(sensor, v, origin, cx))
             })
-            .expect("open sensor window");
-        }
+        });
 
-        if let Some(config) = expect {
-            expect::start(cx, console, config);
-        }
-
-        // Closing the console ends the session (and the sim it started).
-        let console_id = console.window_id();
-        cx.on_window_closed(move |cx| {
-            if !cx.windows().iter().any(|w| w.window_id() == console_id) {
-                cx.quit();
+        cx.spawn(async move |cx| {
+            let console = opening.await.expect("open console window");
+            if let Some(opening) = opening_sensor {
+                opening.await.expect("open sensor window");
             }
+            cx.update(|cx| {
+                // Closing the console ends the session (and the sim it started).
+                let console_id = console.window_id();
+                cx.on_window_closed(move |cx, closed| {
+                    if closed == console_id {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                if let Some(config) = expect {
+                    expect::start(cx, console, config);
+                }
+            });
         })
         .detach();
         cx.on_app_quit(move |_| {
@@ -287,13 +283,4 @@ fn window_options(title: &'static str, bounds: Bounds<gpui::Pixels>, min: (f32, 
         focus: true,
         ..Default::default()
     }
-}
-
-/// `domains/teleoperation/console/assets` whether run from the repo root or from the console's directory.
-fn default_assets() -> PathBuf {
-    if let Some(home) = std::env::var_os("SIM001_HOME") {
-        return PathBuf::from(home).join("assets");
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-    if manifest.exists() { manifest } else { PathBuf::from("domains/teleoperation/console/assets") }
 }

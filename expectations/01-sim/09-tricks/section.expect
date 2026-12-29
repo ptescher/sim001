@@ -1,0 +1,27 @@
+# Trick lessons and games (domains/recreation/tricks). They only watch the plane: nothing here
+# changes the flight or the world (src/places.rs has the test for that). In the tests, a
+# stand-in pilot flies the roll. See src/acceptance.rs and src/stunts.rs.
+
+Section: Tricks
+  Learn the figures of aerobatic flight, one step at a time, and then play with them. The
+  lessons and the games are an overlay on the view. The plane, the wind and the field stay
+  the same, and nothing that you see in the overlay can hit your plane.
+
+  Press K to start the [[trick lessons]]. Press K again for each game, and one more time to
+  stop. As an alternative, fly into the [[game place]] with the name of the game. You can
+  crash and start again as often as you want: a lesson waits for you.
+
+Vocabulary:
+  State: the tricks flown are 0..6
+    Shows: the game panel shows stars next to {value} of the tricks
+
+  Event: the pilot starts the trick lessons
+    Say: press K
+  Event: the pilot changes the tricks
+    Say: press K again
+  Event: the pilot toggles the game places
+    Say: press I
+  Event: the pilot flies into the place for the lessons
+    Say: fly into the yellow balloon with the name TRICK LESSONS
+  Event: the pilot flies a roll
+    Say: fly level at 25 m or higher. Pull the nose up a little. Hold the roll stick all the way to one side until the wings are level again. Then centre the stick

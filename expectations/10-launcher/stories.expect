@@ -5,14 +5,21 @@ Story: Your first flight from the launcher
   I want to start the sim from one window
   So that I do not need a terminal to fly
 
-  You start the plain T1-S Ranger in the sim alone, with no flight controller. The sim opens
+  You go through the four steps of the launcher, and start the plain T1-S Ranger in the sim alone,
+  with no flight controller. The sim opens
   in its own window, and the log slides up with its output. When you are done,
   you stop it from the launcher. To fly it, start it again and see [[Your first throw]].
 
   Scenario: Fly without ArduPilot, then stop
     When the launch target is FLY
-    And the flight controller choice is WITHOUT ARDUPILOT
     Then the launch target is FLY
+    When the pilot goes to the next step
+    Then the launcher step is PLANE
+    When the flight controller choice is WITHOUT ARDUPILOT
+    And the pilot goes to the next step
+    Then the launcher step is PLACE
+    When the pilot goes to the next step
+    Then the launcher step is READY
     When the pilot launches
     Then the program in the log is the simulator
     And the plane of the started sim is the T1-S Ranger
@@ -25,14 +32,15 @@ Story: Picking what to launch
   I want to choose what the launcher starts
   So that I fly the plane that I want, where I want
 
-  The LAUNCH screen has a card for what to start, a pair of buttons for the flight controller,
-  a picture of each place, and RAY TRACING beside LAUNCH. What is lit green is what LAUNCH
-  starts. The first line of the log shows the command that the launcher ran, so you can see
+  Each step has a picture for each choice. What is green is what LAUNCH starts, and the names of the
+  steps, along the top of the window, say what you picked. Click a name to go to that step. The
+  first line of the log shows the command that the launcher ran, so you can see
   what it chose. First you fly the VTOL at Cypress, ray traced. Then you start the station
   with the sticks direct.
 
   This tutorial shows the choices. You do not need it to start the ground station: the
-  launcher opens on GROUND STATION, WITH ARDUPILOT, in the Alpine Valley, so click LAUNCH. Ray
+  launcher opens with GROUND STATION, WITH ARDUPILOT and the Alpine Valley picked, so click READY,
+  then LAUNCH. Ray
   tracing needs an M3 or M4 chip, or other hardware ray tracing. Without it, leave RAY TRACING
   off.
 
@@ -106,3 +114,25 @@ Story: Setting up your radio
     Then the program in the log is the radio wizard
     When the radio wizard saves controls.cfg and closes
     Then the controls file is mapped
+
+Story: Flying at a real place
+  As a pilot
+  I want to fly at a place that I know
+  So that I practise where I fly for real
+
+  You pick the Berkeley waterfront. The launcher still downloads its map, because this is the first
+  time that you use it. You do not have to wait for that: LAUNCH downloads Berkeley before the other
+  places, and then starts the sim there. The next time, the sim starts immediately.
+
+  Scenario: Download Berkeley, then fly there
+    When the launch target is FLY
+    And the place choice is BERKELEY
+    Then the Berkeley map is downloading
+    When the pilot launches
+    Then the program in the log is the map download
+    And the progress bar is shown
+    When the map download finishes
+    Then the program in the log is the simulator
+    And the place of the started program is Berkeley
+    When the pilot stops the program
+    Then the program is stopped

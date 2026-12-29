@@ -39,6 +39,11 @@ pub fn mode(ch6: u16) -> FlightMode {
     }
 }
 
+/// Turtle mode is on (AUX3, channel 7, in µs).
+pub fn turtle_switch(ch7: u16) -> bool {
+    (1700..2100).contains(&ch7)
+}
+
 /// The beeper is on (AUX4, channel 8, in µs).
 pub fn beeper(ch8: u16) -> bool {
     (1700..2100).contains(&ch8)
@@ -69,7 +74,7 @@ pub fn receive(rc: &[u16; 16]) -> Option<(Sticks, AuxChannels)> {
         throttle: ((rc[2] as f32 - 1000.0) / 1000.0).clamp(0.0, 1.0),
         yaw: axis(rc[3]),
     };
-    Some((sticks, AuxChannels { ch5: rc[4], ch6: rc[5], ch8: rc[7] }))
+    Some((sticks, AuxChannels { ch5: rc[4], ch6: rc[5], ch7: rc[6], ch8: rc[7] }))
 }
 
 /// What the radio's switches change now. The radio decides while it flies; when it goes
@@ -82,11 +87,15 @@ pub fn follow(c: &SimCore, aux: Option<AuxChannels>, had_radio: bool) -> Vec<Inp
             if mode(aux.ch6) != c.wanted_mode() {
                 inputs.push(Input::Mode(mode(aux.ch6)));
             }
-            if arm_switch(aux.ch5) != c.arm_switch {
+            // And turtle mode: it counts as the whoop arms.
+            if turtle_switch(aux.ch7) != c.domain.turtle {
+                inputs.push(Input::TurtleSwitch(turtle_switch(aux.ch7)));
+            }
+            if arm_switch(aux.ch5) != c.domain.arm_switch {
                 inputs.push(Input::ArmSwitch(arm_switch(aux.ch5)));
             }
         }
-        None if had_radio && c.arm_switch => inputs.push(Input::ArmSwitch(false)),
+        None if had_radio && c.domain.arm_switch => inputs.push(Input::ArmSwitch(false)),
         None => {}
     }
     inputs
@@ -194,6 +203,35 @@ fn mix(bf: &Betaflight, p: &AircraftParams, torque: Vec3, throttle: f32) -> Actu
     c
 }
 
+/// Turtle mode, for a whoop on its back: the motors on the side that the roll and pitch stick
+/// points to turn backwards, as hard as the stick is far out. The other motors stand still, and the
+/// throttle does nothing. It turns about one axis, the one the stick is further out on. As with
+/// Betaflight's `crashflip_rate`, the motors ease off as the whoop turns faster, and stop when it is
+/// over: it does not go on round.
+pub fn turn_over(p: &AircraftParams, s: &FlightState, sticks: &Sticks) -> ActuatorCommands {
+    let (roll, pitch) = (sticks.roll.clamp(-1.0, 1.0), sticks.pitch.clamp(-1.0, 1.0));
+    let push = roll.abs().max(pitch.abs());
+    let mut c = ActuatorCommands::default();
+    if push < TURTLE_DEADBAND || (s.rot * Vec3::Y).y > 0.0 {
+        return c;
+    }
+    let push = push * (1.0 - s.omega.length() / TURTLE_RATE).max(0.0);
+    // Stick right turns the right side down, as in flight, and the right motors, turning backwards,
+    // pull that way.
+    let turn = if roll.abs() >= pitch.abs() { Vec3::NEG_Z * roll } else { Vec3::X * pitch };
+    for m in &p.motors {
+        if turn.dot(-m.pos.cross(m.dir)) > 0.0 {
+            c.out[m.channel] = -push;
+        }
+    }
+    c
+}
+
+/// The stick does nothing this near its middle, and turning this fast (rad/s) the whoop gets no more
+/// push.
+const TURTLE_DEADBAND: f32 = 0.15;
+const TURTLE_RATE: f32 = 10.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,10 +254,10 @@ mod tests {
         let params = (simulation_aircraft::find("air65").unwrap().params)();
         let mut c = SimCore::new(params, vec![], false, 9002);
         let radio = |c: &mut SimCore, aux: Option<(u16, u16)>, had: bool| {
-            let inputs = follow(c, aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch8: 1000 }), had);
+            let inputs = follow(c, aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch7: 1000, ch8: 1000 }), had);
             inputs.iter().for_each(|i| c.apply(i));
-            assert!(follow(c, aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch8: 1000 }), had).is_empty());
-            (c.armed, c.mode)
+            assert!(follow(c, aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch7: 1000, ch8: 1000 }), had).is_empty());
+            (c.domain.armed, c.domain.mode)
         };
         assert_eq!(radio(&mut c, Some((1000, 1000)), false), (false, FlightMode::Angle));
         assert_eq!(radio(&mut c, Some((2000, 1000)), true), (true, FlightMode::Angle));

@@ -10,7 +10,7 @@
 //! The launcher starts a stand-in of itself in place of each program (see `job::use_stand_in`),
 //! and keeps controls.cfg in a data folder of the run's own (`SIM001_DATA`).
 
-use crate::app::{self, HAND_FLOWN, Launcher, Target, TowersPlace, TowersSeat};
+use crate::app::{self, HAND_FLOWN, Launcher, Pack, Step, Target, TowersPlace, TowersSeat};
 use crate::job::layout;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
+use visualization_mappack::folders;
 
 /// The process exit code once the run is over (0 when everything that could run passed).
 pub static EXIT: AtomicI32 = AtomicI32::new(0);
@@ -42,6 +43,7 @@ const POLL: Duration = Duration::from_millis(250);
 const SLIDE: Duration = Duration::from_millis(300);
 
 const STATES: &[&str] = &[
+    "the launcher step",
     "the launch target",
     "the flight controller choice",
     "the hand-flown plane choice",
@@ -65,6 +67,8 @@ const STATES: &[&str] = &[
     "the seat of the started game",
     "the place of the started game",
     "the controls file",
+    "the Berkeley map",
+    "the progress bar",
 ];
 
 /// The choices that only TOWERS shows.
@@ -73,6 +77,7 @@ const TOWERS_ONLY: &[&str] =
 
 /// The states a Given can arrange.
 const ARRANGED: &[&str] = &[
+    "the launcher step",
     "the launch target",
     "the red team",
     "the drone cameras choice",
@@ -88,10 +93,13 @@ const ARRANGED: &[&str] = &[
     "the program in the log",
     "the program",
     "the controls file",
+    "the Berkeley map",
+    "the progress bar",
 ];
 
 /// The choices a step can set.
 const SETTABLE: &[&str] = &[
+    "the launcher step",
     "the launch target",
     "the flight controller choice",
     "the hand-flown plane choice",
@@ -104,6 +112,9 @@ const SETTABLE: &[&str] = &[
 ];
 
 const EVENTS: &[&str] = &[
+    "the launcher starts",
+    "the pilot goes to the next step",
+    "the pilot goes back a step",
     "the pilot launches",
     "the pilot stops the program",
     "the pilot sets up the controller",
@@ -111,6 +122,8 @@ const EVENTS: &[&str] = &[
     "the pilot renders the docs",
     "the pilot closes the log",
     "the pilot opens the log",
+    "the map download finishes",
+    "the map server stops for good",
 ];
 
 fn is(v: &str, subject: &str) -> bool {
@@ -141,6 +154,7 @@ fn click(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
 /// What the launcher shows now, read on the UI thread.
 #[derive(Clone)]
 struct Seen {
+    step: Step,
     target: Target,
     flight_controller: bool,
     hand_flown: &'static str,
@@ -153,21 +167,25 @@ struct Seen {
     towers_place: TowersPlace,
     busy: bool,
     log_open: bool,
-    /// The pictures under Place, by name.
+    /// The pictures on the PLACE step, by name.
     places: Vec<String>,
     /// The job's title, command line and whether it still runs.
     job: Option<(String, String, bool)>,
     mapped: bool,
+    /// Whether Berkeley can be flown.
+    berkeley: Pack,
+    progress: bool,
 }
 
 impl Seen {
     fn of(l: &Launcher) -> Seen {
         Seen {
+            step: l.step,
             target: l.choices.target,
             flight_controller: l.choices.flight_controller,
             hand_flown: l.choices.hand_flown,
             map: l.choices.map.clone(),
-            scene: l.choices.scene,
+            scene: l.choices.scene_flown(),
             raytrace: l.choices.raytrace,
             red_computer: l.choices.red_computer,
             cameras: l.choices.cameras,
@@ -176,6 +194,8 @@ impl Seen {
             busy: l.busy(),
             job: l.job.as_ref().map(|j| (j.title.clone(), j.command(), j.running())),
             mapped: l.mapping.exists,
+            berkeley: l.pack("berkeley"),
+            progress: l.job.as_ref().is_some_and(|j| j.progress().is_some()),
             log_open: l.log_open,
             places: l.place_tiles().into_iter().map(|t| t.name).collect(),
         }
@@ -193,6 +213,7 @@ impl Seen {
     fn read(&self, subject: &str) -> Result<Value, String> {
         let s = |v: &str| Ok(Value::from(v));
         match subject.to_lowercase().as_str() {
+            "the launcher step" => s(self.step.name(self.target)),
             "the launch target" => s(match self.target {
                 Target::Sim => "FLY",
                 Target::Station => "GROUND STATION",
@@ -238,6 +259,7 @@ impl Seen {
             "the place choice" => Ok(Value::from(match (&self.map, self.scene) {
                 (Some(m), _) => m.to_uppercase(),
                 (None, "winter") => "ALPINE WINTER".into(),
+                (None, "clubhouse") => "ALPINE CLUBHOUSE".into(),
                 (None, _) => "ALPINE VALLEY".into(),
             })),
             "the ray tracing choice" => s(if self.raytrace { "on" } else { "off" }),
@@ -250,7 +272,7 @@ impl Seen {
                     "the places of Towers"
                 }
                 p if p.iter().any(|n| n == "ALPINE VALLEY") => "the places",
-                p => return Err(format!("the pictures under Place are {}", p.join(", "))),
+                p => return Err(format!("the pictures on the PLACE step are {}", p.join(", "))),
             }),
             "the program in the log" => s(match self.job.as_ref().map(|(t, _, _)| t.as_str()) {
                 None => "nothing",
@@ -259,6 +281,7 @@ impl Seen {
                 Some(t) if t.starts_with("Towers") => "the Towers game",
                 Some("Controller setup") => "the radio wizard",
                 Some("Render the docs") => "the manual build",
+                Some(t) if t.starts_with("Map of") => "the map download",
                 Some(t) => return Err(format!("the log names {t}")),
             }),
             "the program" => s(match &self.job {
@@ -272,6 +295,8 @@ impl Seen {
                 "the T1-S Ranger"
             } else if self.has("--aircraft air65") {
                 "the Air65 II"
+            } else if self.has("--aircraft seeker3-betaflight") {
+                "the Seeker 3 on Betaflight"
             } else {
                 "none"
             }),
@@ -285,6 +310,8 @@ impl Seen {
                 "Cypress"
             } else if self.has("--map berkeley") {
                 "Berkeley"
+            } else if self.has("--scene clubhouse") {
+                "the Alpine Clubhouse"
             } else if self.has("--scene winter") {
                 "the Alpine Valley in winter"
             } else {
@@ -299,6 +326,12 @@ impl Seen {
             "the drone cameras of the started game" => s(if self.has("--no-cameras") { "off" } else { "on" }),
             "the ray tracing of the started program" => s(if self.has("--raytrace") { "on" } else { "off" }),
             "the controls file" => s(if self.mapped { "mapped" } else { "missing" }),
+            "the berkeley map" => s(match self.berkeley {
+                Pack::Missing => "missing",
+                Pack::Downloading => "downloading",
+                Pack::Ready => "downloaded",
+            }),
+            "the progress bar" => s(if self.progress { "shown" } else { "hidden" }),
             other => Err(format!("can't observe {other}")),
         }
     }
@@ -347,13 +380,36 @@ impl LauncherDriver {
     /// dirty window before a key press the same way.)
     fn click_button(&self, id: String) -> Result<(), String> {
         self.with_window(move |w, cx| {
-            w.draw(cx).clear();
+            w.draw(cx).clear(cx);
             let b = app::button_bounds(&id).ok_or_else(|| format!("the {id} button isn't on screen"))?;
             click(w, cx, b.center());
             Ok::<(), String>(())
         })??;
         std::thread::sleep(Duration::from_millis(150));
         Ok(())
+    }
+
+    /// Clicks a button of `step`, which is opened first if the launcher shows another: the way a
+    /// person goes there, by its name along the top of the window.
+    fn click_on(&self, step: Step, id: &str) -> Result<(), String> {
+        self.go_to(step)?;
+        self.click_button(id.into())
+    }
+
+    fn go_to(&self, step: Step) -> Result<(), String> {
+        if self.seen()?.step == step {
+            return Ok(());
+        }
+        self.click_button(step.id().into())?;
+        self.until(&format!("the step {step:?}"), |s| s.step == step)
+    }
+
+    /// Lets the log slide up. The slide starts when it is first drawn, and a window that is covered gets
+    /// no frames: without a draw here the log would still be at the bottom at the next click.
+    fn slide(&self) -> Result<(), String> {
+        self.with_window(|w, cx| w.draw(cx).clear(cx))?;
+        std::thread::sleep(SLIDE);
+        self.with_window(|w, cx| w.draw(cx).clear(cx))
     }
 
     /// Waits until `done` holds of what the launcher shows.
@@ -381,6 +437,44 @@ impl LauncherDriver {
             .map_err(|e| format!("couldn't write controls.cfg: {e}"))
     }
 
+    /// The pack of `name` there or not, with nothing downloading.
+    fn put_map(&self, name: &'static str, there: bool) -> Result<(), String> {
+        self.call(move |l, _, cx| {
+            l.stop_fetch();
+            let put = Self::write_map(name, there);
+            l.look_for_places();
+            cx.notify();
+            put
+        })?
+    }
+
+    /// The pack of `name` as `mapbuild` leaves it (only what says that it is there), or no pack.
+    fn write_map(name: &str, there: bool) -> Result<(), String> {
+        let pack = folders::pack_dir(name);
+        let _ = std::fs::remove_dir_all(&pack);
+        if !there {
+            return Ok(());
+        }
+        let stamp =
+            visualization_mappack::source_stamp(&layout().home.join("maps"), name).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&pack)
+            .and_then(|()| {
+                std::fs::write(pack.join(visualization_mappack::PackMeta::FILE), format!("source={stamp}\n"))
+            })
+            .map_err(|e| format!("couldn't write the map of {name}: {e}"))
+    }
+
+    /// Ends the program that runs, as when it ends by itself with an error.
+    fn end_program(&self) -> Result<(), String> {
+        let pid = self.call(|l, _, _| l.job.as_ref().filter(|j| j.running()).map(|j| j.pid()))?;
+        let pid = pid.ok_or("no program runs")?;
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        self.until("the program to end", |s| s.job.as_ref().is_some_and(|(_, _, running)| !running))
+    }
+
     fn choose(&mut self, var: &Variable, value: &Value) -> Result<(), String> {
         let want = text(value);
         // TOWERS's own choices are on screen only with TOWERS picked: a start that is not TOWERS
@@ -405,42 +499,54 @@ impl LauncherDriver {
         if is("the hand-flown plane choice", &var.subject) && seen.read(&var.subject).is_ok_and(|v| text(&v) == want) {
             return Ok(());
         }
-        let id = match var.subject.to_lowercase().as_str() {
-            "the launch target" => match want.as_str() {
-                "FLY" => "t-sim",
-                "TOWERS" => "t-towers",
-                _ => "t-station",
+        let (step, id) = match var.subject.to_lowercase().as_str() {
+            "the launcher step" => {
+                let step = Step::ALL
+                    .into_iter()
+                    .find(|s| [Target::Sim, Target::Towers].into_iter().any(|t| s.name(t) == want));
+                return self.go_to(step.ok_or_else(|| format!("the launcher has no step called {want}"))?);
             }
-            .to_string(),
-            "the red team" => if want == "COMPUTER" { "red-computer" } else { "red-nobody" }.to_string(),
-            "the towers seat" => format!("seat-{}", want.to_lowercase()),
+            "the launch target" => (
+                Step::Mode,
+                match want.as_str() {
+                    "FLY" => "t-sim",
+                    "TOWERS" => "t-towers",
+                    _ => "t-station",
+                }
+                .to_string(),
+            ),
+            "the red team" => (Step::Craft, if want == "COMPUTER" { "red-computer" } else { "red-nobody" }.to_string()),
+            "the towers seat" => (Step::Craft, format!("seat-{}", want.to_lowercase())),
             "the drone cameras choice" => {
                 if self.seen()?.cameras == (want == "on") {
                     return Ok(());
                 }
-                "cams".to_string()
+                (Step::Craft, "cams".to_string())
             }
-            "the flight controller choice" => if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string(),
+            "the flight controller choice" => {
+                (Step::Craft, if want == "WITH ARDUPILOT" { "fc-on" } else { "fc-off" }.to_string())
+            }
             "the hand-flown plane choice" => match HAND_FLOWN.iter().find(|(_, name, _)| *name == want) {
-                Some((_, _, button)) => button.to_string(),
+                Some((_, _, button)) => (Step::Craft, button.to_string()),
                 None => return Err(format!("the launcher has no plane called {want}")),
             },
             "the towers place choice" => match TowersPlace::ALL.into_iter().find(|p| p.name() == want) {
-                Some(p) => p.id().to_string(),
+                Some(p) => (Step::Place, p.id().to_string()),
                 None => return Err(format!("no place of Towers is called {want}")),
             },
-            "the place choice" if want == "ALPINE VALLEY" => "map-none".to_string(),
-            "the place choice" if want == "ALPINE WINTER" => "scene-winter".to_string(),
-            "the place choice" => format!("map-{}", want.to_lowercase()),
+            "the place choice" if want == "ALPINE VALLEY" => (Step::Place, "map-none".to_string()),
+            "the place choice" if want == "ALPINE WINTER" => (Step::Place, "scene-winter".to_string()),
+            "the place choice" if want == "ALPINE CLUBHOUSE" => (Step::Place, "scene-clubhouse".to_string()),
+            "the place choice" => (Step::Place, format!("map-{}", want.to_lowercase())),
             "the ray tracing choice" => {
                 if self.seen()?.raytrace == (want == "on") {
                     return Ok(());
                 }
-                "rt".to_string()
+                (Step::Ready, "rt".to_string())
             }
             s => return Err(format!("the launcher can't set {s}")),
         };
-        self.click_button(id)?;
+        self.click_on(step, &id)?;
         let subject = var.subject.clone();
         self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))
     }
@@ -453,6 +559,8 @@ impl Driver for LauncherDriver {
             l.reset();
             cx.notify();
         })?;
+        self.put_map("berkeley", false)?;
+        self.put_map("cypress", true)?;
         std::thread::sleep(SETTLE);
         Ok(())
     }
@@ -461,7 +569,16 @@ impl Driver for LauncherDriver {
         let subject = var.subject.to_lowercase();
         let want = text(value);
         match subject.as_str() {
-            s if SETTABLE.iter().any(|x| is(x, s)) => self.choose(var, value),
+            "the launcher step" => self.choose(var, value),
+            // A choice is on a step of its own: the start's step is shown again after it.
+            s if SETTABLE.iter().any(|x| is(x, s)) => {
+                let now = self.seen()?;
+                if now.read(&subject).is_ok_and(|v| text(&v) == want) {
+                    return Ok(());
+                }
+                self.choose(var, value)?;
+                self.go_to(now.step)
+            }
             "the log" => {
                 if self.seen()?.log_open == (want == "open") {
                     return Ok(());
@@ -489,24 +606,40 @@ impl Driver for LauncherDriver {
                     cx.notify();
                 })
             }
+            "the berkeley map" => {
+                self.put_map("berkeley", want == "downloaded")?;
+                if want == "downloading" {
+                    self.call(|l, _, _| l.fetch_places())?;
+                }
+                self.until(&format!("the Berkeley map to be {want}"), |s| {
+                    s.read("the Berkeley map").is_ok_and(|v| text(&v) == want)
+                })
+            }
             // What runs: a fresh launcher runs nothing; a program is started as a person would.
-            "the program" | "the program in the log" | "the launch button" => {
+            "the program" | "the program in the log" | "the launch button" | "the progress bar" => {
                 let now = self.seen()?;
                 if now.read(&subject).is_ok_and(|v| text(&v) == want) {
                     return Ok(());
                 }
                 let button = match (subject.as_str(), want.as_str()) {
                     ("the program", "running") | ("the launch button", "STOP") => "launch",
+                    ("the program in the log", "the map download") | ("the progress bar", "shown") => "launch",
                     ("the program in the log", "the radio wizard") => "calibrate",
                     ("the program in the log", "the manual build") => "render",
                     _ => return Err(format!("the launcher can't arrange that {subject} is {want}")),
                 };
+                // LAUNCH downloads the map of the place that is picked.
+                let download = want == "the map download" || (subject == "the progress bar" && want == "shown");
+                if download && now.map.as_deref() != Some("berkeley") {
+                    self.click_on(Step::Place, "map-berkeley")?;
+                }
                 if now.busy {
                     return Err(format!("a program already runs, so {button} can't start another"));
                 }
-                self.click_button(button.into())?;
-                std::thread::sleep(SLIDE);
-                self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))
+                if button == "render" { self.click_button(button.into()) } else { self.click_on(Step::Ready, button) }?;
+                self.slide()?;
+                self.until(&format!("{subject} to be {want}"), |s| s.read(&subject).is_ok_and(|v| text(&v) == want))?;
+                self.go_to(now.step)
             }
             s => Err(format!("the launcher can't arrange {s}")),
         }
@@ -518,28 +651,34 @@ impl Driver for LauncherDriver {
 
     fn perform(&mut self, event: &Event) -> Result<(), String> {
         match event.text.to_lowercase().as_str() {
+            // What the launcher does as it opens its window (`Launcher::new`).
+            "the launcher starts" => self.call(|l, _, _| l.fetch_places()),
             // The log slides up as the program starts: let it, before the screenshot.
-            "the pilot launches" => self.click_button("launch".into()).map(|()| std::thread::sleep(SLIDE)),
+            "the pilot goes to the next step" => self.click_button("next".into()),
+            "the pilot goes back a step" => self.click_button("back".into()),
+            "the pilot launches" => self.click_on(Step::Ready, "launch").and_then(|()| self.slide()),
             // A program that does not leave on Ctrl-C is ended after 3 s (`Job::poll`).
             "the pilot stops the program" => {
-                self.click_button("stop".into())?;
+                self.click_on(Step::Ready, "stop")?;
                 self.until("the program to stop", |s| !s.busy)
             }
-            "the pilot sets up the controller" => self.click_button("calibrate".into()),
+            "the pilot sets up the controller" => self.click_on(Step::Ready, "calibrate"),
             "the pilot renders the docs" => self.click_button("render".into()),
             "the pilot closes the log" => self.click_button("log-close".into()),
-            "the pilot opens the log" => self.click_button("log-open".into()).map(|()| std::thread::sleep(SLIDE)),
+            "the pilot opens the log" => self.click_button("log-open".into()).and_then(|()| self.slide()),
             "the radio wizard saves controls.cfg and closes" => {
                 Self::write_controls()?;
                 // The sim closes: the stand-in ends as the sim does when its window is closed.
-                let pid = self.call(|l, _, _| l.job.as_ref().filter(|j| j.running()).map(|j| j.pid()))?;
-                let pid = pid.ok_or("no program runs: the wizard isn't open")?;
-                #[cfg(unix)]
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGTERM);
-                }
-                self.until("the wizard to close", |s| s.job.as_ref().is_some_and(|(_, _, running)| !running))
+                self.end_program()
             }
+            // The stand-in ends when the pack is there, as `mapbuild` does (see `job::stand_in`).
+            "the map download finishes" => {
+                Self::write_map("berkeley", true)?;
+                self.until("the program after the download", |s| {
+                    s.busy && s.job.as_ref().is_some_and(|(title, ..)| !title.starts_with("Map of"))
+                })
+            }
+            "the map server stops for good" => self.end_program(),
             e => Err(format!("the launcher can't make {e} happen")),
         }
     }
@@ -580,6 +719,8 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         Ok(a) => a.with_coverage(),
         Err(e) => {
             eprint!("{e}");
+            // The launcher has started its download already.
+            let _ = window.update(cx, |l, _, _| l.shutdown());
             std::process::exit(1);
         }
     };
@@ -595,7 +736,7 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         loop {
             cx.background_executor().timer(Duration::from_millis(5)).await;
             while let Ok(job) = rx.try_recv() {
-                let _ = cx.update(|cx| job(cx, window));
+                cx.update(|cx| job(cx, window));
             }
         }
     })
@@ -605,7 +746,7 @@ pub fn start(cx: &mut App, window: WindowHandle<Launcher>, config: Config) {
         // The window paints once before the first click.
         std::thread::sleep(Duration::from_secs(1));
         println!("expect: {} tests of the launcher", acceptance.plans.len());
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 20, ..Default::default() };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 20, share_starts: false, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let suite_time = suite_budget::Budget::from_env();
         for plan in &acceptance.plans {

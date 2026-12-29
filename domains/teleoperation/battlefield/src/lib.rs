@@ -11,6 +11,7 @@
 //! - [`draw`] and [`theme`]: the drawing primitives and the look.
 
 pub mod camera;
+mod clip;
 pub mod draw;
 pub mod lag;
 pub mod lens;

@@ -61,8 +61,8 @@ impl Table {
         let n = self.names.len();
         for (i, name) in self.names.iter().enumerate() {
             out += &format!("{name:<14.13}");
-            for j in 0..n {
-                out += &if i == j { format!("{:>13}", "-") } else { format!("{:>+13.2}", self.cells[i][j]) };
+            for (j, cell) in self.cells[i].iter().enumerate() {
+                out += &if i == j { format!("{:>13}", "-") } else { format!("{cell:>+13.2}") };
             }
             let mean = self.cells[i].iter().sum::<f64>() / (n.max(2) - 1) as f64;
             out += &format!("{mean:>+9.2}\n");

@@ -4,7 +4,8 @@
 //! World frame as everywhere in the sim: +X east, +Y up, -Z north, in metres from home (the
 //! pilot box), with y = 0 at the ground there. The ground is coloured from the photos.
 
-use crate::terrain::{Building, Tree};
+use crate::terrain::{Building, Plant, PlantKind, Tree};
+use crate::town::{self, Boat, Dock, TownBuilding};
 use glam::{Vec2, Vec3};
 use std::path::Path;
 use visualization_mappack::{self as mappack, PackBox, PackMeta, Square, cover};
@@ -54,7 +55,14 @@ pub struct RealSite {
     core: Photo,
     landcover: Vec<u8>,
     pub trees: Vec<Tree>,
+    /// The buildings' boxes, for the physics and the map, and how each is built, for the renderer.
     pub buildings: Vec<Building>,
+    pub town: Vec<TownBuilding>,
+    pub docks: Vec<Dock>,
+    pub boats: Vec<Boat>,
+    /// The boulders of the sea wall: each one's middle and radius.
+    pub rocks: Vec<(Vec3, f32)>,
+    pub brush: Vec<Plant>,
     pub runway: Option<PackBox>,
     /// Sea level in world y (home ground is y = 0).
     pub water_level: f32,
@@ -111,6 +119,11 @@ impl RealSite {
             landcover,
             trees: vec![],
             buildings: vec![],
+            town: vec![],
+            docks: vec![],
+            boats: vec![],
+            rocks: vec![],
+            brush: vec![],
             runway: None,
             water_level,
         };
@@ -132,21 +145,26 @@ impl RealSite {
                 }
             })
             .collect();
-        site.buildings = mappack::read_boxes(&dir.join("buildings.txt"))
-            .iter()
-            .map(|b| {
-                let (x, z) = (b.east, -b.north);
-                let base = site.height(x, z);
-                Building {
-                    center: Vec3::new(x, base + b.height * 0.5, z),
-                    // Long axis along local Z, rotated by `yaw` (heading clockwise from north).
-                    size: Vec3::new(b.width, b.height, b.length),
-                    yaw: -b.heading.to_radians(),
-                    roof: crate::terrain::Roof::Auto,
-                    look: crate::terrain::Look::Plain,
-                }
-            })
-            .collect();
+        let ground = |x: f32, z: f32| site.height(x, z);
+        let town = town::buildings(&mappack::read_buildings(&dir.join("buildings.txt")), ground);
+        let docks = town::docks(&mappack::read_docks(&dir.join("docks.txt")), water_level, ground);
+        // A boulder in the water shows its top.
+        let rock = |s: &mappack::PackSpot| {
+            let y = ground(s.east, -s.north).max(water_level - 0.35 * s.size);
+            (Vec3::new(s.east, y + 0.15 * s.size, -s.north), s.size)
+        };
+        let rocks = mappack::read_spots(&dir.join("rocks.txt")).iter().map(rock).collect();
+        let bush = |(i, s): (usize, &mappack::PackSpot)| Plant {
+            pos: Vec3::new(s.east, ground(s.east, -s.north), -s.north),
+            height: s.size,
+            kind: PlantKind::Shrub,
+            shade: (i % 4) as u8,
+        };
+        let brush = mappack::read_spots(&dir.join("brush.txt")).iter().enumerate().map(bush).collect();
+        let bodies = town.iter().map(|b| b.body).collect();
+        (site.town, site.docks, site.rocks, site.brush) = (town, docks, rocks, brush);
+        site.buildings = bodies;
+        site.boats = town::boats(&mappack::read_boats(&dir.join("boats.txt")), water_level);
         site.runway = mappack::read_boxes(&dir.join("runway.txt")).first().copied();
         Ok(site)
     }

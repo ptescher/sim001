@@ -4,7 +4,7 @@
 //!   cargo run --release --bin sim001 -- --raytrace   ray-traced lighting (Bevy Solari)
 //!   cargo run --release --bin sim001 -- --ardupilot  physics backend for ArduPilot SITL (JSON, UDP 9002)
 //!   cargo run --release --bin sim001 -- --selftest   headless flight-model checks
-//!   cargo run --release -- --export-map domains/teleoperation/console/assets   map + heights for the ground station
+//!   cargo run --release -- --export-map assets/maps/valley [--if-changed]   map + heights for the ground station
 //!   cargo run --release --bin sim001 -- --ardupilot --feed  also stream the sensor camera (TCP 5600)
 //!   --battlefield                               serve the ground station's battlefield: the 3D picture of the field
 //!                                               from its camera (TCP 5620, see visualization_battlefield)
@@ -20,7 +20,9 @@
 //!   --fullscreen                                start borderless full-screen (F11 toggles); macOS Game Mode needs it
 //!   --aircraft ID                               which plane to fly (default t1s-ranger)
 //!   --map NAME                                  fly a real place from maps/NAME (see domains/visualization/mapbuild)
-//!   --scene valley|winter                       the Alpine Valley (with its ski village) in summer or in winter
+//!   --scene valley|winter|clubhouse             the Alpine Valley (with its ski village) in summer or in winter;
+//!                                               clubhouse: in winter, and a whoop or a Seeker 3 on Betaflight
+//!                                               starts indoors
 //!   --direct                                    with --ardupilot: start with the sticks flying (J toggles);
 //!                                              the whoop: the sim's own small Betaflight, not the real one
 //!   --expect [suite] [--docs dir]               run the acceptance tests in expectations/ (and write the docs)
@@ -38,17 +40,21 @@
 
 mod acceptance;
 // The 3D view is the visualization domain's engine; the sim is one of its sources.
-use visualization_engine::{camera, loading, mapgen, mesh_util, model, terrain, theme};
+use visualization_engine::{camera, clubhouse, loading, mapgen, mesh_util, model, surface, terrain, theme};
 mod ardupilot;
 mod betaflight;
 mod betaflight_sitl;
+mod coach;
 mod feed;
 mod flight_computer;
 mod games;
 mod hud;
 mod input;
+mod osd;
+mod overlay;
 mod pad_overlay;
 mod placement;
+mod places;
 mod power;
 mod radio;
 mod radio_overlay;
@@ -58,7 +64,9 @@ mod selftest;
 mod sim;
 mod sitl;
 mod sound;
+mod stunts;
 mod takeoff;
+mod takeoff_panel;
 mod test_radio;
 
 use bevy::prelude::*;
@@ -93,36 +101,10 @@ fn main() {
     if let Some(dir) = args
         .iter()
         .position(|a| a == "--export-map")
-        .map(|i| args.get(i + 1).map_or("domains/teleoperation/console/assets", |s| s.as_str()))
+        .map(|i| args.get(i + 1).map_or("assets/maps/valley", |s| s.as_str()))
     {
-        mapgen::export(dir);
+        mapgen::export(dir, flag("--if-changed"));
         return;
-    }
-    // Which version of the Alpine Valley: chosen before anything asks about the ground.
-    if let Some(name) = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)) {
-        let Some(e) = visualization_engine::environment::Environment::named(name) else {
-            eprintln!("--scene {name}: one of {}", visualization_engine::environment::Environment::NAMES.join(", "));
-            std::process::exit(2);
-        };
-        visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
-    }
-    // A real place, from a map pack: must be loaded before anything asks about the ground.
-    if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
-        let maps = sitl::resource_root().join("maps");
-        if let Err(e) = terrain::load_site(&maps, name) {
-            eprintln!("--map {name}: {e}\nBuild it with: cargo run --release -p visualization_mapbuild -- {name}");
-            std::process::exit(1);
-        }
-        let r = terrain::real().unwrap();
-        println!(
-            "map: {} (home {:.6}, {:.6}, {:.1} m AMSL, {} trees, {} buildings)",
-            r.meta.title,
-            r.meta.home_lat,
-            r.meta.home_lon,
-            r.meta.home_alt,
-            r.trees.len(),
-            r.buildings.len()
-        );
     }
     // Which plane to fly: `--aircraft ID` (see simulation_aircraft).
     let aircraft = match args.iter().position(|a| a == "--aircraft").and_then(|i| args.get(i + 1)) {
@@ -136,6 +118,39 @@ fn main() {
     };
     println!("aircraft: {}", aircraft.title);
     let mut params = (aircraft.params)();
+    // Which version of the Alpine Valley: chosen before anything asks about the ground.
+    if let Some(name) = args.iter().position(|a| a == "--scene").and_then(|i| args.get(i + 1)) {
+        let Some(mut e) = visualization_engine::environment::Environment::named(name) else {
+            eprintln!("--scene {name}: one of {}", visualization_engine::environment::Environment::NAMES.join(", "));
+            std::process::exit(2);
+        };
+        // Only a small quadcopter flies indoors: the others start at the pilot box.
+        if e.indoors && params.betaflight.is_none() {
+            println!("--scene {name}: the {} starts outdoors, at the pilot box", aircraft.title);
+            e.indoors = false;
+        }
+        visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
+    }
+    // A real place, from a map pack: must be loaded before anything asks about the ground.
+    if let Some(name) = args.iter().position(|a| a == "--map").and_then(|i| args.get(i + 1)) {
+        let maps = sitl::resource_root().join("maps");
+        if let Err(e) = terrain::load_site(&maps, name) {
+            eprintln!(
+                "--map {name}: {e}\nThe launcher downloads it when you pick the place, or: cargo run --release -p visualization_mapbuild -- {name}"
+            );
+            std::process::exit(1);
+        }
+        let r = terrain::real().unwrap();
+        println!(
+            "map: {} (home {:.6}, {:.6}, {:.1} m AMSL, {} trees, {} buildings)",
+            r.meta.title,
+            r.meta.home_lat,
+            r.meta.home_lon,
+            r.meta.home_alt,
+            r.trees.len(),
+            r.buildings.len()
+        );
+    }
     // Flown from the sticks (--direct), a plane that starts on the ground is thrown, as the plain T1-S is.
     if flag("--direct") && params.flight_controller {
         params.start = simulation_aircraft::StartStyle::Hand;
@@ -192,8 +207,11 @@ fn main() {
 
     // Trees/obstacles are generated with the rest of the world on the loading screen.
     let core = Arc::new(Mutex::new(SimCore::new(params.clone(), vec![], ap_enabled, ap_port)));
+    // The places that start the games are for a pilot: not in the scripted pictures, nor for a plane that a
+    // ground station flies (it could fly into one).
+    core.lock().unwrap().domain.places_on = !flag("--shots") && !flag("--ardupilot");
     if ap_enabled {
-        core.lock().unwrap().direct = direct;
+        core.lock().unwrap().domain.direct = direct;
         ardupilot::spawn_bridge(core.clone(), ap_port, ardupilot::Plane::Yours);
         if own_sitl || ap_by_service {
             sitl::watch_heartbeat(core.clone());
@@ -208,19 +226,18 @@ fn main() {
     // The whoop flies on the real Betaflight, if it is built. The tests and `--direct` keep the sim's
     // own small one, which runs in the sim's time.
     let betaflight_build = betaflight_sitl::binary(root);
-    if params.betaflight.is_some() && !direct && !flag("--expect") {
+    if let Some(bf) = params.betaflight.filter(|_| !direct && !flag("--expect")) {
         let data = sitl::data_dir(root);
-        let base = std::fs::read_to_string(root.join("betaflight/air65.txt")).unwrap_or_default();
-        let pilot = std::fs::read_to_string(data.join(betaflight_sitl::PILOT_SETTINGS)).ok();
-        let settings = betaflight_sitl::settings(&base, pilot.as_deref());
+        let settings = betaflight_sitl::settings_of(bf.name, root, &data);
+        let title = aircraft.title;
         if !betaflight_build.exists() {
             println!(
-                "the whoop flies on the sim's own small Betaflight; betaflight/build_native.sh builds the real one"
+                "the {title} flies on the sim's own small Betaflight; betaflight/build_native.sh builds the real one"
             );
         } else {
-            match betaflight_sitl::start(&betaflight_build, &data.join("logs/betaflight"), &settings) {
+            match betaflight_sitl::start(&betaflight_build, &betaflight_sitl::folder(bf.name, &data), &settings) {
                 Ok(running) => betaflight_sitl::fly(core.clone(), running),
-                Err(why) => eprintln!("{why}. The whoop flies on the sim's own small Betaflight."),
+                Err(why) => eprintln!("{why}. The {title} flies on the sim's own small Betaflight."),
             }
         }
     }
@@ -282,7 +299,7 @@ fn main() {
     if expect.is_some() {
         app.insert_resource(visualization_engine::camera::UiOffscreen(UVec2::new(1600, 900)));
     }
-    app.add_plugins(EnginePlugin { raytracing, liveries, tips: TIPS.to_vec() });
+    app.add_plugins(EnginePlugin { raytracing, title: aircraft.title.into(), liveries, tips: TIPS.to_vec() });
     // (Pictures and tests need no sound, and nobody wants to hear them.)
     app.add_plugins(visualization_sound::SoundPlugin {
         mute: flag("--mute"),
@@ -308,11 +325,18 @@ fn main() {
         )
         .add_systems(
             Update,
-            (hud::update_hud, pad_overlay::update_pad_overlay, radio_overlay::update_radio_overlay)
+            (
+                hud::update_hud,
+                pad_overlay::update_pad_overlay,
+                radio_overlay::update_radio_overlay,
+                takeoff_panel::update_takeoff_panel,
+            )
                 .chain()
                 .in_set(SimSet::Visual),
         );
     games::plugin(&mut app);
+    app.insert_resource(osd::Font::load(&sitl::data_dir(root)));
+    app.add_plugins((overlay::plugin, osd::plugin));
     let home = arg("--home")
         .and_then(|s| {
             let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -426,13 +450,14 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     hud::spawn_hud(&mut commands);
+    takeoff_panel::spawn_takeoff_panel(&mut commands);
     pad_overlay::spawn_pad_overlay(&mut commands);
     radio_overlay::spawn_radio_overlay(&mut commands);
 }
 
 /// The world's trees and buildings, once the engine has loaded them, are in the plane's way.
 fn take_obstacles(obstacles: Res<Obstacles>, sim: Res<SharedSim>) {
-    sim.0.lock().unwrap().obstacles = obstacles.0.clone();
+    sim.0.lock().unwrap().set_obstacles(obstacles.0.clone());
 }
 
 fn pose(s: &simulation_physics::FlightState, whoop: bool) -> Pose {
@@ -453,18 +478,18 @@ fn publish_scene(sim: Res<SharedSim>, input: Res<PilotInput>, mut scene: ResMut<
     let c = sim.0.lock().unwrap();
     for (i, slot) in scene.vehicles.iter_mut().enumerate() {
         *slot = match i {
-            0 => Some(pose(&c.state, c.params.betaflight.is_some())),
+            0 => Some(pose(&c.domain.state, c.params.whoop)),
             // With ArduPilot their planes are on the field between games too.
-            i => match &c.game {
+            i => match &c.domain.game {
                 Some(g) => g.opponents.get(i - 1).map(|o| pose(&o.state, false)),
-                None => c.parked.get(i - 1).map(|s| pose(s, false)),
+                None => c.domain.parked.get(i - 1).map(|s| pose(s, false)),
             },
         };
     }
     scene.wind = Wind {
-        from_dir: c.wind.from_dir,
-        speed: c.wind.speed,
-        at_sock: c.wind_at(Vec3::new(18.0, 5.0, 6.0), c.state.time),
+        from_dir: c.domain.wind.from_dir,
+        speed: c.domain.wind.speed,
+        at_sock: c.wind_at(Vec3::new(18.0, 5.0, 6.0), c.domain.state.time),
     };
     view.cycle |= input.has(Action::Camera);
     view.toggle_auto_zoom |= input.has(Action::Zoom);
@@ -530,7 +555,7 @@ fn sim_update(
         input.sticks = input::Sticks { roll, pitch, throttle, yaw };
     }
     // (A hook, the tests' stand-in pilot, holds the sticks itself.)
-    if c.hook.is_none() && input.sticks != c.sticks {
+    if c.hook.is_none() && input.sticks != c.domain.sticks {
         put(&mut c, replay::Input::Sticks(input.sticks));
     }
     c.pilot_radio = input.profile == Some(input::Profile::Radio);
@@ -556,6 +581,7 @@ fn sim_update(
     if c.reset_countdown() == Some(0.0) {
         if whoop_keys {
             put(&mut c, replay::Input::ArmSwitch(false));
+            put(&mut c, replay::Input::TurtleSwitch(false));
         }
         put(&mut c, replay::Input::AutoReset);
     }
@@ -565,17 +591,33 @@ fn sim_update(
             Action::Launch => put(&mut c, replay::Input::Throw),
             Action::Race => put(&mut c, replay::Input::Game(recreation_games::Kind::Race)),
             Action::Tag => put(&mut c, replay::Input::Game(recreation_games::Kind::Tag)),
+            Action::Tricks => put(&mut c, replay::Input::Tricks),
+            Action::Places => {
+                let on = !c.domain.places_on;
+                put(&mut c, replay::Input::Places(on));
+                input.notice = format!("Game places {}", if on { "shown" } else { "hidden" });
+            }
             Action::Reset => {
                 if whoop_keys {
                     put(&mut c, replay::Input::ArmSwitch(false));
+                    put(&mut c, replay::Input::TurtleSwitch(false));
                 }
                 put(&mut c, replay::Input::Reset);
+            }
+            Action::Turtle if whoop_keys => {
+                // On the ground it goes with a whoop that is disarmed: B arms it after that. In the
+                // air the switch does nothing, and the whoop flies on.
+                if c.domain.state.on_ground {
+                    put(&mut c, replay::Input::ArmSwitch(false));
+                }
+                let on = !c.domain.turtle;
+                put(&mut c, replay::Input::TurtleSwitch(on));
             }
             Action::ApArm if whoop_keys => {
                 // B is a push button: a try that was refused starts again from off.
                 // The real Betaflight sees the switch only as the channels go to it: one move a press.
                 let linked = c.whoop_link.is_some();
-                let on = if linked { !c.arm_switch } else { !c.armed };
+                let on = if linked { !c.domain.arm_switch } else { !c.domain.armed };
                 put(&mut c, replay::Input::ArmSwitch(false));
                 if on {
                     put(&mut c, replay::Input::ArmSwitch(true));
@@ -585,12 +627,12 @@ fn sim_update(
                 let next = betaflight::next_mode(c.wanted_mode());
                 put(&mut c, replay::Input::Mode(next));
             }
-            Action::ApArm | Action::Mode if whoop => {
-                input.notice = "The switches of the radio arm the whoop and pick the mode".into();
+            Action::ApArm | Action::Mode | Action::Turtle if whoop => {
+                input.notice = "The switches of the radio arm it, pick the mode and switch turtle mode".into();
             }
             // Self-levelling and rate hold are a flight controller's: a plane without one stays in MANUAL.
-            Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.direct) => {
-                let next = c.mode.next();
+            Action::Mode if c.params.flight_controller && (!c.ap.enabled || c.domain.direct) => {
+                let next = c.domain.mode.next();
                 put(&mut c, replay::Input::Mode(next));
             }
             Action::Rewind => {
@@ -601,20 +643,20 @@ fn sim_update(
                 };
             }
             Action::ControlSource if c.ap.enabled => {
-                c.direct = !c.direct;
-                input.notice = if c.direct {
-                    format!("DIRECT: sticks fly the plane ({}); ArduPilot only watches", c.mode.label())
+                c.domain.direct = !c.domain.direct;
+                input.notice = if c.domain.direct {
+                    format!("DIRECT: sticks fly the plane ({}); ArduPilot only watches", c.domain.mode.label())
                 } else {
                     "ARDUPILOT flies the plane".into()
                 };
             }
             Action::Rates => {
-                let high = !c.high_rates;
+                let high = !c.domain.high_rates;
                 put(&mut c, replay::Input::Rates(high));
             }
-            Action::Pause => c.paused = !c.paused,
+            Action::Pause => c.domain.paused = !c.domain.paused,
             Action::DiffThrust => {
-                let on = !c.diff_thrust;
+                let on = !c.domain.diff_thrust;
                 put(&mut c, replay::Input::DiffThrust(on));
             }
             Action::Recharge => {
@@ -631,7 +673,7 @@ fn sim_update(
     }
 
     // Wind controls.
-    let mut wind = c.wind;
+    let mut wind = c.domain.wind;
     if keys.just_pressed(KeyCode::BracketRight) {
         wind.speed = (wind.speed + 1.0).min(15.0);
     }
@@ -647,7 +689,7 @@ fn sim_update(
     if keys.just_pressed(KeyCode::Slash) {
         wind.turbulence = if wind.turbulence >= 0.99 { 0.0 } else { (wind.turbulence + 0.25).min(1.0) };
     }
-    if wind != c.wind {
+    if wind != c.domain.wind {
         put(&mut c, replay::Input::Wind(wind));
     }
     drop(put);
@@ -662,7 +704,7 @@ fn sim_update(
         // Physics is stepped by the ArduPilot bridge's thread, or Betaflight's.
         return;
     }
-    if c.paused {
+    if c.domain.paused {
         *acc = 0.0;
         return;
     }
@@ -732,11 +774,11 @@ mod tests {
         fn frame(&mut self, aux: Option<(u16, u16)>, throttle: f32, key: Option<Action>) -> (bool, &'static str) {
             let mut input = self.0.world_mut().resource_mut::<PilotInput>();
             input.sticks = Sticks { throttle, ..Default::default() };
-            input.radio_aux = aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch8: 1000 });
+            input.radio_aux = aux.map(|(ch5, ch6)| AuxChannels { ch5, ch6, ch7: 1000, ch8: 1000 });
             input.actions = key.into_iter().collect();
             self.0.update();
             let c = self.0.world().resource::<SharedSim>().0.lock().unwrap();
-            (c.armed, c.mode.label())
+            (c.domain.armed, c.domain.mode.label())
         }
     }
 
@@ -770,7 +812,7 @@ mod tests {
             rc[..6].copy_from_slice(&ch);
             w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
             let (armed, mode) = w.frame(None, 0.7, None);
-            (armed, mode, w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks)
+            (armed, mode, w.0.world().resource::<SharedSim>().0.lock().unwrap().domain.sticks)
         };
         assert_eq!(line([1500, 1500, 1000, 1500, 1000, 1000]), (false, "ANGLE", Sticks::default()));
         assert_eq!(line([1500, 1500, 1000, 1500, 2000, 1500]), (true, "HORIZON", Sticks::default()));
@@ -795,6 +837,34 @@ mod tests {
         assert_eq!(modes, ["HORIZON", "ACRO", "ANGLE"]);
     }
 
+    /// On its back, F and B put the whoop in turtle mode, and F again ends it, disarmed. In the air F
+    /// does not disarm it.
+    #[test]
+    fn the_keyboard_switches_turtle_mode() {
+        let mut w = Whoop::new();
+        let core = w.0.world().resource::<SharedSim>().0.clone();
+        let state = |c: &sim::SimCore| (c.domain.turtle, c.domain.armed, c.domain.flipping);
+        core.lock().unwrap().domain.state.on_ground = true;
+        w.frame(None, 0.0, Some(Action::ApArm));
+        core.lock().unwrap().domain.state.on_ground = true;
+        w.frame(None, 0.0, Some(Action::Turtle));
+        assert_eq!(state(&core.lock().unwrap()), (true, false, false), "it disarms on the ground");
+        w.frame(None, 0.0, Some(Action::ApArm));
+        assert_eq!(state(&core.lock().unwrap()), (true, true, true));
+        w.frame(None, 0.0, Some(Action::Turtle));
+        assert_eq!(state(&core.lock().unwrap()), (false, false, false));
+        w.frame(None, 0.0, Some(Action::ApArm));
+        {
+            let mut c = core.lock().unwrap();
+            c.domain.state.on_ground = false;
+            c.domain.state.pos.y += 20.0;
+        }
+        w.frame(None, 0.0, Some(Action::Turtle));
+        assert_eq!(state(&core.lock().unwrap()), (true, true, false), "in the air it flies on");
+        w.frame(None, 0.0, Some(Action::Reset));
+        assert_eq!(state(&core.lock().unwrap()), (false, false, false));
+    }
+
     /// Every plane is flown by a radio on its serial line. CH2 is ArduPlane's: high is nose up.
     #[test]
     fn a_radio_on_its_serial_line_flies_the_ranger() {
@@ -803,14 +873,14 @@ mod tests {
         (rc[0], rc[1], rc[2], rc[3]) = (2000, 1250, 1600, 1000);
         w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
         w.frame(None, 0.0, None);
-        let s = w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks;
+        let s = w.0.world().resource::<SharedSim>().0.lock().unwrap().domain.sticks;
         assert_eq!((s.roll, s.pitch, s.yaw), (1.0, -0.5, -1.0));
         assert!((s.throttle - 0.6).abs() < 1e-3);
         // Lost: the keys have it.
         rc[2] = aviation_computer::FAILSAFE_THROTTLE;
         w.0.world().resource::<SharedSim>().0.lock().unwrap().uart_rc = Some(rc);
         w.frame(None, 0.2, None);
-        assert_eq!(w.0.world().resource::<SharedSim>().0.lock().unwrap().sticks.throttle, 0.2);
+        assert_eq!(w.0.world().resource::<SharedSim>().0.lock().unwrap().domain.sticks.throttle, 0.2);
     }
 
     /// Crashed with the arm switch on and the throttle open, the whoop comes back by itself after
@@ -830,12 +900,12 @@ mod tests {
             }
             let c = core.lock().unwrap();
             let next = takeoff::steps(&c, &watch, takeoff::Hands::Radio).into_iter().find(|s| !s.done).unwrap();
-            (c.state.phase == simulation_physics::Phase::Crashed, watch.flown, next.text)
+            (c.domain.state.phase == simulation_physics::Phase::Crashed, watch.flown, next.text)
         };
         fly(&mut w, 1.0, false, 0.0);
         fly(&mut w, 0.5, true, 0.0);
         assert!(fly(&mut w, 1.0, true, 0.6).1, "it flies");
-        core.lock().unwrap().state.phase = simulation_physics::Phase::Crashed;
+        core.lock().unwrap().domain.state.phase = simulation_physics::Phase::Crashed;
         assert!(fly(&mut w, 19.0, true, 0.6).0, "still down");
         assert_eq!(fly(&mut w, 3.0, true, 0.6), (false, false, "Throttle stick all the way down".into()));
         assert_eq!(fly(&mut w, 0.5, true, 0.0).2, "Flip SA (arm, CH5) OFF");

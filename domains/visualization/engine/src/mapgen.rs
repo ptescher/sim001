@@ -1,11 +1,15 @@
 //! Headless export of a top-down "satellite" map and height grid for the ground station.
 //!
-//!   cargo run --release -- --export-map domains/teleoperation/console/assets
+//!   cargo run --release -- --export-map assets/maps/valley [--if-changed]
 //!
 //! Writes `terrain_map.png` (shaded orthophoto: baked ground colours, lake, runway, trees with
 //! sun shadows, buildings), `terrain_height.bin` (little-endian f32 grid of ground height above
 //! home) and `terrain_map.txt` (georeference). Map coordinates are metres north/east of home,
 //! which is the pilot box: the same origin ArduPilot SITL uses for its home position.
+//!
+//! The georeference has a stamp of the world and of the code that drew it (`world=`). With
+//! `--if-changed` a map with the stamp of today's world is left as it is, so whoever needs a map
+//! asks for it each time, and never has an old one.
 
 use crate::field::sun_dir;
 use crate::terrain;
@@ -141,9 +145,50 @@ fn overlay_objects(img: &mut [[f32; 3]], n: usize) {
     }
 }
 
-pub fn export(dir: &str) {
+/// What the map is drawn from: the code (`build.rs`), the season, and the ground, the trees and the
+/// lakes of a valley that a game lays out.
+fn world_stamp() -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |v: f32| {
+        for b in v.to_bits().to_le_bytes() {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    add(f32::from(u8::from(crate::environment::winter())));
+    let n = 64;
+    for j in 0..n {
+        for i in 0..n {
+            let (x, z) = px_world(i, j, n);
+            add(terrain::ground_height(x, z));
+        }
+    }
+    if let Some(arena) = terrain::arena() {
+        for t in &arena.trees {
+            [t.pos.x, t.pos.z, t.height].into_iter().for_each(&mut add);
+        }
+        for l in &arena.lakes {
+            [l.centre.x, l.centre.y, l.radius].into_iter().for_each(&mut add);
+        }
+    }
+    format!("{}-{hash:016x}", env!("SIM001_MAP_CODE"))
+}
+
+/// Whether the whole map is in `dir`, drawn from the world with this stamp.
+fn up_to_date(dir: &Path, stamp: &str) -> bool {
+    let meta = std::fs::read_to_string(dir.join("terrain_map.txt")).unwrap_or_default();
+    meta.lines().any(|l| l.strip_prefix("world=") == Some(stamp))
+        && ["terrain_map.png", "terrain_height.bin"].iter().all(|f| dir.join(f).exists())
+}
+
+/// Exports the map into `dir`, unless `if_changed` and the one there is of today's world.
+pub fn export(dir: &str, if_changed: bool) {
     let t0 = std::time::Instant::now();
     let dir = Path::new(dir);
+    let stamp = world_stamp();
+    if if_changed && up_to_date(dir, &stamp) {
+        println!("  {} (up to date)", dir.display());
+        return;
+    }
     std::fs::create_dir_all(dir).expect("create map output directory");
 
     let n = MAP_PX;
@@ -180,7 +225,7 @@ pub fn export(dir: &str) {
     let centre = Vec3::ZERO - Vec3::new(terrain::pilot_pos().x, 0.0, terrain::pilot_pos().z);
     let meta = format!(
         "# sim001 map export. Map centre is given in metres north/east of home (the pilot box).\n\
-size_m={size}\nmap_px={n}\ncentre_north={cn}\ncentre_east={ce}\nheight_n={hn}\n\
+size_m={size}\nmap_px={n}\ncentre_north={cn}\ncentre_east={ce}\nheight_n={hn}\nworld={stamp}\n\
 {runway}",
         size = 2.0 * HALF,
         cn = -centre.z,
@@ -199,6 +244,34 @@ size_m={size}\nmap_px={n}\ncentre_north={cn}\ncentre_east={ce}\nheight_n={hn}\n\
             String::new()
         },
     );
+    // Last: its stamp says that the rest is there.
     std::fs::write(dir.join("terrain_map.txt"), meta).expect("write terrain_map.txt");
     println!("map exported to {} in {:.1} s", dir.display(), t0.elapsed().as_secs_f32());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_is_kept_while_its_world_is_the_same_and_drawn_again_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("sim001-mapgen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        assert!(!up_to_date(&dir, "a1"), "there is no map yet");
+        write("terrain_map.txt", "size_m=3200\nworld=a1\n");
+        assert!(!up_to_date(&dir, "a1"), "its picture is missing");
+        write("terrain_map.png", "a picture");
+        write("terrain_height.bin", "heights");
+        assert!(up_to_date(&dir, "a1"));
+        assert!(!up_to_date(&dir, "b2"), "the terrain has changed");
+        write("terrain_map.txt", "size_m=3200\n");
+        assert!(!up_to_date(&dir, "a1"), "a map from before maps had a stamp");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_stamp_of_a_world_is_the_same_each_time() {
+        assert_eq!(world_stamp(), world_stamp());
+    }
 }

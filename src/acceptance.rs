@@ -10,8 +10,10 @@
 use crate::camera::{CamMode, CamState};
 use crate::hud::HudState;
 use crate::input::PilotInput;
-use crate::loading::AppState;
+use crate::loading::{AppState, Shown};
+use crate::places::Start;
 use crate::sim::{FlightMode, SimCore, Sticks};
+use crate::stunts::Stunt;
 use crate::{SharedSim, SimSet};
 use bevy::app::AppExit;
 use bevy::prelude::*;
@@ -20,11 +22,13 @@ use bevy::window::WindowOccluded;
 use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions};
 use expectation_model::{Event, Value, Variable};
 use recreation_games::{Clock, Errand, Kind, StandIn};
+use recreation_tricks::{Mode, Trick};
 use simulation_physics::{Phase, Shape, tree};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use visualization_engine::clubhouse;
 use visualization_sound::Sound;
 
 /// What each event of the vocabulary presses.
@@ -35,6 +39,8 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot changes flight mode", KeyCode::KeyM),
     ("pilot arms the whoop", KeyCode::KeyB),
     ("pilot disarms the whoop", KeyCode::KeyB),
+    ("pilot switches turtle mode on", KeyCode::KeyF),
+    ("pilot switches turtle mode off", KeyCode::KeyF),
     ("pilot changes rates", KeyCode::KeyL),
     ("pilot toggles differential thrust", KeyCode::KeyX),
     ("pilot changes the view", KeyCode::KeyC),
@@ -46,6 +52,9 @@ const KEYS: &[(&str, KeyCode)] = &[
     ("pilot fits a fresh battery", KeyCode::KeyV),
     ("pilot starts a race", KeyCode::KeyG),
     ("pilot starts a game of tag", KeyCode::KeyT),
+    ("pilot starts the trick lessons", KeyCode::KeyK),
+    ("pilot changes the tricks", KeyCode::KeyK),
+    ("pilot toggles the game places", KeyCode::KeyI),
     // With ArduPilot flying the plane (a VTOL): B is its arm switch, and 4 sets the throttle to 80 %.
     ("pilot arms the plane", KeyCode::KeyB),
     ("pilot opens the throttle to climb", KeyCode::Digit4),
@@ -67,10 +76,19 @@ const FLOWN: &[&str] = &[
     "chaser tags the plane",
     "pilot leaves the arena",
     "clock runs out",
+    "pilot flies into the place for tag",
+    "pilot flies into the place for the lessons",
+    "pilot flies a roll",
     "pilot sends the plane home",
     "whoop drifts into a tree",
     "whoop flies fast into a tree",
+    "whoop flies into a wall of the clubhouse",
+    "whoop climbs into a ceiling of the clubhouse",
+    "whoop flies out through the terrace door",
+    "pilot turns the whoop over",
+    "minute passes",
     "reset countdown ends",
+    "scenery is ready",
 ];
 
 /// States the driver can read (all of them), and the ones it can put in place directly.
@@ -82,6 +100,9 @@ const OBSERVED: &[&str] = &[
     "wings",
     "flight mode",
     "whoop",
+    "position of the whoop",
+    "place of the whoop",
+    "turtle mode",
     "rates",
     "differential thrust",
     "view",
@@ -99,6 +120,12 @@ const OBSERVED: &[&str] = &[
     "lap count",
     "cut count",
     "chaser",
+    "tricks",
+    "tricks flown",
+    "game places",
+    "plane on the loading screen",
+    "place on the loading screen",
+    "picture on the loading screen",
 ];
 const STICKS: &[&str] = &["throttle", "pitch stick", "roll stick"];
 /// Wings within this many degrees of level count as level.
@@ -168,6 +195,8 @@ struct Standin {
     held: Sticks,
     errand: Option<Errand>,
     pilot: StandIn,
+    /// A trick it flies, outside a game.
+    stunt: Option<Stunt>,
 }
 
 type Shared = Arc<Mutex<Standin>>;
@@ -227,7 +256,7 @@ pub fn plugin(
             deadline: Mutex::new(None),
             needs: if services.is_empty() { vec![] } else { vec!["ardupilot".to_string()] },
         };
-        let opts = RunOptions { docs_dir: docs.clone(), patience: 100, ..Default::default() };
+        let opts = RunOptions { docs_dir: docs.clone(), patience: 100, share_starts: false, ..Default::default() };
         let mut report = expectation_story::Report::default();
         let began = std::time::Instant::now();
         for plan in &acceptance.plans {
@@ -405,22 +434,26 @@ fn track_occlusion(mut events: MessageReader<WindowOccluded>, mut occluded: ResM
 fn install_standin(sim: &Arc<Mutex<SimCore>>, standin: Shared) {
     sim.lock().unwrap().hook = Some(Box::new(move |c: &mut SimCore, dt: f32| {
         let mut st = standin.lock().unwrap();
-        c.sticks = st.held;
-        let Some(game) = &c.game else {
+        c.domain.sticks = st.held;
+        if let Some(stunt) = &mut st.stunt {
+            c.domain.sticks = stunt.fly(c, dt);
+            return;
+        }
+        let Some(game) = &c.domain.game else {
             st.errand = None;
             return;
         };
-        if !matches!(c.state.phase, Phase::Launching | Phase::Flying) {
+        if !matches!(c.domain.state.phase, Phase::Launching | Phase::Flying) {
             return;
         }
         let errand = st.errand.unwrap_or(match game.kind {
             Kind::Race => Errand::Race,
             Kind::Tag => Errand::Loiter,
         });
-        let hands = st.pilot.fly(game, &c.state, errand, &crate::terrain::WorldTerrain, dt);
+        let hands = st.pilot.fly(game, &c.domain.state, errand, &crate::terrain::WorldTerrain, dt);
         // MANUAL moves the surfaces by the stick through the rates and an expo: undo both.
-        let rate = if c.high_rates { 1.0 } else { 0.65 };
-        c.sticks = Sticks {
+        let rate = if c.domain.high_rates { 1.0 } else { 0.65 };
+        c.domain.sticks = Sticks {
             roll: unexpo(hands.aileron / rate, 0.3),
             pitch: unexpo(hands.elevator / rate, 0.3),
             yaw: unexpo(hands.rudder / rate, 0.2),
@@ -569,20 +602,23 @@ impl SimDriver {
     /// The events the stand-in pilot flies, or the test waits for: each returns when it has
     /// happened.
     fn fly(&self, event: &str) -> Result<(), String> {
-        let laps = |c: &SimCore| c.game.as_ref().map_or(0, |g| g.your_laps());
-        let cuts = |c: &SimCore| c.game.as_ref().map_or(0, |g| g.your_cuts());
-        let chaser = |c: &SimCore| c.game.as_ref().and_then(|g| g.chaser());
+        let laps = |c: &SimCore| c.domain.game.as_ref().map_or(0, |g| g.your_laps());
+        let cuts = |c: &SimCore| c.domain.game.as_ref().map_or(0, |g| g.your_cuts());
+        let chaser = |c: &SimCore| c.domain.game.as_ref().and_then(|g| g.chaser());
         match event {
             "pilot ends the game" => {
-                let key = match self.sim(|c| c.game.as_ref().map(|g| g.kind))? {
+                let key = match self.sim(|c| c.domain.game.as_ref().map(|g| g.kind))? {
                     Some(Kind::Race) => KeyCode::KeyG,
                     Some(Kind::Tag) => KeyCode::KeyT,
                     None => return Err("there is no game to end".into()),
                 };
                 self.press(key)
             }
-            "countdown ends" => self
-                .until(10.0, "GO", |c| c.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::CountingDown { .. }))),
+            // The sim answers the tests from then on (see `serve`).
+            "scenery is ready" => self.call(|_| ()),
+            "countdown ends" => self.until(10.0, "GO", |c| {
+                c.domain.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::CountingDown { .. }))
+            }),
             "pilot flies a lap" => {
                 let before = self.sim(move |c| laps(c))?;
                 self.errand(Errand::Race)?;
@@ -606,7 +642,7 @@ impl SimDriver {
                 // only two minutes long.
                 self.errand(Errand::Meet)?;
                 self.sim(|c| {
-                    if let Some(g) = &mut c.game {
+                    if let Some(g) = &mut c.domain.game {
                         g.chase_you = true;
                     }
                 })?;
@@ -619,15 +655,73 @@ impl SimDriver {
                 r
             }
             "clock runs out" => self.until(150.0, "the end of the game", |c| {
-                c.game.as_ref().is_some_and(|g| matches!(g.clock, Clock::Stopped { .. }))
+                c.domain.game.as_ref().is_some_and(|g| matches!(g.clock, Clock::Stopped { .. }))
             }),
             "reset countdown ends" => {
-                self.until(40.0, "the sim to reset the plane", |c| c.state.phase != Phase::Crashed)
+                self.until(40.0, "the sim to reset the plane", |c| c.domain.state.phase != Phase::Crashed)
             }
+            "pilot flies into the place for tag" => self.fly_into(Start::Tag),
+            "pilot flies into the place for the lessons" => self.fly_into(Start::Tricks(Mode::Lessons)),
+            "pilot flies a roll" => {
+                let flown = |c: &SimCore| c.domain.tricks.as_ref().map_or(0, |t| t.flown.len());
+                let before = self.sim(move |c| {
+                    // High enough for the trick: the climb is not what the test is about.
+                    c.domain.state.pos.y = c.domain.state.pos.y.max(crate::terrain::pilot_pos().y + 60.0);
+                    flown(c)
+                })?;
+                self.standin.lock().unwrap().stunt = Some(Stunt::new(Trick::Roll));
+                self.until(20.0, "a roll", move |c| flown(c) > before)
+            }
+            "minute passes" => self.wait(60.0),
+            "pilot turns the whoop over" => self.turn_over(),
             "whoop drifts into a tree" => self.hit_a_tree(3.0),
             "whoop flies fast into a tree" => self.hit_a_tree(10.0),
+            // The great room's east wall, the kitchen's ceiling, and out by the terrace door.
+            "whoop flies into a wall of the clubhouse" => {
+                self.fly_indoors(Vec3::new(0.4, 1.4, 2.2), Vec3::X * 3.0)?;
+                self.until(5.0, "the plane to meet the wall", |c| {
+                    c.domain.state.phase == Phase::Crashed || c.domain.state.vel.x < 0.0
+                })
+            }
+            "whoop climbs into a ceiling of the clubhouse" => {
+                let floor = self.fly_indoors(Vec3::new(3.0, 2.2, -1.2), Vec3::Y * 3.0)?;
+                self.until(5.0, "the plane to meet the ceiling", |c| {
+                    c.domain.state.phase == Phase::Crashed || c.domain.state.vel.y < 0.0
+                })?;
+                let high = self.sim(move |c| c.domain.state.pos.y - floor)?;
+                if high > 2.5 { Ok(()) } else { Err(format!("it turned back {high:.2} m up, under the ceiling")) }
+            }
+            "whoop flies out through the terrace door" => {
+                self.fly_indoors(Vec3::new(-4.0, 1.3, -4.8), Vec3::NEG_Z * 4.0)?;
+                self.until(5.0, "the plane to be outdoors", |c| {
+                    c.domain.state.phase == Phase::Crashed || !clubhouse::indoors(c.domain.state.pos)
+                })
+            }
             other => Err(format!("no way to do `{other}`")),
         }
+    }
+
+    /// Puts the plane in level flight a little before a place, and waits until it has flown in. The
+    /// stand-in keeps it flying from there.
+    fn fly_into(&self, start: Start) -> Result<(), String> {
+        self.sim(move |c| {
+            let p = c.places.iter().find(|p| p.start == start).copied().expect("every place is there");
+            c.domain.state.phase = Phase::Flying;
+            c.domain.state.on_ground = false;
+            (c.domain.state.pos, c.domain.state.vel) = (p.at + Vec3::Z * 2.0 * p.radius, Vec3::NEG_Z * 18.0);
+            (c.domain.state.rot, c.domain.state.omega) = (Quat::IDENTITY, Vec3::ZERO);
+        })?;
+        self.until(5.0, "the plane to fly into the place", |c| c.domain.game.is_some() || c.domain.tricks.is_some())
+    }
+
+    /// Holds the stick to the right until the whoop goes over, and waits until it lies still.
+    fn turn_over(&self) -> Result<(), String> {
+        let up = |c: &SimCore| (c.domain.state.rot * Vec3::Y).y;
+        self.standin.lock().unwrap().held.roll = 1.0;
+        let over = self.until(5.0, "the whoop to go over", move |c| up(c) > 0.2);
+        self.standin.lock().unwrap().held.roll = 0.0;
+        over?;
+        self.until(5.0, "the whoop to lie still", |c| c.domain.state.on_ground && c.domain.state.vel.length() < 0.1)
     }
 
     /// Puts the plane 30 cm from the branches of a spruce, half-way up it, flying straight at the
@@ -635,20 +729,31 @@ impl SimDriver {
     fn hit_a_tree(&self, speed: f32) -> Result<(), String> {
         let into = self
             .sim(move |c| {
-                let spruce = c.obstacles.iter().find(|o| o.shape == Shape::Conifer)?;
-                let into = c.state.rot * Vec3::NEG_Z;
+                let spruce = c.obstacles.all().iter().find(|o| o.shape == Shape::Conifer)?;
+                let into = c.domain.state.rot * Vec3::NEG_Z;
                 let into = Vec3::new(into.x, 0.0, into.z).normalize_or(Vec3::NEG_Z);
                 // (Right beside them: with the throttle up it climbs, and would pass over a cone.)
                 let trunk = spruce.pos.with_y(0.5 * (spruce.pos.y + spruce.top));
                 let mut out = (0..200).map(|k| trunk - into * (0.1 * k as f32));
                 let beside = out.find(|&p| tree::touches(spruce, p, 0.0).next().is_none())?;
-                c.state.pos = beside - into * 0.3;
-                (c.state.vel, c.state.omega) = (into * speed, Vec3::ZERO);
+                c.domain.state.pos = beside - into * 0.3;
+                (c.domain.state.vel, c.domain.state.omega) = (into * speed, Vec3::ZERO);
                 Some(into)
             })?
             .ok_or("there is no spruce here")?;
         self.until(10.0, "the plane to meet the tree", move |c| {
-            c.state.phase == Phase::Crashed || c.state.vel.dot(into) < 0.0
+            c.domain.state.phase == Phase::Crashed || c.domain.state.vel.dot(into) < 0.0
+        })
+    }
+
+    /// Puts the plane at `at` in the clubhouse (from the middle of its floor), flying at `vel` (m/s).
+    /// Returns how high the floor is.
+    fn fly_indoors(&self, at: Vec3, vel: Vec3) -> Result<f32, String> {
+        let floor = clubhouse::clubhouse().ok_or("there is no clubhouse here")?.origin;
+        self.sim(move |c| {
+            c.domain.state.pos = floor + at;
+            (c.domain.state.vel, c.domain.state.omega) = (vel, Vec3::ZERO);
+            floor.y
         })
     }
 
@@ -736,6 +841,7 @@ impl Driver for SimDriver {
         {
             let mut st = self.standin.lock().unwrap();
             st.errand = None;
+            st.stunt = None;
             st.held = Sticks::default();
         }
         let whoop = self.fitted == "Betaflight";
@@ -744,15 +850,18 @@ impl Driver for SimDriver {
                 let sim = w.resource::<SharedSim>().0.clone();
                 let mut c = sim.lock().unwrap();
                 c.set_arm_switch(false);
+                c.set_turtle_switch(false);
                 c.reset();
-                c.state.snap_to_hand();
-                c.state.recharge();
+                c.domain.state.snap_to_hand();
+                c.domain.state.recharge();
                 // (The whoop starts in ANGLE.)
-                c.mode = if whoop { FlightMode::Angle } else { FlightMode::Manual };
-                c.high_rates = true;
-                c.diff_thrust = true;
-                c.paused = false;
-                c.game = None;
+                c.domain.mode = if whoop { FlightMode::Angle } else { FlightMode::Manual };
+                c.domain.high_rates = true;
+                c.domain.diff_thrust = true;
+                c.domain.paused = false;
+                c.domain.game = None;
+                c.domain.tricks = None;
+                c.domain.places_on = true;
             }
             let mut cam = w.resource_mut::<CamState>();
             cam.mode = CamMode::LineOfSight;
@@ -781,16 +890,21 @@ impl Driver for SimDriver {
             "plane" if name()? == "crashed" => {
                 self.standin.lock().unwrap().held.pitch = -1.0;
                 self.press(KeyCode::Space)?;
-                let crashed = self.until(10.0, "the plane to crash", |c| c.state.phase == Phase::Crashed);
+                let crashed = self.until(10.0, "the plane to crash", |c| c.domain.state.phase == Phase::Crashed);
                 self.standin.lock().unwrap().held.pitch = 0.0;
                 crashed
             }
             // A plane that starts on the ground (a VTOL) is set down there: wait until it rests.
             "plane" if name()? == "on the ground" => self.until(10.0, "the plane resting on the ground", |c| {
-                c.state.phase == Phase::Flying && c.state.on_ground && c.state.vel.length() < 0.5
+                c.domain.state.phase == Phase::Flying && c.domain.state.on_ground && c.domain.state.vel.length() < 0.5
             }),
             "wings" if name()? == "level" => Ok(()),
-            "battery" if value.as_f64().is_some_and(|b| b >= 99.0) => self.sim(|c| c.state.recharge()),
+            "battery" => {
+                let percent = value.as_f64().ok_or("the battery needs a number")? as f32;
+                // (A limit such as "at least 99 %" is a full battery.)
+                let left = if percent >= 99.0 { 1.0 } else { percent / 100.0 };
+                self.sim(move |c| c.domain.state.used_mah = (1.0 - left) * c.params.battery_capacity_mah)
+            }
             "flight mode" => {
                 let mode = match name()?.as_str() {
                     "MANUAL" => FlightMode::Manual,
@@ -798,7 +912,7 @@ impl Driver for SimDriver {
                     "HORIZON" => FlightMode::Horizon,
                     _ => FlightMode::Acro,
                 };
-                self.sim(move |c| c.mode = mode)
+                self.sim(move |c| c.domain.mode = mode)
             }
             "whoop" => {
                 let armed = name()? == "armed";
@@ -807,13 +921,30 @@ impl Driver for SimDriver {
                     c.set_arm_switch(armed);
                 })
             }
+            // As a crash leaves it: dropped on its back.
+            "position of the whoop" => {
+                let over = name()? == "upside down";
+                self.sim(move |c| {
+                    if over != c.turned_over() {
+                        c.domain.state.rot *= bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+                        c.domain.state.pos.y += 0.1;
+                    }
+                })?;
+                self.until(5.0, "the whoop to lie still", move |c| {
+                    c.domain.state.on_ground && c.domain.state.vel.length() < 0.1 && c.turned_over() == over
+                })
+            }
+            "turtle mode" => {
+                let on = name()? == "on";
+                self.sim(move |c| c.set_turtle_switch(on))
+            }
             "rates" => {
                 let high = name()? == "high";
-                self.sim(move |c| c.high_rates = high)
+                self.sim(move |c| c.domain.high_rates = high)
             }
             "differential thrust" => {
                 let on = name()? == "on";
-                self.sim(move |c| c.diff_thrust = on)
+                self.sim(move |c| c.domain.diff_thrust = on)
             }
             "autopilot" => {
                 let want = name()?;
@@ -835,8 +966,10 @@ impl Driver for SimDriver {
                 self.standin.lock().unwrap().held.throttle = 0.8;
                 self.press(KeyCode::Digit4)?;
                 self.until(60.0, "the plane to lift off", |c| {
-                    !c.state.on_ground
-                        && c.state.pos.y - crate::terrain::ground_height(c.state.pos.x, c.state.pos.z) > 3.0
+                    !c.domain.state.on_ground
+                        && c.domain.state.pos.y
+                            - crate::terrain::ground_height(c.domain.state.pos.x, c.domain.state.pos.z)
+                            > 3.0
                 })
             }
             "flight controller" => {
@@ -846,7 +979,7 @@ impl Driver for SimDriver {
             }
             "sim" => {
                 let paused = name()? == "paused";
-                self.sim(move |c| c.paused = paused)
+                self.sim(move |c| c.domain.paused = paused)
             }
             "view" => {
                 let mode = match name()?.as_str() {
@@ -875,14 +1008,31 @@ impl Driver for SimDriver {
                     _ => None,
                 };
                 self.sim(move |c| match want {
-                    None => c.game = None,
-                    Some(kind) if c.game.as_ref().is_none_or(|g| g.kind != kind) => c.toggle_game(kind),
+                    None => c.domain.game = None,
+                    Some(kind) if c.domain.game.as_ref().is_none_or(|g| g.kind != kind) => c.toggle_game(kind),
                     Some(_) => {}
                 })
             }
             // These follow from the game; they can only be what they already are.
             "takeoff steps" => Ok(()),
-            "game clock" | "lap count" | "cut count" | "opponents" | "chaser" => {
+            "tricks" => {
+                let want = match name()?.as_str() {
+                    "lessons" => Some(Mode::Lessons),
+                    "call-outs" => Some(Mode::Calls),
+                    "freestyle" => Some(Mode::Freestyle),
+                    _ => None,
+                };
+                self.sim(move |c| {
+                    while c.domain.tricks.as_ref().map(|t| t.mode) != want {
+                        c.next_tricks();
+                    }
+                })
+            }
+            "game places" => {
+                let on = name()? == "shown";
+                self.sim(move |c| c.domain.places_on = on)
+            }
+            "tricks flown" | "game clock" | "lap count" | "cut count" | "opponents" | "chaser" => {
                 let now = self.observe(var)?;
                 if now == *value {
                     Ok(())
@@ -966,7 +1116,7 @@ impl Driver for SimDriver {
             let steps = w.resource::<HudState>().steps_shown;
             let sound = w.resource::<Sound>().on;
             let c = w.resource::<SharedSim>().0.lock().unwrap();
-            let s = &c.state;
+            let s = &c.domain.state;
             Ok(match key.as_str() {
                 "plane" => Value::from(match s.phase {
                     Phase::Held if s.carry.is_some() => "being carried back",
@@ -976,13 +1126,13 @@ impl Driver for SimDriver {
                     Phase::Flying => "flying",
                     Phase::Crashed => "crashed",
                 }),
-                "throttle" => Value::from(c.sticks.throttle as f64 * 100.0),
-                "pitch stick" => Value::from(match c.sticks.pitch {
+                "throttle" => Value::from(c.domain.sticks.throttle as f64 * 100.0),
+                "pitch stick" => Value::from(match c.domain.sticks.pitch {
                     p if p < -0.5 => "forward",
                     p if p > 0.5 => "back",
                     _ => "centred",
                 }),
-                "roll stick" => Value::from(match c.sticks.roll {
+                "roll stick" => Value::from(match c.domain.sticks.roll {
                     r if r < -0.5 => "left",
                     r if r > 0.5 => "right",
                     _ => "centred",
@@ -991,10 +1141,13 @@ impl Driver for SimDriver {
                     let roll = simulation_physics::euler(s.rot).0.to_degrees();
                     Value::from(if roll.abs() < LEVEL { "level" } else { "banked" })
                 }
-                "flight mode" => Value::from(c.mode.label()),
-                "whoop" => on_off(c.armed, "armed", "disarmed"),
-                "rates" => on_off(c.high_rates, "high", "low"),
-                "differential thrust" => on_off(c.diff_thrust, "on", "off"),
+                "flight mode" => Value::from(c.domain.mode.label()),
+                "whoop" => on_off(c.domain.armed, "armed", "disarmed"),
+                "position of the whoop" => on_off(c.turned_over(), "upside down", "upright"),
+                "place of the whoop" => on_off(clubhouse::indoors(s.pos), "indoors", "outdoors"),
+                "turtle mode" => on_off(c.domain.turtle, "on", "off"),
+                "rates" => on_off(c.domain.high_rates, "high", "low"),
+                "differential thrust" => on_off(c.domain.diff_thrust, "on", "off"),
                 "view" => Value::from(match cam_mode {
                     CamMode::LineOfSight => "line of sight",
                     CamMode::Chase => "chase",
@@ -1004,19 +1157,34 @@ impl Driver for SimDriver {
                 "sound" => on_off(sound, "on", "off"),
                 "help screen" => on_off(help, "shown", "hidden"),
                 "takeoff steps" => on_off(steps, "shown", "hidden"),
-                "sim" => on_off(c.paused, "paused", "running"),
+                "sim" => on_off(c.domain.paused, "paused", "running"),
                 "flight controller" => Value::from(fitted(&c.params)),
+                // What the loading screen had on it: it is gone by the time a test runs.
+                "plane on the loading screen" => {
+                    let title = &w.resource::<Shown>().title;
+                    // The spec's names leave out the maker.
+                    let names = ["T1-S Ranger", "T1-S VTOL", "T2 Cruza", "Seeker 3", "Air65 II"];
+                    let name = names.iter().find(|n| title.contains(**n));
+                    Value::from(*name.ok_or_else(|| format!("the loading screen says {title:?}"))?)
+                }
+                "place on the loading screen" => Value::from(match w.resource::<Shown>().place.as_str() {
+                    "Alpine Valley" => "Alpine Valley",
+                    "Alpine Winter" => "Alpine Winter",
+                    "Alpine Clubhouse" => "Alpine Clubhouse",
+                    _ => "another place",
+                }),
+                "picture on the loading screen" => on_off(w.resource::<Shown>().picture, "the place", "missing"),
                 "autopilot" => match c.ap.vehicle() {
                     Some((armed, _)) => Value::from(if armed { "armed" } else { "disarmed" }),
                     None => return Err("ArduPilot is not reporting (its heartbeat is missing)".into()),
                 },
                 "battery" => Value::from((1.0 - s.used_mah / c.params.battery_capacity_mah).max(0.0) as f64 * 100.0),
-                "game" => Value::from(match c.game.as_ref().map(|g| g.kind) {
+                "game" => Value::from(match c.domain.game.as_ref().map(|g| g.kind) {
                     None => "free flight",
                     Some(Kind::Race) => "a race",
                     Some(Kind::Tag) => "tag",
                 }),
-                "game clock" => Value::from(match c.game.as_ref().map(|g| g.clock) {
+                "game clock" => Value::from(match c.domain.game.as_ref().map(|g| g.clock) {
                     None => "off",
                     Some(Clock::Waiting) => "waiting for takeoff",
                     Some(Clock::CountingDown { .. }) => "counting down",
@@ -1024,7 +1192,7 @@ impl Driver for SimDriver {
                     Some(Clock::Stopped { .. }) => "stopped",
                 }),
                 "opponents" => {
-                    let Some(g) = &c.game else { return Err("there are no opponents without a game".into()) };
+                    let Some(g) = &c.domain.game else { return Err("there are no opponents without a game".into()) };
                     let all =
                         |f: &dyn Fn(&simulation_physics::FlightState) -> bool| g.opponents.iter().all(|o| f(&o.state));
                     Value::from(if all(&|s| s.phase == Phase::Held) {
@@ -1037,9 +1205,17 @@ impl Driver for SimDriver {
                         "launching"
                     })
                 }
-                "lap count" => Value::from(c.game.as_ref().map_or(0, |g| g.your_laps()) as f64),
-                "cut count" => Value::from(c.game.as_ref().map_or(0, |g| g.your_cuts()) as f64),
-                "chaser" => match c.game.as_ref().and_then(|g| g.chaser()) {
+                "tricks" => Value::from(match c.domain.tricks.as_ref().map(|t| t.mode) {
+                    None => "off",
+                    Some(Mode::Lessons) => "lessons",
+                    Some(Mode::Calls) => "call-outs",
+                    Some(Mode::Freestyle) => "freestyle",
+                }),
+                "tricks flown" => Value::from(c.domain.tricks.as_ref().map_or(0, |t| t.flown.len()) as f64),
+                "game places" => on_off(c.domain.places_on, "shown", "hidden"),
+                "lap count" => Value::from(c.domain.game.as_ref().map_or(0, |g| g.your_laps()) as f64),
+                "cut count" => Value::from(c.domain.game.as_ref().map_or(0, |g| g.your_cuts()) as f64),
+                "chaser" => match c.domain.game.as_ref().and_then(|g| g.chaser()) {
                     Some(0) => Value::from("you"),
                     Some(_) => Value::from("an opponent"),
                     None => return Err("nobody is it outside a game of tag".into()),
@@ -1118,8 +1294,7 @@ mod tests {
     /// The stand-in pilot's sticks give the surfaces it wants, through MANUAL's expo.
     #[test]
     fn a_plane_flown_from_the_sticks_is_never_on_the_ground() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("sim", None);
         let (tx, _rx) = channel();
         let driver = |flight_controller, ardupilot_flying| SimDriver {
             tx: tx.clone(),
@@ -1159,8 +1334,7 @@ mod tests {
     /// the driver can do everything its tests need. Running it needs the window: `--expect`.
     #[test]
     fn the_suite_checks_clean_and_the_driver_covers_it() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("expectations");
-        let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
+        let a = section_suite::load("sim", None);
         let (tx, _rx) = channel();
         let driver = SimDriver {
             tx,

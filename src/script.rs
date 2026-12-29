@@ -58,7 +58,7 @@ pub fn run_script(
     let steps = if ap { AP_STEPS } else { STEPS };
     if script.done.is_empty() {
         script.done = vec![false; steps.len()];
-        sim.0.lock().unwrap().mode = FlightMode::Angle;
+        sim.0.lock().unwrap().domain.mode = FlightMode::Angle;
     }
     if !ap {
         // Launch at 75% throttle, then a gentle climbing right bank.
@@ -122,13 +122,13 @@ pub fn log_state(
     info!(
         "t={:.0} phase {:?} {} pos {:.1?} vel {:.1?} rot {:.2?} thr {:.2} mode {:?} ap {} pwm {:?} cam {:?}",
         time.elapsed_secs(),
-        c.state.phase,
-        c.state.crash_reason,
-        c.state.pos,
-        c.state.vel,
-        c.state.rot,
-        c.sticks.throttle,
-        c.mode,
+        c.domain.state.phase,
+        c.domain.state.crash_reason,
+        c.domain.state.pos,
+        c.domain.state.vel,
+        c.domain.state.rot,
+        c.domain.sticks.throttle,
+        c.domain.mode,
         c.ap.status,
         &c.ap.pwm[..5],
         ct
@@ -143,6 +143,7 @@ pub fn shot_loading(
     mut taken: Local<bool>,
     mut worst: Local<f32>,
     mut elapsed: Local<f32>,
+    ui: Option<Res<visualization_engine::camera::UiImage>>,
 ) {
     let dt = time.delta_secs();
     *elapsed += dt;
@@ -152,7 +153,9 @@ pub fn shot_loading(
     if !*taken && *elapsed > 2.5 {
         *taken = true;
         let path = format!("{}/00_loading.png", script.dir);
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        // Drawn offscreen (`--expect`), the UI does not need the window on screen.
+        let shot = ui.map_or_else(Screenshot::primary_window, |ui| Screenshot::image(ui.0.clone()));
+        commands.spawn(shot).observe(save_to_disk(path));
     }
     if (*elapsed % 1.0) < dt {
         info!("loading: t={:.1}s worst frame in the last second {:.0} ms", *elapsed, *worst * 1000.0);

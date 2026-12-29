@@ -603,8 +603,8 @@ impl Commander {
         }
         // A drone given another order searches no more.
         if let Some(search) = self.search.as_mut() {
-            for k in 0..self.orders.len() {
-                if search.part(k).is_some_and(|i| self.orders[k] != Some(Order::Goto(search.point(i)))) {
+            for (k, order) in self.orders.iter().enumerate() {
+                if search.part(k).is_some_and(|i| *order != Some(Order::Goto(search.point(i)))) {
                     search.release(k);
                 }
             }

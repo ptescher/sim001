@@ -123,9 +123,9 @@ pub fn watch_heartbeat(core: Arc<Mutex<SimCore>>) {
                             let c = core.lock().unwrap();
                             println!(
                                 "ap-trace: [t {:.0} s, sticks {:.2}, ground {}] {}",
-                                c.state.time,
-                                c.sticks.throttle,
-                                c.state.on_ground,
+                                c.domain.state.time,
+                                c.domain.sticks.throttle,
+                                c.domain.state.on_ground,
                                 c.ap.watch.report(c.ap.vehicle())
                             );
                         }
@@ -166,7 +166,7 @@ pub fn watch_heartbeat(core: Arc<Mutex<SimCore>>) {
                         }
                         if let communication_telemetry::MavMessage::HEARTBEAT(h) = msg {
                             // The autopilot's own heartbeat, not a ground station's.
-                            if h.autopilot as u32 == ARDUPILOTMEGA {
+                            if h.autopilot.to_raw() == ARDUPILOTMEGA {
                                 let armed = h.base_mode.bits() & 128 != 0;
                                 core.lock().unwrap().ap.gcs =
                                     Some((Instant::now(), armed, plane_mode_name(h.custom_mode)));

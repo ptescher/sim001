@@ -9,3 +9,6 @@ simulation_physics = { path = "../../simulation/physics" }
 visualization_mappack = { path = "../mappack" }
 glam.workspace = true
 image.workspace = true
+
+[dev-dependencies]
+simulation_aircraft = { path = "../../simulation/aircraft" }

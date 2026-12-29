@@ -335,7 +335,7 @@ fn per_view(input: impl std::io::BufRead, windows: &[(String, f64, f64)]) -> Res
     let mut stack: Vec<(Option<String>, Value)> = Vec::new();
     let mut busy: Vec<Vec<(f64, f64)>> = vec![Vec::new(); windows.len()];
     let mut out: Vec<Gpu> = vec![Gpu::default(); windows.len()];
-    let attr = |e: &quick_xml::events::BytesStart, key: &[u8]| -> Option<String> {
+    let attr = |e: &quick_xml::events::BytesStart, key: &str| -> Option<String> {
         e.try_get_attribute(key)
             .ok()
             .flatten()
@@ -345,38 +345,36 @@ fn per_view(input: impl std::io::BufRead, windows: &[(String, f64, f64)]) -> Res
         let event = reader.read_event_into(&mut buf).map_err(|e| format!("the GPU trace's XML: {e}"))?;
         match event {
             Event::Eof => break,
-            Event::Start(e) if e.local_name().as_ref() == b"row" && stack.is_empty() => row = Some(Vec::new()),
+            Event::Start(e) if e.local_name().as_ref() == "row" && stack.is_empty() => row = Some(Vec::new()),
             Event::Start(e) if row.is_some() => {
-                let id = attr(&e, b"id");
-                let mut v = attr(&e, b"ref").and_then(|r| ids.get(&r).cloned()).unwrap_or_default();
-                if let Some(f) = attr(&e, b"fmt") {
+                let id = attr(&e, "id");
+                let mut v = attr(&e, "ref").and_then(|r| ids.get(&r).cloned()).unwrap_or_default();
+                if let Some(f) = attr(&e, "fmt") {
                     v.fmt = f;
                 }
                 stack.push((id, v));
             }
             Event::Empty(e) if row.is_some() => {
-                let id = attr(&e, b"id");
-                let mut v = attr(&e, b"ref").and_then(|r| ids.get(&r).cloned()).unwrap_or_default();
-                if let Some(f) = attr(&e, b"fmt") {
+                let id = attr(&e, "id");
+                let mut v = attr(&e, "ref").and_then(|r| ids.get(&r).cloned()).unwrap_or_default();
+                if let Some(f) = attr(&e, "fmt") {
                     v.fmt = f;
                 }
                 if let Some(id) = id {
                     ids.insert(id, v.clone());
                 }
-                close(&mut stack, &mut row, v, e.local_name().as_ref() == b"string");
+                close(&mut stack, &mut row, v, e.local_name().as_ref() == "string");
             }
             Event::Text(t) if !stack.is_empty() => {
-                if let Ok(s) = t.decode() {
-                    stack.last_mut().unwrap().1.text.push_str(&s);
-                }
+                stack.last_mut().unwrap().1.text.push_str(&t);
             }
             Event::GeneralRef(r) if !stack.is_empty() => {
                 let c = match r.as_ref() {
-                    b"amp" => "&",
-                    b"lt" => "<",
-                    b"gt" => ">",
-                    b"quot" => "\"",
-                    b"apos" => "'",
+                    "amp" => "&",
+                    "lt" => "<",
+                    "gt" => ">",
+                    "quot" => "\"",
+                    "apos" => "'",
                     _ => "",
                 };
                 stack.last_mut().unwrap().1.text.push_str(c);
@@ -386,8 +384,8 @@ fn per_view(input: impl std::io::BufRead, windows: &[(String, f64, f64)]) -> Res
                     if let Some(id) = id {
                         ids.insert(id, v.clone());
                     }
-                    close(&mut stack, &mut row, v, e.local_name().as_ref() == b"string");
-                } else if e.local_name().as_ref() == b"row" {
+                    close(&mut stack, &mut row, v, e.local_name().as_ref() == "string");
+                } else if e.local_name().as_ref() == "row" {
                     let cols = row.take().unwrap_or_default();
                     count(&cols, windows, &mut out, &mut busy);
                 }

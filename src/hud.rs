@@ -6,8 +6,8 @@ use crate::camera::CamState;
 use crate::input::{Action, PilotInput, Profile};
 use crate::sim::{SimCore, wrap_deg};
 use crate::takeoff::{self, Hands};
-use crate::terrain;
 use crate::theme::{P, alpha, color, geometry};
+use crate::{surface, terrain};
 use bevy::prelude::*;
 use simulation_physics::{self as physics, Phase};
 use visualization_engine::RenderSettings;
@@ -16,9 +16,6 @@ use visualization_engine::RenderSettings;
 pub struct OsdText;
 #[derive(Component)]
 pub struct CenterText;
-/// The steps to take off, under the centre text.
-#[derive(Component)]
-pub struct StepsText;
 #[derive(Component)]
 pub struct HelpText;
 #[derive(Component)]
@@ -28,11 +25,18 @@ pub struct NoticeText;
 #[derive(Component)]
 pub struct StickDot(pub u8);
 
+/// A part of the sim's own readings, which the goggles do not have (see `osd`).
+#[derive(Component)]
+pub struct Reading;
+
 #[derive(Resource, Default)]
 pub struct HudState {
     pub show_help: bool,
-    /// The middle of the HUD lists the steps to take off.
+    /// The readings are there in the goggles too (F8).
+    pub readings: bool,
+    /// The middle of the HUD shows the steps to take off (see [`crate::takeoff_panel`]).
     pub steps_shown: bool,
+    pub steps: takeoff::List,
     /// Whether the plane has taken off.
     pub watch: takeoff::Watch,
     notice: String,
@@ -46,13 +50,16 @@ CONTROLS (keyboard)
   Shift / Ctrl     throttle up / down   1-5 = 20..100%   0 = cut
   Space            hand launch (or hold throttle >55%)
   R                reset to hand        V  fresh battery
-  M                flight mode (MANUAL / ANGLE / ACRO; the whoop: ANGLE / HORIZON / ACRO)
-  B                the whoop: arm / disarm (with the throttle closed)
+  M                flight mode (MANUAL / ANGLE / ACRO; on Betaflight: ANGLE / HORIZON / ACRO)
+  B                on Betaflight: arm / disarm (with the throttle closed)
   L                low/high rates       X  differential thrust
   C                camera (LOS / chase / FPV)   Z  LOS auto-zoom
   O                sound on / off
   G                pylon race   T  tag   (the same key again stops the game)
+  K                trick lessons / call-outs / freestyle / off
+  I                show / hide the places in the sky that start the games
   [ ]  wind speed   , .  wind direction   /  turbulence
+  F8 readings in the goggles (FPV on Betaflight)
   F5 / F6 render resolution down / up (F7: automatic)
   P pause   F2 radio calibration   F3 raw controller axes   F4 radio/gamepad profile
 ARDUPILOT MODE
@@ -71,6 +78,7 @@ pub fn spawn_hud(commands: &mut Commands) {
     let edge = BorderColor::all(alpha(P.bezel_edge, 0.9));
 
     commands.spawn((
+        Reading,
         Node {
             position_type: PositionType::Absolute,
             top: px(10.0),
@@ -99,22 +107,6 @@ pub fn spawn_hud(commands: &mut Commands) {
             ..default()
         },
     ));
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: percent(38.0),
-            left: percent(0.0),
-            right: percent(0.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        })
-        .with_child((
-            StepsText,
-            Text::default(),
-            font(22.0),
-            TextColor(color(P.caution)),
-            TextLayout::justify(Justify::Left),
-        ));
     commands.spawn((
         NoticeText,
         Text::default(),
@@ -157,6 +149,7 @@ pub fn spawn_hud(commands: &mut Commands) {
     // Stick gauges (transmitter view, mode 2: left = yaw/throttle, right = roll/pitch).
     for (i, right) in [(0u8, 120.0), (1u8, 10.0)] {
         commands.spawn((
+            Reading,
             Node {
                 position_type: PositionType::Absolute,
                 top: px(10.0),
@@ -192,14 +185,15 @@ fn whoop_line(c: &SimCore, beeper: bool) -> String {
     let on = match &c.whoop_link {
         Some(link) if link.report().is_some() => "Betaflight",
         Some(_) => "waiting for Betaflight",
-        None if c.high_rates => "high rates",
+        None if c.domain.high_rates => "high rates",
         None => "low rates",
     };
     format!(
-        "{} | {} | {on}{}",
-        c.mode.label(),
-        if c.armed { "ARMED" } else { "DISARMED" },
-        if beeper { " | BEEPER" } else { "" }
+        "{} | {} | {on}{}{}",
+        c.domain.mode.label(),
+        if c.domain.armed { "ARMED" } else { "DISARMED" },
+        if beeper { " | BEEPER" } else { "" },
+        if c.domain.turtle { " | TURTLE" } else { "" }
     )
 }
 
@@ -226,8 +220,8 @@ fn hands(c: &SimCore, input: &PilotInput) -> Hands {
 
 /// Down for good: why, and when the sim resets it.
 fn down(c: &SimCore, left: f32) -> String {
-    let why = match c.state.phase {
-        Phase::Crashed => format!("CRASHED: {}", c.state.crash_reason),
+    let why = match c.domain.state.phase {
+        Phase::Crashed => format!("CRASHED: {}", c.domain.state.crash_reason),
         _ => "UPSIDE DOWN".into(),
     };
     format!("{why}\nReset in {:.0} s (R: reset now)", left.ceil())
@@ -249,9 +243,9 @@ pub fn update_hud(
         Single<&mut Text, With<CenterText>>,
         Single<&mut Text, With<NoticeText>>,
         Single<(&mut Text, &mut Visibility), With<RawText>>,
-        Single<&mut Text, With<StepsText>>,
     )>,
     mut help: Single<&mut Visibility, (With<HelpText>, Without<RawText>)>,
+    mut readings: Query<&mut Visibility, (With<Reading>, Without<HelpText>, Without<RawText>)>,
     mut dots: Query<(&StickDot, &mut Node)>,
 ) {
     // With a gamepad or a radio active, HOME/H toggles the controller diagram instead.
@@ -264,24 +258,32 @@ pub fn update_hud(
     **help = if hud.show_help { Visibility::Visible } else { Visibility::Hidden };
 
     let mut c = sim.0.lock().unwrap();
+    // In the goggles is what Betaflight draws, and none of the sim's own.
+    if input.has(Action::Readings) {
+        hud.readings = !hud.readings;
+    }
+    let goggles = crate::osd::in_goggles(cam.mode, &c, hud.readings);
+    for mut vis in &mut readings {
+        vis.set_if_neq(if goggles { Visibility::Hidden } else { Visibility::Inherited });
+    }
     let countdown = c.reset_countdown();
     hud.watch.update(&c);
-    let s = &c.state;
-    let ground = terrain::ground_height(s.pos.x, s.pos.z);
+    let s = &c.domain.state;
+    let ground = surface::height(s.pos.x, s.pos.z);
     let agl = s.pos.y - ground;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let gs = Vec3::new(s.vel.x, 0.0, s.vel.z).length();
-    let dist = Vec3::new(s.pos.x - terrain::pilot_pos().x, 0.0, s.pos.z - terrain::pilot_pos().z).length();
+    let dist = (s.pos - terrain::pilot_stand().pos).with_y(0.0).length();
     let soc = (1.0 - s.used_mah / c.params.battery_capacity_mah).max(0.0);
     let cell = s.voltage / c.params.battery_cells;
-    let thr = if c.ap.enabled { c.last_cmd.forward_throttle(&c.params) } else { c.sticks.throttle };
+    let thr = if c.ap.enabled { c.domain.last_cmd.forward_throttle(&c.params) } else { c.domain.sticks.throttle };
 
     let beeper = c.params.betaflight.is_some() && input.radio_aux.is_some_and(|a| betaflight::beeper(a.ch8));
-    let mode_line = if c.ap.enabled && c.direct {
+    let mode_line = if c.ap.enabled && c.domain.direct {
         format!(
             "DIRECT (J) | {} | {} rates | ArduPilot {} (watching only)",
-            c.mode.label(),
-            if c.high_rates { "high" } else { "low" },
+            c.domain.mode.label(),
+            if c.domain.high_rates { "high" } else { "low" },
             if c.ap.connected { "linked" } else { "waiting" }
         )
     } else if c.ap.enabled {
@@ -302,9 +304,9 @@ pub fn update_hud(
     } else {
         format!(
             "{} | {} rates | diff thrust {}",
-            c.mode.label(),
-            if c.high_rates { "high" } else { "low" },
-            if c.diff_thrust { "on" } else { "off" }
+            c.domain.mode.label(),
+            if c.domain.high_rates { "high" } else { "low" },
+            if c.domain.diff_thrust { "on" } else { "off" }
         )
     };
     let input_line = match input.profile {
@@ -350,18 +352,18 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
         s.current,
         s.used_mah,
         soc * 100.0,
-        c.wind.speed,
-        wrap_deg(c.wind.from_dir),
-        c.wind.turbulence * 100.0,
+        c.domain.wind.speed,
+        wrap_deg(c.domain.wind.from_dir),
+        c.domain.wind.turbulence * 100.0,
         if c.ap.enabled { format!("\nSITL: {} | frames {}", c.ap.status, c.ap.packets) } else { String::new() },
     );
     **texts.p0() = Text::new(osd);
 
     let mut center = String::new();
-    let game_says = c.game.as_ref().and_then(|g| crate::games::centre_text(g, s.phase == Phase::Held));
+    let game_says = c.domain.game.as_ref().and_then(|g| crate::games::centre_text(g, s.phase == Phase::Held));
     if let Some(w) = &input.wizard {
         center = w.message.clone();
-    } else if c.paused {
+    } else if c.domain.paused {
         center = "PAUSED (P)".into();
     } else if let Some(left) = countdown {
         center = down(&c, left);
@@ -381,6 +383,8 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "STALL".into();
                 } else if stalled == 1 && s.airspeed > 1.0 {
                     center = "TIP STALL".into();
+                } else if goggles {
+                    // (Betaflight has its own warnings.)
                 } else if cell < crate::sound::LOW_CELL && s.current > 1.0 {
                     center = "LOW BATTERY".into();
                 } else if agl > 120.0 {
@@ -393,16 +397,17 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
     }
     // Before the flight: the steps to take off. They go when the plane flies.
     let ready = matches!(s.phase, Phase::Held | Phase::Flying) && s.carry.is_none() && c.launch_progress() == 0.0;
-    let mut steps = String::new();
-    hud.steps_shown =
-        ready && !hud.watch.flown && countdown.is_none() && c.may_launch() && !c.paused && input.wizard.is_none();
+    hud.steps_shown = ready
+        && !hud.watch.flown
+        && countdown.is_none()
+        && c.may_launch()
+        && !c.domain.paused
+        && input.wizard.is_none();
     if hud.steps_shown {
-        if c.uart_quiet && input.profile.is_none() {
-            steps = format!("{QUIET}\n\n");
-        }
-        steps += &takeoff::text(&c, &hud.watch, hands(&c, &input));
+        let hands = hands(&c, &input);
+        let quiet = (c.uart_quiet && input.profile.is_none()).then_some(QUIET);
+        hud.steps = takeoff::List::of(&c, &hud.watch, hands, quiet);
     }
-    **texts.p4() = Text::new(steps);
     **texts.p1() = Text::new(center);
 
     if !input.notice.is_empty() && input.notice != hud.notice {
@@ -421,7 +426,7 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
     }
 
     // Stick gauges (always show transmitter mode 2 layout).
-    let st = c.sticks;
+    let st = c.domain.sticks;
     for (d, mut node) in &mut dots {
         let (x, y) = if d.0 == 0 { (st.yaw, st.throttle * 2.0 - 1.0) } else { (st.roll, -st.pitch) };
         node.left = px(42.0 + x.clamp(-1.0, 1.0) * 42.0);
@@ -441,6 +446,8 @@ mod tests {
         assert_eq!(whoop_line(&c, false), "ANGLE | DISARMED | high rates");
         c.set_arm_switch(true);
         assert_eq!(whoop_line(&c, true), "ANGLE | ARMED | high rates | BEEPER");
+        c.set_turtle_switch(true);
+        assert_eq!(whoop_line(&c, false), "ANGLE | ARMED | high rates | TURTLE");
     }
 
     /// On the real Betaflight the HUD says so.
@@ -458,7 +465,7 @@ mod tests {
     #[test]
     fn the_hud_counts_down_to_the_reset() {
         let mut c = SimCore::new((simulation_aircraft::find("air65").unwrap().params)(), vec![], false, 9002);
-        (c.state.phase, c.state.crash_reason) = (Phase::Crashed, "Hit a tree".into());
+        (c.domain.state.phase, c.domain.state.crash_reason) = (Phase::Crashed, "Hit a tree".into());
         assert_eq!(down(&c, 19.2), "CRASHED: Hit a tree\nReset in 20 s (R: reset now)");
     }
 

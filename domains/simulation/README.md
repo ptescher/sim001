@@ -10,7 +10,7 @@ depends on these crates; they depend on nothing but `glam`.
 | --- | --- | --- |
 | `simulation_aircraft` | [aircraft/](aircraft) | What a plane is to the physics: lifting surfaces, motors (any number, forward or lift), servo outputs, ground-contact points, mass and battery. One module per plane, and a registry: `find("t1s-ranger")`, picked with `--aircraft` |
 | `simulation_sitl` | [sitl/](sitl) | ArduPilot SITL with no renderer: the JSON physics packets, the lockstep exchange (`Lockstep`), and starting ArduPlane instances, native or Docker (`launch`, `Fleet`) |
-| `simulation_physics` | [physics/](physics) | The 6-DOF model: strip-theory aerodynamics, propulsion, battery, ground contact, the hand launch and the carry back after a reset. The ground comes in through the `Terrain` trait, so it runs headless |
+| `simulation_physics` | [physics/](physics) | The 6-DOF model: strip-theory aerodynamics, propulsion, battery, ground contact, the hand launch and the carry back after a reset. The ground comes in through the `Terrain` trait, so it runs headless. Trees and buildings come in as `Obstacles`, a grid over the ground: a step looks only at the few beside the plane |
 
 `simulation_physics` depends on `simulation_aircraft`, never the other way round. `simulation_sitl` depends on both: it encodes a flight state as the sensor packet.
 

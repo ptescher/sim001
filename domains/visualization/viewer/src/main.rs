@@ -7,14 +7,15 @@
 //!   --tcp ADDR          connect to MAVLink on TCP instead (SITL's spare port is 127.0.0.1:5762)
 //!   --home LAT,LON,ALT  where the pilot box is; default the map's home, or what the plane says
 //!   --map NAME          the scenery of a real place, from maps/NAME (see domains/visualization/mapbuild)
-//!   --scene NAME        the Alpine Valley (with its ski village) in summer (valley) or in winter (winter)
+//!   --scene NAME        the Alpine Valley (with its ski village) in summer (valley) or in winter (winter,
+//!                       or clubhouse: the pilot is indoors)
 //!   --battlefield       serve the ground station's battlefield: the 3D picture of the place from its
 //!                       camera, with the plane in it (TCP 5620, see visualization_battlefield)
 //!   --raytrace          ray-traced lighting (Bevy Solari) instead of rasterized
 //!   --capture DIR       save pictures of the scenery and exit; each view is one
 //!   --at NAME=x,agl,z,tx,tagl,tz[,fov]   (repeat it). Heights are above the ground.
-//!   --plane x,agl,z,heading,roll,tilt[,quad]   hold a VTOL (or the Seeker 3 quadcopter) still there
-//!                       (degrees; tilt 0 forward, 90 up)
+//!   --plane x,agl,z,heading,roll,tilt[,quad|whoop|ranger]   hold a VTOL (or the Seeker 3 quadcopter,
+//!                       the Air65 II or the plain T1-S) still there (degrees; tilt 0 forward, 90 up)
 //!
 //! C cycles the view (line of sight, chase, nose camera); Z switches the auto-zoom.
 
@@ -52,11 +53,7 @@ fn main() {
         visualization_engine::environment::set_environment(e).expect("the scene is chosen once");
     }
     if let Some(name) = arg("--map") {
-        // In an app bundle the launcher says where the resources are (SIM001_HOME).
-        let root = std::env::var_os("SIM001_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."));
-        let maps = root.join("maps");
+        let maps = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../maps");
         if let Err(e) = terrain::load_site(&maps, &name) {
             eprintln!("--map {name}: {e}");
             std::process::exit(1);
@@ -102,6 +99,7 @@ fn main() {
     }))
     .add_plugins(EnginePlugin {
         raytracing: flag("--raytrace"),
+        title: "SIM001 view".into(),
         tips: vec!["Waiting for the scenery. The plane appears when its telemetry arrives."],
         ..default()
     })
@@ -174,21 +172,30 @@ fn pilot_box() -> Vec3 {
     Vec3::new(p.x, terrain::ground_height(p.x, p.z), p.z)
 }
 
-/// `x,agl,z,heading,roll`: east, height above the ground, south, degrees clockwise from north,
-/// degrees of right bank.
+/// `x,agl,z,heading,roll,tilt`: east, height above the ground, south, degrees clockwise from north,
+/// degrees of right bank, and of the VTOL's motors from forward; then which plane, if not the VTOL.
 fn parked_pose(s: &str) -> Pose {
-    let (s, quad) = s.strip_suffix(",quad").map_or((s, false), |s| (s, true));
-    let n: Vec<f32> = s.split(',').filter_map(|v| v.trim().parse().ok()).collect();
-    assert!(n.len() >= 3, "--plane {s}: expected x,agl,z[,heading,roll,tilt]");
+    let (numbers, kind) = match s.rsplit_once(',') {
+        Some((n, kind @ ("quad" | "whoop" | "ranger"))) => (n, kind),
+        _ => (s, "vtol"),
+    };
+    let n: Vec<f32> = numbers.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    assert!(n.len() >= 3, "--plane {s}: expected x,agl,z[,heading,roll,tilt][,quad|whoop|ranger]");
     let (heading, roll) =
         (n.get(3).copied().unwrap_or(0.0).to_radians(), n.get(4).copied().unwrap_or(0.0).to_radians());
     let tilt = n.get(5).copied().unwrap_or(0.0).to_radians();
     let ground = terrain::ground_height(n[0], n[2]);
+    let (motors, tilt) = match kind {
+        "quad" | "whoop" => (4, vec![]),
+        "ranger" => (2, vec![]),
+        _ => (3, vec![tilt, tilt, 0.0]),
+    };
     Pose {
         pos: Vec3::new(n[0], ground + n[1], n[2]),
         rot: Quat::from_rotation_y(-heading) * Quat::from_rotation_z(-roll),
-        spool: vec![0.6; if quad { 4 } else { 3 }],
-        tilt: if quad { vec![] } else { vec![tilt, tilt, 0.0] },
+        spool: vec![0.6; motors],
+        tilt,
+        whoop: kind == "whoop",
         ..default()
     }
 }

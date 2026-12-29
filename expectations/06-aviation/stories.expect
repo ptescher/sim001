@@ -37,7 +37,7 @@ Story: Losing the TX15 and getting it back
 
   Scenario: Unplug, then plug in again
     When the TX15 throttle stick is 50 %
-    When the TX15 is not connected
+    When the TX15 is unplugged
     And 5 seconds pass
     Then the throttle channel is at most 900 us
     And the TX15 uplink quality is 0 %
@@ -67,7 +67,7 @@ Story: Commanding the plane from the ground station
     Then the autopilot command is received
     When 10 seconds pass
     Then the ground station telemetry rate is at most 4000 bytes per second
-    When the TX15 is not connected
+    When the TX15 is unplugged
     And 10 seconds pass
     Then the ground station telemetry is silent
 

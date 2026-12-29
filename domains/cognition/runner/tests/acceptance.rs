@@ -15,7 +15,7 @@
 //! `domains/cognition/executor/tests/acceptance.rs`. Where both run a test, the docs show this one.
 
 use expectation_harness::service::{Present, Services};
-use expectation_harness::{Acceptance, Driver, Need, Progress, RunOptions, Screenshot};
+use expectation_harness::{Driver, Need, Progress, RunOptions, Screenshot};
 use expectation_model::{Event, Value, Variable};
 use expectation_story::Status;
 use std::io::{BufRead, BufReader, Write};
@@ -470,67 +470,70 @@ fn terminal(transcript: &[String]) -> String {
 /// acceptance test for why). Remove one from here when it passes.
 const KNOWN_FAILURES: &[&str] = &[];
 
-#[test]
-fn the_section_runs_in_sitl() {
-    let dir = root().join("expectations");
-    let a = Acceptance::load(&dir).unwrap_or_else(|e| panic!("{e}")).with_coverage();
-    let section = a.suite.sections.iter().find(|s| s.slug == "cognition").expect("an cognition section").id;
-    let ours = a.suite.subtree(section);
-    let mut driver = Sitl::new();
-    let mut services = Services::new().with(agent_service());
-    if let Some(why) = services.missing(&["ardupilot-agent"]).first() {
-        println!("not supported yet: {why}");
-    }
-    let published = std::env::var("SIM001_DOCS").ok().map(PathBuf::from);
-    let opts = RunOptions { docs_dir: published.clone(), ..Default::default() };
-    let suite_time = suite_budget::Budget::from_env();
-    let report = expectation_story::Report {
-        results: a
-            .plans
+/// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+mod real_time {
+    use super::*;
+
+    #[test]
+    fn the_section_runs_in_sitl() {
+        let (a, published) = section_suite::load_for_docs("cognition", None);
+        let section = a.suite.sections.iter().find(|s| s.slug == "cognition").expect("an cognition section").id;
+        let ours = a.suite.subtree(section);
+        let mut driver = Sitl::new();
+        let mut services = Services::new().with(agent_service());
+        if let Some(why) = services.missing(&["ardupilot-agent"]).first() {
+            println!("not supported yet: {why}");
+        }
+        let opts = RunOptions { docs_dir: published.clone(), share_starts: false, ..Default::default() };
+        let suite_time = suite_budget::Budget::from_env();
+        let report = expectation_story::Report {
+            results: a
+                .plans
+                .iter()
+                .map(|plan| {
+                    if suite_time.spent() {
+                        suite_time.ran_out(&a.suite, plan, &driver)
+                    } else {
+                        expectation_harness::run::run_with(
+                            &a.suite,
+                            std::slice::from_ref(plan),
+                            &mut driver,
+                            &opts,
+                            &mut services,
+                        )
+                        .results
+                        .remove(0)
+                    }
+                })
+                .collect(),
+        };
+        drop(driver);
+        if let Some(out) = &published {
+            a.publish(out, "cognition-sitl", &report).unwrap();
+        }
+        let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
+        for (p, r) in &ran {
+            println!("{:?} {} {:?}", r.status, p.title, r.start.error);
+        }
+        println!("{}", report.failures(&a.suite, &a.plans));
+        if agent_build().is_err() {
+            assert!(ran.iter().all(|(_, r)| r.status == Status::Unsupported));
+            return;
+        }
+        let known = |title: &str| KNOWN_FAILURES.iter().any(|k| title.contains(k));
+        let passed = ran.iter().filter(|(_, r)| r.status == Status::Passed).count();
+        assert!(passed >= 3, "only {passed} tests of the section passed in SITL");
+        let bad: Vec<_> = ran
             .iter()
-            .map(|plan| {
-                if suite_time.spent() {
-                    suite_time.ran_out(&a.suite, plan, &driver)
-                } else {
-                    expectation_harness::run::run_with(
-                        &a.suite,
-                        std::slice::from_ref(plan),
-                        &mut driver,
-                        &opts,
-                        &mut services,
-                    )
-                    .results
-                    .remove(0)
-                }
-            })
-            .collect(),
-    };
-    drop(driver);
-    if let Some(out) = &published {
-        a.publish(out, "cognition-sitl", &report).unwrap();
+            .filter(|(p, r)| r.status == Status::Failed && !known(&p.title))
+            .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
+            .collect();
+        assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
+        let fixed: Vec<_> = ran
+            .iter()
+            .filter(|(p, r)| known(&p.title) && r.status == Status::Passed)
+            .map(|(p, _)| p.title.clone())
+            .collect();
+        assert!(fixed.is_empty(), "these pass now; take them out of KNOWN_FAILURES: {fixed:?}");
     }
-    let ran: Vec<_> = a.plans.iter().zip(&report.results).filter(|(p, _)| ours.contains(&p.section)).collect();
-    for (p, r) in &ran {
-        println!("{:?} {} {:?}", r.status, p.title, r.start.error);
-    }
-    println!("{}", report.failures(&a.suite, &a.plans));
-    if agent_build().is_err() {
-        assert!(ran.iter().all(|(_, r)| r.status == Status::Unsupported));
-        return;
-    }
-    let known = |title: &str| KNOWN_FAILURES.iter().any(|k| title.contains(k));
-    let passed = ran.iter().filter(|(_, r)| r.status == Status::Passed).count();
-    assert!(passed >= 3, "only {passed} tests of the section passed in SITL");
-    let bad: Vec<_> = ran
-        .iter()
-        .filter(|(p, r)| r.status == Status::Failed && !known(&p.title))
-        .map(|(p, r)| format!("{}: {:?}", p.title, r.status))
-        .collect();
-    assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), report.failures(&a.suite, &a.plans));
-    let fixed: Vec<_> = ran
-        .iter()
-        .filter(|(p, r)| known(&p.title) && r.status == Status::Passed)
-        .map(|(p, _)| p.title.clone())
-        .collect();
-    assert!(fixed.is_empty(), "these pass now; take them out of KNOWN_FAILURES: {fixed:?}");
 }

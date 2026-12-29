@@ -1,11 +1,18 @@
 //! Real-world map packs: `maps/<name>/map.txt` (hand-edited site config) and
-//! `maps/<name>/build/` (made by `domains/visualization/mapbuild` from USGS lidar, NAIP imagery and OSM).
+//! the pack, in the user's data folder (see [`folders`]), made by `domains/visualization/mapbuild` from
+//! USGS lidar, NAIP imagery and OSM.
 //!
 //! Geometry in a pack is in metres north / east of *home* (the pilot box, which is also
 //! ArduPilot's home). Heights are metres above mean sea level.
 
+pub mod far;
+pub mod folders;
+mod town;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+pub use town::{PackBoat, PackBuilding, PackDock, Use, read_boats, read_buildings, read_docks, write_boats};
+pub use town::{PackSpot, read_spots, write_buildings, write_docks, write_spots};
 
 const EARTH_R: f64 = 6_378_137.0;
 
@@ -26,6 +33,41 @@ fn get<T: std::str::FromStr>(kv: &HashMap<String, String>, key: &str, file: &Pat
         .map_err(|_| format!("{}: bad value for {key}", file.display()))
 }
 
+/// The ground station's map of the place, in the pack.
+pub const CONSOLE_DIR: &str = "console";
+
+/// The `osm.ID=key=value` lines (more than one can be of the same ID).
+fn osm_tags(text: &str) -> Vec<(u64, String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (id, tag) = l.trim().strip_prefix("osm.")?.split_once('=')?;
+            let (key, value) = tag.split_once('=')?;
+            Some((id.trim().parse().ok()?, key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+/// A round piece of ground (metres north and east of home).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Circle {
+    pub north: f32,
+    pub east: f32,
+    pub radius: f32,
+}
+
+/// The `NAME.N=lat,lon,radius` lines.
+fn circles(text: &str, name: &str, geo: &Geo) -> Vec<Circle> {
+    text.lines()
+        .filter_map(|l| {
+            let (_, circle) = l.trim().strip_prefix(name)?.strip_prefix('.')?.split_once('=')?;
+            let v: Vec<f64> = circle.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let [lat, lon, radius] = v[..] else { return None };
+            let (north, east) = geo.to_ne(lat, lon);
+            Some(Circle { north: north as f32, east: east as f32, radius: radius as f32 })
+        })
+        .collect()
+}
+
 /// The hand-edited site description.
 #[derive(Clone, Debug)]
 pub struct MapConfig {
@@ -41,6 +83,13 @@ pub struct MapConfig {
     pub tree_min_m: f32,
     pub tree_max_m: f32,
     pub conifer_fraction: f32,
+    /// What OpenStreetMap has wrong or leaves out: `osm.ID=key=value` gives the way or relation ID
+    /// that tag.
+    pub osm_tags: Vec<(u64, String, String)>,
+    /// Where the shore is a wall of boulders (`rocks.N=lat,lon,radius`), and where low brush grows in
+    /// the grass (`brush.N=lat,lon,radius`).
+    pub rocks: Vec<Circle>,
+    pub brush: Vec<Circle>,
 }
 
 impl MapConfig {
@@ -50,6 +99,7 @@ impl MapConfig {
         let file = dir.join("map.txt");
         let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let kv = parse_kv(&text);
+        let geo = Geo { lat0: get(&kv, "home_lat", &file)?, lon0: get(&kv, "home_lon", &file)? };
         Ok(MapConfig {
             name: name.to_string(),
             title: kv.get("title").cloned().unwrap_or_else(|| name.to_string()),
@@ -62,12 +112,11 @@ impl MapConfig {
             tree_min_m: get(&kv, "tree_min_m", &file).unwrap_or(8.0),
             tree_max_m: get(&kv, "tree_max_m", &file).unwrap_or(20.0),
             conifer_fraction: get(&kv, "conifer_fraction", &file).unwrap_or(0.5),
+            osm_tags: osm_tags(&text),
+            rocks: circles(&text, "rocks", &geo),
+            brush: circles(&text, "brush", &geo),
             dir,
         })
-    }
-
-    pub fn build_dir(&self) -> PathBuf {
-        self.dir.join("build")
     }
 
     pub fn geo(&self) -> Geo {
@@ -157,7 +206,45 @@ pub mod cover {
     pub const BUILDING: u8 = 4;
 }
 
-/// What `domains/visualization/mapbuild` wrote, in `build/pack.txt`.
+/// The version of the packs: a pack of another one can't be read. Change it with what `mapbuild`
+/// writes, or how it makes it.
+/// 2: buildings that follow their outlines and have a use, docks and boats.
+const FORMAT: u32 = 2;
+
+/// The end of the stamp of a pack that `mapbuild` could not get everything for.
+pub const INCOMPLETE: &str = "-incomplete";
+
+/// What the pack of a place is made from: the version of the packs, and its `map.txt`.
+pub fn source_stamp(maps_dir: &Path, name: &str) -> std::io::Result<String> {
+    let text = std::fs::read(maps_dir.join(name).join("map.txt"))?;
+    // FNV-1a.
+    let hash = text.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    Ok(format!("f{FORMAT}-{hash:016x}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackState {
+    /// There is none that can be flown.
+    Missing,
+    /// It can be flown, but `mapbuild` would make another now.
+    Old,
+    Current,
+}
+
+/// The state of the pack in `pack` of the place `maps_dir/name`.
+pub fn pack_state(maps_dir: &Path, name: &str, pack: &Path) -> PackState {
+    let text = std::fs::read_to_string(pack.join(PackMeta::FILE)).unwrap_or_default();
+    let made_from = parse_kv(&text).remove("source").unwrap_or_default();
+    if source_stamp(maps_dir, name).is_ok_and(|s| s == made_from) {
+        PackState::Current
+    } else if made_from.starts_with(&format!("f{FORMAT}-")) {
+        PackState::Old
+    } else {
+        PackState::Missing
+    }
+}
+
+/// What `domains/visualization/mapbuild` wrote, in `pack.txt`.
 #[derive(Clone, Debug)]
 pub struct PackMeta {
     pub title: String,
@@ -173,6 +260,8 @@ pub struct PackMeta {
     /// `ortho_core.jpg`: the higher-resolution photo around home.
     pub core: Square,
     pub credits: String,
+    /// What it was made from (see [`source_stamp`]).
+    pub source: String,
 }
 
 impl PackMeta {
@@ -186,7 +275,7 @@ impl PackMeta {
         self.height.write(&mut s, "height");
         self.wide.write(&mut s, "wide");
         self.core.write(&mut s, "core");
-        s.push_str(&format!("credits={}\n", self.credits));
+        s.push_str(&format!("credits={}\nsource={}\n", self.credits, self.source));
         std::fs::write(dir.join(Self::FILE), s)
     }
 
@@ -204,6 +293,7 @@ impl PackMeta {
             wide: Square::read(&kv, "wide", &file)?,
             core: Square::read(&kv, "core", &file)?,
             credits: kv.get("credits").cloned().unwrap_or_default(),
+            source: kv.get("source").cloned().unwrap_or_default(),
         })
     }
 }
@@ -291,6 +381,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_place_can_put_openstreetmap_right() {
+        let text = "size_m=5000\nosm.12=building:levels=3\n# osm.13=building=no\nosm.12=building=hotel\n";
+        let tag = |k: &str, v: &str| (12, k.to_string(), v.to_string());
+        assert_eq!(osm_tags(text), [tag("building:levels", "3"), tag("building", "hotel")]);
+    }
+
+    #[test]
+    fn a_place_says_where_its_sea_wall_is() {
+        let geo = Geo { lat0: 37.0, lon0: -122.0 };
+        let text = "rocks.1=37.001,-122,250\n#rocks.2=1,2,3\nbrush.1=37,-122.001,90\nrocks.3=bad\n";
+        let r = circles(text, "rocks", &geo);
+        assert_eq!(r.len(), 1);
+        assert!((r[0].north - 111.0).abs() < 1.0 && r[0].east.abs() < 0.1 && r[0].radius == 250.0, "{r:?}");
+        assert!(circles(text, "brush", &geo)[0].east < -80.0);
+    }
+
+    #[test]
     fn square_pixel_roundtrip() {
         let s = Square { centre_n: 100.0, centre_e: -50.0, size_m: 1000.0, px: 500 };
         let (n, e) = s.to_ne(10, 20);
@@ -318,5 +425,32 @@ mod tests {
         write_boxes(&dir.join("b.txt"), &boxes).unwrap();
         assert_eq!(read_boxes(&dir.join("b.txt")), boxes);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_pack_is_current_until_its_map_or_the_format_changes() {
+        let root = std::env::temp_dir().join(format!("sim001_pack_state_{}", std::process::id()));
+        let (maps, pack) = (root.join("maps"), root.join("pack"));
+        std::fs::create_dir_all(maps.join("field")).unwrap();
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(maps.join("field/map.txt"), "size_m=5000").unwrap();
+        let state = || pack_state(&maps, "field", &pack);
+        let made = |source: &str| std::fs::write(pack.join(PackMeta::FILE), format!("source={source}\n")).unwrap();
+        assert_eq!(state(), PackState::Missing);
+        let source = source_stamp(&maps, "field").unwrap();
+        made(&source);
+        assert_eq!(state(), PackState::Current);
+        // OpenStreetMap was down: it can be flown, and is made again when there is a chance.
+        made(&format!("{source}{INCOMPLETE}"));
+        assert_eq!(state(), PackState::Old);
+        made(&source);
+        std::fs::write(maps.join("field/map.txt"), "size_m=6000").unwrap();
+        assert_eq!(state(), PackState::Old);
+        // Another format can't be read, nor one from before packs had a stamp.
+        made("f0-1234");
+        assert_eq!(state(), PackState::Missing);
+        std::fs::write(pack.join(PackMeta::FILE), "title=Field\n").unwrap();
+        assert_eq!(state(), PackState::Missing);
+        std::fs::remove_dir_all(root).ok();
     }
 }

@@ -1,0 +1,59 @@
+# The DeepSpace Seeker 3, for the simulated Betaflight (CLI commands). The pilot's own settings go in
+# betaflight-seeker3.txt (see the manual, "Controls").
+# The switches are the Air65 II's (betaflight/air65.txt): the factory sets only an arm switch.
+# aux: slot, mode, AUX channel (from 0), from, to. ARM is 0, ANGLE 1, HORIZON 2, BEEPER 13, FLIP OVER
+# AFTER CRASH (turtle mode) 35.
+aux 0 0 0 1700 2100 0 0
+aux 1 1 1 900 1300 0 0
+aux 2 2 1 1300 1700 0 0
+aux 3 13 3 1700 2100 0 0
+aux 4 35 2 1700 2100 0 0
+# Turtle mode stops by itself when the quadcopter is over. (Betaflight has 0: the motors push for as long
+# as the stick is out, and it goes on round. Its builds for races have 30.)
+set crashflip_rate = 30
+# UART1 is for Betaflight Configurator, UART4 for the sim, and UART5 for the OSD.
+set msp_2_uart = UART4
+# The OSD, as the goggles show it: Betaflight draws it, and the sim puts it over the FPV view. An
+# analog camera's picture has 30 columns and 16 rows, and a place is 2048 + 32 * row + column.
+feature OSD
+set vcd_video_system = PAL
+set osd_displayport_device = MSP
+set osd_uart = UART5
+set craft_name = SEEKER3
+set osd_craft_name_pos = 2092
+set osd_flymode_pos = 2104
+set osd_throttle_pos = 2465
+set osd_vbat_pos = 2497
+set osd_tim_2_pos = 2508
+set osd_mah_drawn_pos = 2487
+set osd_current_pos = 2519
+set osd_warnings_pos = 2377
+set osd_disarmed_pos = 2410
+set osd_avg_cell_voltage_pos = 2433
+# Its battery is the simulated one.
+set battery_meter = ADC
+set current_meter = ADC
+set force_battery_cell_count = 4
+# The simulated board has none of these (the GPS of the real one is only in the telemetry).
+set mag_hardware = NONE
+set baro_hardware = NONE
+feature -GPS
+# From here on it is the factory's own tune (its diff on Betaflight 4.4.3, in today's names). The
+# props turn out at the front.
+set yaw_motors_reversed = ON
+set small_angle = 180
+set deadband = 2
+set yaw_deadband = 2
+profile 0
+set simplified_d_gain = 90
+set simplified_pitch_d_gain = 135
+set simplified_d_max_gain = 0
+set simplified_feedforward_gain = 0
+simplified_tuning apply
+rateprofile 0
+set roll_expo = 30
+set pitch_expo = 30
+set yaw_expo = 30
+set roll_srate = 62
+set pitch_srate = 62
+set yaw_srate = 62

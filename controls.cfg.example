@@ -32,11 +32,13 @@ radio.arm = Other(65588), 0.0000, 1.0000
 radio.mode = Other(65591), 0.0000, 1.0000
 
 # ---- The switches of the Air65 II (flown by the sim's own Betaflight) -----------------------
-# Channels 5, 6 and 8, as the Air65 II reads them: arm (SA), flight mode (SB) and beeper (SD).
+# Channels 5 to 8, as the Air65 II reads them: arm (SA), flight mode (SB), turtle mode (SC) and
+# beeper (SD).
 # These are the axes of a TX15 on a Mac, and the sim uses them without these lines too. CH6 has
 # -1.0000 because it arrives turned round: with it, the switch low is low (ANGLE).
 radio.ch5 = Other(65588), 0.0000, 1.0000
 radio.ch6 = RightStickY, 0.0000, -1.0000
+radio.ch7 = Other(65590), 0.0000, 1.0000
 radio.ch8 = Other(65591), 0.0000, 1.0000
 
 # ---- The two knobs (optional) ----------------------------------------------------------------

@@ -87,8 +87,19 @@ pub fn use_stand_in(exe: PathBuf) {
 }
 
 /// The stand-in's part (`sim001_launcher --stand-in PROGRAM ARGS...`): wait to be stopped, as the
-/// sim and the station do. It says nothing: the log's first line already has the command.
-pub fn stand_in(_program: &[String]) -> ! {
+/// sim and the station do. It says nothing: the log's first line already has the command. In place
+/// of `mapbuild` it says how far it is, and ends when the packs are there.
+pub fn stand_in(program: &[String]) -> ! {
+    if program.iter().any(|a| a.contains("mapbuild")) {
+        println!("[ 42%] near-infrared photo: tile 5 of 9");
+        let places = program.iter().rev().take_while(|a| *a != "--" && !a.contains("mapbuild"));
+        let packs: Vec<PathBuf> =
+            places.filter(|a| !a.starts_with("--")).map(|n| visualization_mappack::folders::pack_dir(n)).collect();
+        while !packs.iter().all(|p| p.join(visualization_mappack::PackMeta::FILE).exists()) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::process::exit(0);
+    }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }
@@ -109,6 +120,13 @@ fn spawned(program: &str, args: &[String]) -> (String, Vec<String>) {
 pub fn layout() -> &'static Layout {
     static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
     L.get_or_init(Layout::detect)
+}
+
+/// `[ 42%] what it does now`, as `mapbuild` says how far it is.
+fn parse_progress(line: &str) -> Option<(f32, String)> {
+    let (percent, what) = line.strip_prefix('[')?.split_once("%] ")?;
+    let percent: f32 = percent.trim().parse().ok()?;
+    Some((percent.clamp(0.0, 100.0) / 100.0, what.to_string()))
 }
 
 fn strip_ansi(s: &str) -> String {
@@ -221,6 +239,11 @@ impl Job {
         self.log.lock().unwrap().first().map(|l| l.trim_start_matches("$ ").to_string()).unwrap_or_default()
     }
 
+    /// How far it is, from 0 to 1, and what it does now, if it says so.
+    pub fn progress(&self) -> Option<(f32, String)> {
+        self.log.lock().unwrap().iter().rev().find_map(|l| parse_progress(l))
+    }
+
     /// The process id, for `--expect` to end a stand-in as a program ends on its own.
     pub fn pid(&self) -> u32 {
         self.child.id()
@@ -246,31 +269,47 @@ mod tests {
     }
 
     #[test]
-    fn a_program_runs_with_its_output_in_the_log_and_its_command_first() {
-        let mut j = Job::start("echo", "echo", &["hello".to_string(), "there".to_string()], Path::new(".")).unwrap();
-        let t = std::time::Instant::now();
-        while j.running() && t.elapsed().as_secs() < 5 {
-            j.poll();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    fn the_progress_of_a_download_is_read_from_its_lines() {
+        assert_eq!(parse_progress("[ 42%] elevation: tile 3 of 6"), Some((0.42, "elevation: tile 3 of 6".into())));
+        assert_eq!(parse_progress("[  0%] elevation"), Some((0.0, "elevation".into())));
+        assert_eq!(parse_progress("[100%] x").unwrap().0, 1.0);
+        for other in ["  12 trees", "[tag] 5%", "[abc%] x", "   Compiling sim001 v0.2.0"] {
+            assert_eq!(parse_progress(other), None, "{other}");
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(j.exit.is_some_and(|s| s.success()));
-        assert_eq!(j.command(), "echo hello there");
-        assert!(j.log.lock().unwrap().iter().any(|l| l == "hello there"), "{:?}", j.log.lock().unwrap());
     }
 
-    #[test]
-    fn stop_ends_a_program_that_waits() {
-        let mut j = Job::start("sleep", "sleep", &["30".to_string()], Path::new(".")).unwrap();
-        j.poll();
-        assert!(j.running());
-        j.stop();
-        let t = std::time::Instant::now();
-        while j.running() && t.elapsed().as_secs() < 5 {
-            j.poll();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    /// These wait on the clock, on a connection or on a program: CI leaves them out (`--skip real_time::`).
+    mod real_time {
+        use super::*;
+
+        #[test]
+        fn a_program_runs_with_its_output_in_the_log_and_its_command_first() {
+            let mut j =
+                Job::start("echo", "echo", &["hello".to_string(), "there".to_string()], Path::new(".")).unwrap();
+            let t = std::time::Instant::now();
+            while j.running() && t.elapsed().as_secs() < 5 {
+                j.poll();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(j.exit.is_some_and(|s| s.success()));
+            assert_eq!(j.command(), "echo hello there");
+            assert!(j.log.lock().unwrap().iter().any(|l| l == "hello there"), "{:?}", j.log.lock().unwrap());
         }
-        assert!(!j.running() && j.stopping);
-        assert!(!j.exit.unwrap().success());
+
+        #[test]
+        fn stop_ends_a_program_that_waits() {
+            let mut j = Job::start("sleep", "sleep", &["30".to_string()], Path::new(".")).unwrap();
+            j.poll();
+            assert!(j.running());
+            j.stop();
+            let t = std::time::Instant::now();
+            while j.running() && t.elapsed().as_secs() < 5 {
+                j.poll();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!j.running() && j.stopping);
+            assert!(!j.exit.unwrap().success());
+        }
     }
 }

@@ -8,6 +8,7 @@ use simulation_physics::Obstacle;
 use std::sync::OnceLock;
 
 static SITE: OnceLock<Option<RealSite>> = OnceLock::new();
+static MAP_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 static ARENA: OnceLock<Arena> = OnceLock::new();
 
 /// The valley of Towers: flat ground inside a circle, a lake, and a forest that is cut open by
@@ -74,11 +75,19 @@ pub fn alpine() -> bool {
     real().is_none() && arena().is_none()
 }
 
-/// Loads a real place from `maps/<name>/build`. Call once, before anything asks about the
+/// Loads the real place `maps/<name>` from its pack. Call once, before anything asks about the
 /// ground; without it the sim flies the Alpine Valley.
 pub fn load_site(maps_dir: &std::path::Path, name: &str) -> Result<(), String> {
-    let site = RealSite::load(&maps_dir.join(name).join("build"))?;
-    SITE.set(Some(site)).map_err(|_| "a site is already loaded".to_string())
+    let dir = maps_dir.join(name);
+    let site = RealSite::load(&visualization_mappack::folders::pack_dir(name))?;
+    SITE.set(Some(site)).map_err(|_| "a site is already loaded".to_string())?;
+    let _ = MAP_DIR.set(dir);
+    Ok(())
+}
+
+/// The real place's folder (`maps/<name>`), if one is flown.
+pub fn map_dir() -> Option<&'static std::path::Path> {
+    MAP_DIR.get().map(|d| d.as_path())
 }
 
 /// The real place being flown, if any.
@@ -91,7 +100,12 @@ pub fn site_title() -> String {
     if arena().is_some() {
         return "Towers Valley".to_string();
     }
-    real().map_or_else(|| "Alpine Valley".to_string(), |r| r.meta.title.clone())
+    let alpine = match crate::environment::environment() {
+        e if e.indoors => "Alpine Clubhouse",
+        e if e.season == crate::environment::Season::Winter => "Alpine Winter",
+        _ => "Alpine Valley",
+    };
+    real().map_or_else(|| alpine.to_string(), |r| r.meta.title.clone())
 }
 
 const ALPINE_PILOT_POS: Vec3 = Vec3::new(10.0, 0.0, 20.0);
@@ -399,6 +413,7 @@ pub struct Plant {
 /// Probability of a tree at a spot: patchy woods plus a ring around the field edge.
 pub fn forest_density(x: f32, z: f32) -> f32 {
     wild_forest(x, z)
+        - 3.0 * crate::clubhouse::clearing(x, z)
         - 3.0 * crate::farms::clearing(x, z)
         - 3.0 * crate::trails::clearing(x, z)
         - 3.0 * crate::stream::clearing(x, z)
@@ -577,7 +592,10 @@ fn tree_at(ix: i32, iz: i32, spacing: f32, min_r: f32, max_r: f32) -> Option<Tre
 /// Young conifers and shrubs: among the trees and along the edges of the woods, thickets by the
 /// lake, and a few in the open. Deterministic, like the trees.
 pub fn undergrowth() -> Vec<Plant> {
-    if real().is_some() || arena().is_some() {
+    if let Some(r) = real() {
+        return r.brush.clone();
+    }
+    if arena().is_some() {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -700,6 +718,7 @@ pub fn buildings() -> Vec<Building> {
         b(-120.0, 160.0, 10.0, 7.0, 16.0),
         b(-108.0, 182.0, 8.0, 9.0, 8.0),
     ];
+    all.extend(crate::clubhouse::building());
     all.extend(crate::village::buildings());
     all.extend(crate::farms::buildings());
     all.extend(crate::lakeside::buildings());
@@ -712,43 +731,64 @@ pub fn buildings() -> Vec<Building> {
 pub fn obstacles(trees: &[Tree], buildings: &[Building]) -> Vec<Obstacle> {
     let mut o: Vec<Obstacle> =
         trees.iter().map(|t| simulation_physics::tree::obstacle(t.pos, t.height, t.conifer)).collect();
-    for b in buildings {
-        o.push(Obstacle {
-            pos: b.center,
-            radius: 0.5 * b.size.x.max(b.size.z),
-            top: b.center.y + b.size.y * 0.5,
-            bottom: b.center.y - b.size.y,
-            shape: simulation_physics::Shape::Solid,
-        });
-    }
+    // The clubhouse is open to fly in: its walls are in the way, not its box.
+    let (open, shut): (Vec<&Building>, Vec<&Building>) = buildings.iter().partition(|b| crate::clubhouse::is_it(b));
+    o.extend(shut.into_iter().map(|b| block(b.center, b.size, b.yaw)));
+    o.extend(open.into_iter().flat_map(|_| crate::clubhouse::obstacles()));
+    o.extend(real().into_iter().flat_map(|r| crate::town::obstacles(&r.docks, &r.boats)));
     o
 }
 
-/// The world's ground, as the physics sees it.
+/// A box to fly into: `size` round `center`, turned by `yaw` about +Y, and as far down again.
+pub fn block(center: Vec3, size: Vec3, yaw: f32) -> Obstacle {
+    let half = 0.5 * Vec2::new(size.x, size.z);
+    Obstacle {
+        pos: center,
+        radius: half.length(),
+        top: center.y + size.y * 0.5,
+        bottom: center.y - size.y,
+        shape: simulation_physics::Shape::Block { half, yaw },
+    }
+}
+
+/// The world's ground, as the physics sees it: the first surface there, as it is drawn
+/// ([`crate::surface`]).
 pub struct WorldTerrain;
 
 impl simulation_physics::Terrain for WorldTerrain {
     fn height(&self, x: f32, z: f32) -> f32 {
-        ground_height(x, z)
+        crate::surface::height(x, z)
     }
     fn normal(&self, x: f32, z: f32) -> Vec3 {
-        ground_normal(x, z)
+        crate::surface::normal(x, z)
     }
     fn is_water(&self, x: f32, z: f32) -> bool {
-        is_water(x, z)
+        crate::surface::is_water(x, z)
     }
     fn is_runway(&self, x: f32, z: f32) -> bool {
         is_runway(x, z)
     }
 }
 
-/// Where a plane starts: on the ground at the pilot box, pointing down the runway.
+/// Where the pilot stands, on the ground, and which way they face: at the pilot box, or indoors in the
+/// scene `clubhouse`. (ArduPilot's home and the games stay at the pilot box.)
+pub fn pilot_stand() -> simulation_physics::Start {
+    let indoors = crate::environment::environment().indoors.then(crate::clubhouse::stand).flatten();
+    indoors.unwrap_or_else(|| {
+        let p = pilot_pos();
+        simulation_physics::Start { pos: Vec3::new(p.x, ground_height(p.x, p.z), p.z), heading: launch_heading() }
+    })
+}
+
+/// Where a plane starts: on the ground at the pilot box, pointing down the runway; or, indoors, where
+/// the pilot stands.
 pub fn start() -> simulation_physics::Start {
-    let p = pilot_pos();
-    simulation_physics::Start {
-        pos: Vec3::new(p.x - 0.5, ground_height(p.x, p.z), p.z - 0.6),
-        heading: launch_heading(),
+    let stand = pilot_stand();
+    if crate::clubhouse::indoors(stand.pos) {
+        return stand;
     }
+    let p = stand.pos;
+    simulation_physics::Start { pos: Vec3::new(p.x - 0.5, p.y, p.z - 0.6), ..stand }
 }
 
 #[cfg(test)]

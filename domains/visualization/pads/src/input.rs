@@ -57,6 +57,8 @@ pub enum Action {
     RawDebug,
     ApArm,
     ApMode,
+    /// Turtle mode of a quadcopter on Betaflight, on or off.
+    Turtle,
     Recharge,
     Zoom,
     /// The sound on or off.
@@ -71,6 +73,12 @@ pub enum Action {
     Race,
     /// Start a game of tag, or stop the one being played.
     Tag,
+    /// The trick lessons, then each game of tricks, then none.
+    Tricks,
+    /// Show or hide the places in the sky that start the games.
+    Places,
+    /// The sim's own readings over the picture in the goggles.
+    Readings,
     /// Take the flight back 10 s (see `crate::replay`).
     Rewind,
 }
@@ -106,6 +114,8 @@ pub struct AuxChannels {
     pub ch5: u16,
     /// AUX2: the flight mode.
     pub ch6: u16,
+    /// AUX3: turtle mode.
+    pub ch7: u16,
     /// AUX4: the beeper.
     pub ch8: u16,
 }
@@ -129,9 +139,10 @@ pub struct RadioConfig {
     pub arm: Option<AxisMap>,
     /// The channel the pilot gave to ArduPilot mode: it goes to the autopilot as it is.
     pub mode: Option<AxisMap>,
-    /// Channels 5, 6 and 8, for a Betaflight quadcopter (see [`AuxChannels`]).
+    /// Channels 5 to 8, for a Betaflight quadcopter (see [`AuxChannels`]).
     pub ch5: AxisMap,
     pub ch6: AxisMap,
+    pub ch7: AxisMap,
     pub ch8: AxisMap,
     /// A knob for the line-of-sight camera's zoom, and one that picks the camera view.
     pub zoom: Option<AxisMap>,
@@ -157,6 +168,7 @@ impl Default for RadioConfig {
             ch5: AxisMap { axis: GamepadAxis::Other(0x0001_0034), center: 0.0, scale: 1.0 },
             // (gilrs takes Rz for the Y axis of a stick, and turns it round.)
             ch6: AxisMap { axis: GamepadAxis::RightStickY, center: 0.0, scale: -1.0 },
+            ch7: AxisMap { axis: GamepadAxis::Other(0x0001_0036), center: 0.0, scale: 1.0 },
             ch8: AxisMap { axis: GamepadAxis::Other(0x0001_0037), center: 0.0, scale: 1.0 },
             zoom: None,
             view: None,
@@ -397,6 +409,7 @@ fn parse_config(text: &str, radio: &mut RadioConfig, pad: &mut GamepadConfig) {
             "radio.mode" => radio.mode = axis_map(v),
             "radio.ch5" => radio.ch5 = axis_map(v).unwrap_or(radio.ch5),
             "radio.ch6" => radio.ch6 = axis_map(v).unwrap_or(radio.ch6),
+            "radio.ch7" => radio.ch7 = axis_map(v).unwrap_or(radio.ch7),
             "radio.ch8" => radio.ch8 = axis_map(v).unwrap_or(radio.ch8),
             "radio.zoom" => radio.zoom = axis_map(v),
             "radio.view" => radio.view = axis_map(v),
@@ -440,7 +453,7 @@ fn config_text(radio: &RadioConfig, pad: &GamepadConfig) -> String {
     if let Some(m) = &radio.mode {
         let _ = writeln!(s, "radio.mode = {}", am(m));
     }
-    for (name, m) in [("ch5", &radio.ch5), ("ch6", &radio.ch6), ("ch8", &radio.ch8)] {
+    for (name, m) in [("ch5", &radio.ch5), ("ch6", &radio.ch6), ("ch7", &radio.ch7), ("ch8", &radio.ch8)] {
         let _ = writeln!(s, "radio.{name} = {}", am(m));
     }
     if let Some(m) = &radio.zoom {
@@ -545,6 +558,7 @@ pub fn read_input(
         (KeyCode::F4, Action::ToggleProfile),
         (KeyCode::KeyB, Action::ApArm),
         (KeyCode::KeyN, Action::ApMode),
+        (KeyCode::KeyF, Action::Turtle),
         (KeyCode::KeyJ, Action::ControlSource),
         (KeyCode::KeyV, Action::Recharge),
         (KeyCode::KeyZ, Action::Zoom),
@@ -552,6 +566,9 @@ pub fn read_input(
         (KeyCode::Escape, Action::Dismiss),
         (KeyCode::KeyG, Action::Race),
         (KeyCode::KeyT, Action::Tag),
+        (KeyCode::KeyK, Action::Tricks),
+        (KeyCode::KeyI, Action::Places),
+        (KeyCode::F8, Action::Readings),
         (KeyCode::Backspace, Action::Rewind),
     ];
     let in_wizard = input.wizard.is_some();
@@ -733,7 +750,8 @@ pub fn read_input(
                     input.radio_arm = arm;
                     input.radio_mode = mode;
                     let us = |m: AxisMap| channel_pwm(if heard(m.axis) { m.read(pad) } else { -1.0 });
-                    input.radio_aux = Some(AuxChannels { ch5: us(r.ch5), ch6: us(r.ch6), ch8: us(r.ch8) });
+                    input.radio_aux =
+                        Some(AuxChannels { ch5: us(r.ch5), ch6: us(r.ch6), ch7: us(r.ch7), ch8: us(r.ch8) });
                     input.radio_zoom = r.zoom.map(|m| knob(m.read(pad)));
                     // Not heard yet, it picks no view (its middle is the chase camera).
                     input.radio_view =
@@ -958,6 +976,7 @@ fn apply_gamepad(input: &mut PilotInput, pad: &PadSnapshot, dt: f32, sticks: &mu
         (GamepadButton::RightTrigger, Action::ApMode),
         (GamepadButton::DPadUp, Action::Zoom),
         (GamepadButton::DPadDown, Action::ControlSource),
+        (GamepadButton::DPadRight, Action::Turtle),
         (GamepadButton::Mode, Action::Help),
     ];
     for (b, a) in map {
@@ -1100,7 +1119,7 @@ mod switch_tests {
         let (mut radio, d) = (RadioConfig::default(), RadioConfig::default());
         radio.ch6.scale = 0.0;
         parse_config(include_str!("../../../../controls.cfg.example"), &mut radio, &mut GamepadConfig::default());
-        assert_eq!((radio.ch5, radio.ch6, radio.ch8), (d.ch5, d.ch6, d.ch8));
+        assert_eq!((radio.ch5, radio.ch6, radio.ch7, radio.ch8), (d.ch5, d.ch6, d.ch7, d.ch8));
     }
 
     /// The TX15 as a USB joystick, with the example mapping: every stick goes the way the pilot
@@ -1130,6 +1149,7 @@ mod switch_tests {
         match ch {
             5 => (GamepadAxis::Other(0x0001_0034), v),
             6 => (GamepadAxis::RightStickY, -v),
+            7 => (GamepadAxis::Other(0x0001_0036), v),
             8 => (GamepadAxis::Other(0x0001_0037), v),
             _ => unreachable!(),
         }
@@ -1139,14 +1159,14 @@ mod switch_tests {
         tx15(axes).world().resource::<PilotInput>().radio_aux.expect("a radio flies")
     }
 
-    /// Channels 5, 6 and 8 arrive as the radio sends them: low is low on CH6 too.
+    /// Channels 5 to 8 arrive as the radio sends them: low is low on CH6 too.
     #[test]
     fn a_tx15s_switches_arrive_as_the_radio_sends_them() {
-        let low = aux(&[sent(5, 1000.0), sent(6, 1000.0), sent(8, 1000.0)]);
-        assert_eq!(low, AuxChannels { ch5: 1000, ch6: 1000, ch8: 1000 });
+        let low = aux(&[sent(5, 1000.0), sent(6, 1000.0), sent(7, 1000.0), sent(8, 1000.0)]);
+        assert_eq!(low, AuxChannels { ch5: 1000, ch6: 1000, ch7: 1000, ch8: 1000 });
         assert_eq!(aux(&[sent(6, 1500.0)]).ch6, 1500);
-        let high = aux(&[sent(5, 2000.0), sent(6, 2000.0), sent(8, 2000.0)]);
-        assert_eq!(high, AuxChannels { ch5: 2000, ch6: 2000, ch8: 2000 });
+        let high = aux(&[sent(5, 2000.0), sent(6, 2000.0), sent(7, 2000.0), sent(8, 2000.0)]);
+        assert_eq!(high, AuxChannels { ch5: 2000, ch6: 2000, ch7: 2000, ch8: 2000 });
     }
 
     /// A channel that is at the bottom when the radio is plugged in may never be reported (macOS
@@ -1155,13 +1175,13 @@ mod switch_tests {
     fn a_channel_that_has_not_been_heard_is_low() {
         let app = tx15(&[]);
         let input = app.world().resource::<PilotInput>();
-        assert_eq!(input.radio_aux, Some(AuxChannels { ch5: 1000, ch6: 1000, ch8: 1000 }));
+        assert_eq!(input.radio_aux, Some(AuxChannels { ch5: 1000, ch6: 1000, ch7: 1000, ch8: 1000 }));
         assert_eq!(input.sticks.throttle, 0.0);
         // Heard in the middle, it is in the middle.
         assert_eq!(aux(&[sent(6, 1000.0), sent(6, 1500.0)]).ch6, 1500);
     }
 
-    /// The three channels are in the config file, and a file without them has the TX15's.
+    /// The four channels are in the config file, and a file without them has the TX15's.
     #[test]
     fn the_aux_channels_are_saved_and_read_back() {
         let mut radio = RadioConfig::default();
@@ -1170,7 +1190,7 @@ mod switch_tests {
         assert_eq!(radio.ch5, RadioConfig::default().ch5);
         let mut again = RadioConfig::default();
         parse_config(&config_text(&radio, &GamepadConfig::default()), &mut again, &mut GamepadConfig::default());
-        assert_eq!((again.ch5, again.ch6, again.ch8), (radio.ch5, radio.ch6, radio.ch8));
+        assert_eq!((again.ch5, again.ch6, again.ch7, again.ch8), (radio.ch5, radio.ch6, radio.ch7, radio.ch8));
     }
 
     /// The view knob picks no view until the radio has said where it is: the program keeps the

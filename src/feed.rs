@@ -203,7 +203,7 @@ fn update_feed(
 
     let (pos, rot) = {
         let c = sim.0.lock().unwrap();
-        (c.state.pos, c.state.rot)
+        (c.domain.state.pos, c.domain.state.rot)
     };
     let Ok((mut t, mut proj, _)) = cam.single_mut() else { return };
     t.translation = pos + rot * MOUNT;
@@ -229,7 +229,7 @@ fn on_readback(ev: On<ReadbackComplete>, link: Res<FeedLink>, sim: Res<SharedSim
     st.frame = st.frame.wrapping_add(1);
     let (sim_time, resets, flags, arena, game) = {
         let c = sim.0.lock().unwrap();
-        let game = c.game.as_ref().map(|g| GameStatus {
+        let game = c.domain.game.as_ref().map(|g| GameStatus {
             kind: if g.kind == Kind::Tag { GameKind::Tag } else { GameKind::Race },
             clock: match g.clock {
                 recreation_games::Clock::Waiting => GameClock::Waiting,
@@ -239,12 +239,18 @@ fn on_readback(ev: On<ReadbackComplete>, link: Res<FeedLink>, sim: Res<SharedSim
             },
         });
         // The sim's x is east and -z north.
-        let arena = c.game.as_ref().filter(|g| g.kind == Kind::Tag).map(|g| Arena {
+        let arena = c.domain.game.as_ref().filter(|g| g.kind == Kind::Tag).map(|g| Arena {
             north: -g.arena.centre.z,
             east: g.arena.centre.x,
             radius: g.arena.radius,
         });
-        (c.state.time as f32, c.resets, if c.ap.enabled && c.direct { FLAG_DIRECT } else { 0 }, arena, game)
+        (
+            c.domain.state.time as f32,
+            c.domain.resets,
+            if c.ap.enabled && c.domain.direct { FLAG_DIRECT } else { 0 },
+            arena,
+            game,
+        )
     };
     let header = FrameHeader {
         format: FORMAT_BGRA8,
@@ -302,7 +308,7 @@ fn viewer(shared: &Arc<Shared>, core: Arc<Mutex<SimCore>>, mut stream: TcpStream
                     Ok(ClientMsg::Radio(r)) => core.lock().unwrap().test_radio = Some(r),
                     Ok(ClientMsg::Key(teleoperation_shared::feed::Key::Reset)) => core.lock().unwrap().reset(),
                     Ok(ClientMsg::Key(teleoperation_shared::feed::Key::Recharge)) => {
-                        core.lock().unwrap().state.recharge()
+                        core.lock().unwrap().domain.state.recharge()
                     }
                     Ok(ClientMsg::Key(teleoperation_shared::feed::Key::Throw)) => core.lock().unwrap().launch(),
                     Ok(ClientMsg::Key(k)) => core.lock().unwrap().toggle_game(match k {
