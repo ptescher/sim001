@@ -6,7 +6,7 @@ Companion's library is for Intel, and so is this process (Rosetta). It reads one
 answers each with one line. See firmware.rs, whose tests give the commands.
 
     switch N POSITION     -1 up, 0 middle, 1 down. SA to SF are 0 to 5, and the six buttons 6 to 11
-    stick N VALUE         -1024 to 1024: 0 rudder, 1 throttle, 2 elevator, 3 aileron
+    stick N VALUE         -1024 to 1024: 0 rudder, 1 throttle, 2 elevator, 3 aileron, 4 the knob S1
     start warn|quiet      switches the radio on, with the warnings of the start or without them
     channels              what the radio sends on its 16 channels, in microseconds
     screen X Y            the colour there, as red green blue
