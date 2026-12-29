@@ -43,13 +43,13 @@ fn props(p: &simulation_aircraft::AircraftParams, s: &simulation_physics::Flight
 
 impl Now {
     fn of(c: &SimCore, beeper: bool) -> Self {
-        let (s, game) = (&c.state, c.game.as_ref());
+        let (s, game) = (&c.domain.state, c.domain.game.as_ref());
         Self {
             phase: s.phase,
             on_ground: s.on_ground,
             sink: -s.vel.y,
             pos: s.pos,
-            armed: c.armed || c.ap.vehicle().is_some_and(|(armed, _)| armed),
+            armed: c.domain.armed || c.ap.vehicle().is_some_and(|(armed, _)| armed),
             low_battery: s.voltage / c.params.battery_cells < LOW_CELL && s.current > 1.0,
             beeper,
             clock: game.map(|g| g.clock),
@@ -156,16 +156,16 @@ pub fn sim_sounds(
         input.notice = if sound.on { "Sound on" } else { "Sound off (O)" }.into();
     }
     let c = sim.0.lock().unwrap();
-    sound.held = c.paused;
+    sound.held = c.domain.paused;
     let beeper = c.params.betaflight.is_some() && input.radio_aux.is_some_and(|a| betaflight::beeper(a.ch8));
     let now = Now::of(&c, beeper);
     // The planes, in the slots that `publish_scene` draws them in.
     sound.props = Default::default();
-    sound.props[0] = props(&c.params, &c.state);
+    sound.props[0] = props(&c.params, &c.domain.state);
     for (i, slot) in sound.props.iter_mut().enumerate().skip(1) {
-        *slot = match &c.game {
+        *slot = match &c.domain.game {
             Some(g) => g.opponents.get(i - 1).and_then(|o| props(g.opponent_params(), &o.state)),
-            None => c.parked.get(i - 1).and_then(|s| props(&c.params, s)),
+            None => c.domain.parked.get(i - 1).and_then(|s| props(&c.params, s)),
         };
     }
     drop(c);

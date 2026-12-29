@@ -15,8 +15,9 @@ fn quads() -> [AircraftParams; 2] {
 }
 
 fn coast(p: &AircraftParams, s: &mut FlightState, ground: &dyn Terrain, o: &[Obstacle], secs: f32) {
+    let o = Obstacles::new(o.to_vec());
     for _ in 0..(secs * 1000.0) as u32 {
-        step(p, s, &ActuatorCommands::default(), &Environment::default(), ground, o, 0.001);
+        step(p, s, &ActuatorCommands::default(), &Environment::default(), ground, &o, 0.001);
     }
 }
 
@@ -164,7 +165,7 @@ fn a_motor_turned_backwards_pushes_the_other_way() {
             let mut cmd = ActuatorCommands::default();
             cmd.out[..4].fill(to);
             for _ in 0..(secs * 1000.0) as u32 {
-                step(&p, s, &cmd, &Environment::default(), &Flat, &[], 0.001);
+                step(&p, s, &cmd, &Environment::default(), &Flat, &Obstacles::NONE, 0.001);
             }
             (s.thrust.iter().sum::<f32>(), s.voltage)
         };

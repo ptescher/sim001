@@ -72,14 +72,14 @@ fn mavlink_rate(on_radio: bool, asked: Option<f32>) -> f32 {
 
 /// The plane as the flight computer reports it.
 pub fn vehicle(c: &SimCore, home: &Position) -> Vehicle {
-    let s = &c.state;
+    let s = &c.domain.state;
     let (roll, pitch, heading) = physics::euler(s.rot);
     let p = home.moved(-s.pos.z, s.pos.x, s.pos.y);
     let (armed, mode) = if c.params.betaflight.is_some() {
-        (c.armed, betaflight::telemetry_name(c.mode).to_string())
+        (c.domain.armed, betaflight::telemetry_name(c.domain.mode).to_string())
     } else if !c.ap.enabled {
         // Nothing arms the plane without an autopilot: its motors are always live.
-        (true, c.mode.label().to_string())
+        (true, c.domain.mode.label().to_string())
     } else {
         c.ap.vehicle().map(|(a, m)| (a, m.to_string())).unwrap_or((false, "-".into()))
     };
@@ -379,7 +379,7 @@ mod tests {
         let mut c = SimCore::new(params, vec![], false, 9002);
         let home = Position::new(-35.363261, 149.16523, 584.0);
         let mut report = |mode, on| {
-            c.mode = mode;
+            c.domain.mode = mode;
             c.set_arm_switch(on);
             let v = vehicle(&c, &home);
             (v.mode, v.armed, v.sats)
@@ -568,7 +568,7 @@ mod tests {
             let mut station = TcpStream::connect(tx15_addr).unwrap();
             station.write_all(b"from the station").unwrap();
 
-            core.lock().unwrap().sticks.roll = 1.0;
+            core.lock().unwrap().domain.sticks.roll = 1.0;
             let down = read_for(&mut station, 100, 5);
             assert_eq!(down, hello, "ArduPilot's bytes arrive whole through the line");
             let end = Instant::now() + Duration::from_secs(3);
@@ -599,7 +599,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             {
                 let mut c = core.lock().unwrap();
-                c.sticks.roll = 1.0;
+                c.domain.sticks.roll = 1.0;
                 assert_eq!(c.rc_channels()[0], 2000, "the keys reach ArduPilot");
                 assert!(c.uart_quiet);
             }

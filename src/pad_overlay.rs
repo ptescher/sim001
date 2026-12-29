@@ -296,14 +296,14 @@ pub fn update_pad_overlay(
     let (phase, mode, high_rates, ap_enabled, ap_arm, ap_mode, diff, direct) = {
         let c = sim.0.lock().unwrap();
         (
-            c.state.phase,
-            c.mode,
-            c.high_rates,
+            c.domain.state.phase,
+            c.domain.mode,
+            c.domain.high_rates,
             c.ap.enabled,
             c.ap.arm_switch,
             c.rc_mode_name(c.ap.mode_index),
-            c.diff_thrust,
-            c.direct,
+            c.domain.diff_thrust,
+            c.domain.direct,
         )
     };
 

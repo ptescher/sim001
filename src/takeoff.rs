@@ -81,17 +81,22 @@ fn held(since: &mut Option<f64>, so: bool, now: f64) -> f64 {
 
 impl Watch {
     pub fn update(&mut self, c: &SimCore) {
-        let s = &c.state;
+        let s = &c.domain.state;
         let up = s.pos.y - surface::height(s.pos.x, s.pos.z) > takeoff_height(&c.params);
         let still = held(&mut self.still, s.on_ground && s.vel.length() < 0.5, s.time);
-        let asked = c.ap.enabled && !c.direct && c.arm_switch_is_on() && !ardupilot_armed(c);
+        let asked = c.ap.enabled && !c.domain.direct && c.arm_switch_is_on() && !ardupilot_armed(c);
         held(&mut self.refused, asked, s.time);
-        if c.resets != self.resets || s.phase == Phase::Held || still > LANDED || c.flipping || c.turned_over() {
+        if c.domain.resets != self.resets
+            || s.phase == Phase::Held
+            || still > LANDED
+            || c.domain.flipping
+            || c.turned_over()
+        {
             self.flown = false;
         } else if s.phase == Phase::Launching || s.phase == Phase::Flying && !s.on_ground && up {
             self.flown = true;
         }
-        self.resets = c.resets;
+        self.resets = c.domain.resets;
     }
 
     /// The arm switch is on, and ArduPilot has not armed.
@@ -119,7 +124,7 @@ impl List {
     pub fn of(c: &SimCore, watch: &Watch, hands: Hands, quiet: Option<&str>) -> Self {
         let wait = wait(c, hands == Hands::Radio).map(|why| format!("WAIT: {why}"));
         let note = quiet.map(String::from).into_iter().chain(wait).collect::<Vec<_>>().join("\n");
-        let title = if c.turned_over() || c.flipping && !upright(c) {
+        let title = if c.turned_over() || c.domain.flipping && !upright(c) {
             "UPSIDE DOWN: TURN IT OVER (R: RESET)"
         } else {
             "TO TAKE OFF"
@@ -135,7 +140,7 @@ impl List {
 
 /// It stands on its feet, near enough to arm.
 fn upright(c: &SimCore) -> bool {
-    (c.state.rot * bevy::math::Vec3::Y).y > 0.7
+    (c.domain.state.rot * bevy::math::Vec3::Y).y > 0.7
 }
 
 /// What to wait for before the steps can work, if anything.
@@ -146,12 +151,12 @@ fn wait(c: &SimCore, radio: bool) -> Option<String> {
             // The throttle and the switches are steps of their own, and so is turning it over.
             Some(r) => {
                 use betaflight_sitl::{NOT_LEVEL, SWITCH, THROTTLE, TURTLE};
-                let over = if c.turned_over() || c.turtle { NOT_LEVEL } else { 0 };
+                let over = if c.turned_over() || c.domain.turtle { NOT_LEVEL } else { 0 };
                 betaflight_sitl::refusal(r.refuses & !(THROTTLE | SWITCH | TURTLE | over), radio).map(Into::into)
             }
         };
     }
-    if !c.ap.enabled || c.direct {
+    if !c.ap.enabled || c.domain.direct {
         return None;
     }
     if !c.ap.connected {
@@ -168,7 +173,7 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
     let mut step = |done: bool, (text, control): (&str, Control)| {
         steps.push(Step { done, control, text: text.into() });
     };
-    let closed = c.sticks.throttle < betaflight::CLOSED;
+    let closed = c.domain.sticks.throttle < betaflight::CLOSED;
     let close = match hands {
         Hands::Keyboard => ("Throttle closed: press 0", Control::Keys(&["0"])),
         Hands::Gamepad => ("Throttle closed: press ZL", Control::Pad(GamepadButton::LeftTrigger2)),
@@ -178,11 +183,11 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
     if c.params.betaflight.is_some() {
         let off_first = match &c.whoop_link {
             Some(link) => {
-                c.arm_switch
+                c.domain.arm_switch
                     && (link.blocked || link.report().is_some_and(|r| r.refuses & betaflight_sitl::SWITCH != 0))
             }
             // (B is a push button: one press does both.)
-            None => c.arm_switch && hands == Hands::Radio,
+            None => c.domain.arm_switch && hands == Hands::Radio,
         };
         let sa = |on| match (hands, on) {
             (Hands::Radio, true) => ("Flip SA (arm, CH5) ON", Control::Sa(true)),
@@ -201,14 +206,14 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
             (Hands::Keyboard, true) => ("Turtle mode on: press F", Control::Keys(&["F"])),
             (Hands::Keyboard, false) => ("Turtle mode off: press F", Control::Keys(&["F"])),
         };
-        step(closed || c.armed, close);
-        if c.turned_over() || c.flipping && !upright(c) {
+        step(closed || c.domain.armed, close);
+        if c.turned_over() || c.domain.flipping && !upright(c) {
             // Turtle mode counts as it arms: armed without it, it disarms first. (F does that too.)
-            if (c.armed && !c.flipping || off_first && !c.armed) && hands == Hands::Radio {
+            if (c.domain.armed && !c.domain.flipping || off_first && !c.domain.armed) && hands == Hands::Radio {
                 step(false, sa(false));
             }
-            step(c.turtle, sc(true));
-            step(c.flipping, sa(true));
+            step(c.domain.turtle, sc(true));
+            step(c.domain.flipping, sa(true));
             step(
                 false,
                 match hands {
@@ -218,13 +223,13 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
             );
             return steps;
         }
-        if c.turtle {
+        if c.domain.turtle {
             step(false, sc(false));
         }
-        if off_first && !c.armed {
+        if off_first && !c.domain.armed {
             step(false, sa(false));
         }
-        step(c.armed && !c.flipping, sa(true));
+        step(c.domain.armed && !c.domain.flipping, sa(true));
         step(
             false,
             match hands {
@@ -238,7 +243,7 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
         return steps;
     }
 
-    if c.ap.enabled && !c.direct {
+    if c.ap.enabled && !c.domain.direct {
         let armed = ardupilot_armed(c);
         let mode = c.ap.vehicle().map_or(c.mode_switch_name(), |(_, m)| m);
         step(closed || armed, close);
@@ -262,7 +267,7 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
         // A radio with no arm channel mapped leaves the arming to the key.
         let switch = hands == Hands::Radio && c.radio_arm.is_some();
         let arm_by = if hands == Hands::Radio { Hands::Keyboard } else { hands };
-        if !armed && watch.refused(c.state.time) {
+        if !armed && watch.refused(c.domain.state.time) {
             step(false, if switch { ("Arm switch SE (CH5) OFF", Control::Se(false)) } else { off_key(arm_by) });
         }
         step(armed, if switch { ("Arm switch SE (CH5) ON", Control::Se(true)) } else { arm_key(arm_by) });
@@ -287,12 +292,12 @@ pub fn steps(c: &SimCore, watch: &Watch, hands: Hands) -> Vec<Step> {
     }
 
     // Flown from the sticks, it is a plane that is thrown.
-    if c.throttle_first {
+    if c.domain.throttle_first {
         step(closed, close);
     }
     step(
         false,
-        match (c.state.phase == Phase::Held, hands) {
+        match (c.domain.state.phase == Phase::Held, hands) {
             (true, _) => throw(hands),
             (false, Hands::Gamepad) => ("Throw it: press B", Control::Pad(GamepadButton::South)),
             (false, _) => ("Throw it: press SPACE", Control::Keys(&["Space"])),
@@ -342,11 +347,11 @@ mod tests {
     #[test]
     fn the_whoops_steps_follow_the_switches_of_the_radio() {
         let (mut c, w) = (sim("air65", false), Watch::default());
-        c.sticks.throttle = 0.5;
+        c.domain.sticks.throttle = 0.5;
         assert_eq!(next(&c, &w, Hands::Radio), "Throttle stick all the way down");
         // The switch went on with the throttle open: it has to go off first.
         c.set_arm_switch(true);
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SA (arm, CH5) OFF");
         c.set_arm_switch(false);
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SA (arm, CH5) ON");
@@ -363,15 +368,15 @@ mod tests {
         let mut c = sim("air65", false);
         let w = Watch::default();
         c.set_arm_switch(true);
-        (c.state.phase, c.state.on_ground) = (Phase::Flying, true);
-        c.state.rot *= bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
-        c.sticks.throttle = 0.6;
+        (c.domain.state.phase, c.domain.state.on_ground) = (Phase::Flying, true);
+        c.domain.state.rot *= bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+        c.domain.sticks.throttle = 0.6;
         assert_eq!(List::of(&c, &w, Hands::Radio, None).title, "UPSIDE DOWN: TURN IT OVER (R: RESET)");
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SA (arm, CH5) OFF");
         assert_eq!(next(&c, &w, Hands::Keyboard), "Turtle mode on: press F");
         c.set_arm_switch(false);
         assert_eq!(next(&c, &w, Hands::Radio), "Throttle stick all the way down");
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SC (turtle, CH7) ON");
         c.set_turtle_switch(true);
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SA (arm, CH5) ON");
@@ -379,7 +384,7 @@ mod tests {
         assert_eq!(next(&c, &w, Hands::Radio), "Right stick all the way to one side, until it goes over");
         assert_eq!(next(&c, &w, Hands::Keyboard), "Hold A or D until it goes over");
         // Over: turtle mode off, and then as for every flight.
-        c.state.rot = bevy::math::Quat::IDENTITY;
+        c.domain.state.rot = bevy::math::Quat::IDENTITY;
         assert_eq!(List::of(&c, &w, Hands::Radio, None).title, "TO TAKE OFF");
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SC (turtle, CH7) OFF");
         c.set_turtle_switch(false);
@@ -398,8 +403,8 @@ mod tests {
         let report = |refuses| betaflight_sitl::Report { armed: false, mode: crate::sim::FlightMode::Angle, refuses };
         c.whoop_reports(report(betaflight_sitl::NOT_LEVEL));
         assert!(wait(&c, true).is_some(), "held at an angle");
-        (c.state.phase, c.state.on_ground) = (Phase::Flying, true);
-        c.state.rot *= bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
+        (c.domain.state.phase, c.domain.state.on_ground) = (Phase::Flying, true);
+        c.domain.state.rot *= bevy::math::Quat::from_rotation_z(std::f32::consts::PI);
         assert_eq!(wait(&c, true), None);
     }
 
@@ -408,11 +413,11 @@ mod tests {
     fn each_step_has_the_control_to_draw() {
         let next = |c: &SimCore, w: &Watch, hands| steps(c, w, hands).into_iter().find(|s| !s.done).unwrap().control;
         let (mut c, w) = (sim("air65", false), Watch::default());
-        c.sticks.throttle = 0.5;
+        c.domain.sticks.throttle = 0.5;
         assert_eq!(next(&c, &w, Hands::Radio), Control::Throttle(Level::Down));
         assert_eq!(next(&c, &w, Hands::Gamepad), Control::Pad(GamepadButton::LeftTrigger2));
         assert_eq!(next(&c, &w, Hands::Keyboard), Control::Keys(&["0"]));
-        c.sticks.throttle = 0.0;
+        c.domain.sticks.throttle = 0.0;
         assert_eq!(next(&c, &w, Hands::Radio), Control::Sa(true));
         assert_eq!(next(&c, &w, Hands::Gamepad), Control::Pad(GamepadButton::LeftTrigger));
         assert_eq!(next(&c, &w, Hands::Keyboard), Control::Keys(&["B"]));
@@ -439,7 +444,7 @@ mod tests {
         let report = |refuses| betaflight_sitl::Report { armed: false, mode: crate::sim::FlightMode::Angle, refuses };
         c.whoop_reports(report(1 << 8));
         assert!(wait(&c, true).unwrap().starts_with("It is not level"));
-        c.arm_switch = true;
+        c.domain.arm_switch = true;
         c.whoop_reports(report(betaflight_sitl::SWITCH));
         assert_eq!(wait(&c, true), None, "a step, not a wait");
         assert_eq!(next(&c, &w, Hands::Radio), "Flip SA (arm, CH5) OFF");
@@ -464,7 +469,7 @@ mod tests {
         c.radio_arm = Some(true);
         w.update(&c);
         assert_eq!(next(&c, &w, Hands::Radio), "Arm switch SE (CH5) ON");
-        c.state.time += 3.0;
+        c.domain.state.time += 3.0;
         w.update(&c);
         assert_eq!(next(&c, &w, Hands::Radio), "Arm switch SE (CH5) OFF");
         c.ap.gcs = Some((Instant::now(), true, "QHOVER".into()));
@@ -485,7 +490,7 @@ mod tests {
         const DT: f32 = 1.0 / 1000.0;
         let (mut c, mut w) = (sim("air65", false), Watch::default());
         let mut run = |c: &mut SimCore, secs: f32, throttle: f32| {
-            c.sticks.throttle = throttle;
+            c.domain.sticks.throttle = throttle;
             for _ in 0..(secs / DT) as u32 {
                 c.step_standalone(DT);
                 w.update(c);

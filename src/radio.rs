@@ -90,11 +90,12 @@ fn update(time: Res<Time>, sim: Res<SharedSim>, mut radio: ResMut<Radio>) {
     let (own, others) = {
         let c = sim.0.lock().unwrap();
         let others: Vec<(&'static str, Vec3, Vec3)> = c
+            .domain
             .game
             .as_ref()
             .map(|g| g.opponents.iter().map(|o| (o.name, o.state.pos, o.state.vel)).collect())
             .unwrap_or_default();
-        (c.state.pos, others)
+        (c.domain.state.pos, others)
     };
     if radio.emitters.len() != others.len() {
         radio.emitters = others

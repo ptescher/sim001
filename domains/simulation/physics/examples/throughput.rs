@@ -3,7 +3,7 @@
 
 use glam::{Quat, Vec3};
 use simulation_aircraft::ActuatorCommands;
-use simulation_physics::{Environment, Flat, Phase, Start, step};
+use simulation_physics::{Environment, Flat, Obstacles, Phase, Start, step};
 use std::time::Instant;
 
 fn main() {
@@ -30,7 +30,7 @@ fn main() {
                 s.vel = Vec3::NEG_Z * 15.0;
                 s.omega = Vec3::ZERO;
             }
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
         }
         let wall = t.elapsed().as_secs_f64();
         std::hint::black_box(&s);

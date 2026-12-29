@@ -25,7 +25,7 @@ All of it needs **determinism**: the same state and the same inputs give the sam
 | Flight physics (`simulation_physics::FlightState`) | plain data, `Clone` | yes: steps by the `dt` it is given, no random numbers | wind and turbulence are functions of sim time |
 | The sim's games (`recreation_games::Session`) | `Clone` | yes | the computer pilots fly from the same state |
 | Towers rules (`recreation_towers::Game`) | `Clone`, `PartialEq` | yes: `step(dt)` | the server adds ArduPlane SITL drones |
-| The sim (`SimCore`) | not `Clone`: it holds the ArduPilot links and the test hook | to be proved | its domain state is the parts above, the sticks, modes and timers |
+| The sim (`SimCore`) | its `DomainState` is `Clone`; the ArduPilot links and the test hook are beside it | to be proved | its domain state is the parts above, the sticks, modes and timers |
 | ArduPlane SITL | none: a separate process | mostly, in lockstep; the ground station's MAVLink arrives in wall time | see phase 3 |
 
 ## The link to expectation

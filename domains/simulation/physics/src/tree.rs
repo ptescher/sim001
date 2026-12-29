@@ -182,7 +182,7 @@ fn off_block(side: Vec3, half: Vec2, yaw: f32) -> (Vec3, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Environment, Flat, FlightState, Phase, Start, step};
+    use crate::{Environment, Flat, FlightState, Obstacles, Phase, Start, step};
     use simulation_aircraft::{ActuatorCommands, AircraftParams, air65, t1s_ranger};
 
     const DT: f32 = 1.0 / 600.0;
@@ -207,8 +207,9 @@ mod tests {
     /// and the hardest push it felt (m/s²).
     fn fly(p: &AircraftParams, s: &mut FlightState, o: Obstacle, seconds: f32) -> (f32, f32) {
         let (mut away, mut push) = (f32::MIN, 0.0f32);
+        let o = Obstacles::new(vec![o]);
         for _ in 0..(seconds / DT) as usize {
-            step(p, s, &ActuatorCommands::default(), &Environment::default(), &Flat, &[o], DT);
+            step(p, s, &ActuatorCommands::default(), &Environment::default(), &Flat, &o, DT);
             away = away.max(s.vel.x);
             push = push.max(s.specific_force.length());
         }
@@ -309,10 +310,11 @@ mod tests {
     fn nothing_tunnels_through_the_middle() {
         let p = air65::params();
         for o in [spruce(), aspen()] {
+            let alone = Obstacles::new(vec![o]);
             for y in [6.0, 8.0, 10.0, 12.0] {
                 let mut s = flying(&p, Vec3::new(3.5, y, 0.0), Vec3::new(-5.5, 0.0, 0.0));
                 for _ in 0..600 {
-                    step(&p, &mut s, &ActuatorCommands::default(), &Environment::default(), &Flat, &[o], DT);
+                    step(&p, &mut s, &ActuatorCommands::default(), &Environment::default(), &Flat, &alone, DT);
                     assert!(s.pos.is_finite() && s.vel.length() < 20.0);
                     assert!(s.pos.x > 0.0 || s.pos.y < 3.0, "{:?} from {y} m: through at {}", o.shape, s.pos);
                 }

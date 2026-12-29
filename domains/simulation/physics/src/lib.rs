@@ -20,7 +20,10 @@ pub const DEG: f32 = PI / 180.0;
 /// a flow speed equal to its tip speed (the rotor's H-force).
 const ROTOR_H_FORCE: f32 = 0.25;
 
+mod obstacles;
 pub mod tree;
+
+pub use obstacles::Obstacles;
 
 /// The ground the plane flies over.
 pub trait Terrain {
@@ -389,7 +392,7 @@ pub fn step(
     cmd: &ActuatorCommands,
     env: &Environment,
     ground: &dyn Terrain,
-    obstacles: &[Obstacle],
+    obstacles: &Obstacles,
     dt: f32,
 ) {
     s.time += dt as f64;
@@ -579,7 +582,7 @@ pub fn step(
     if s.phase != Phase::Held {
         let ground_clearance = s.pos.y - ground.height(s.pos.x, s.pos.z);
         // What survives a touch can lie on a roof.
-        let roof = p.survives.and_then(|_| obstacles.iter().find(|o| on_roof(o, s.pos)));
+        let roof = p.survives.and_then(|_| obstacles.near(s.pos, 0.0).find(|o| on_roof(o, s.pos)));
         // A building can be several boxes: the ones beside this one that are as high carry on its roof.
         let reach = p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
         let roofs: Vec<&Obstacle> = roof.map_or_else(Vec::new, |r| {
@@ -589,7 +592,7 @@ pub fn step(
                     && !matches!(o.shape, Shape::Conifer | Shape::Broadleaf)
                     && (o.pos.x - s.pos.x).powi(2) + (o.pos.z - s.pos.z).powi(2) < far * far
             };
-            obstacles.iter().filter(near).collect()
+            obstacles.near(s.pos, reach).filter(near).collect()
         });
         if ground_clearance < 1.5 || roof.is_some() {
             for c in &p.contacts {
@@ -643,7 +646,7 @@ pub fn step(
         if ground_clearance < 70.0 {
             // About half the airframe is in the twigs before they push back.
             let reach = 0.5 * p.contacts.iter().map(|c| c.pos.length()).fold(0.0, f32::max);
-            for o in obstacles {
+            for o in obstacles.near(s.pos, reach) {
                 if matches!(o.shape, Shape::Conifer | Shape::Broadleaf) {
                     match tree::push(o, s.pos, s.vel, reach, p.survives) {
                         Ok(push) => {
@@ -830,12 +833,13 @@ mod tests {
         let yaw = std::f32::consts::FRAC_PI_6;
         let shape = Shape::Block { half, yaw };
         let house = Obstacle { pos: Vec3::Y * 25.0, radius: half.length(), top: 50.0, bottom: -1.0, shape };
+        let town = Obstacles::new(vec![house]);
         let crashes = |x: f32, y: f32, z: f32| {
             let mut s = FlightState::new(&p, &pilot());
             s.phase = Phase::Flying;
             s.pos = Quat::from_rotation_y(yaw) * Vec3::new(x, y, z);
             let calm = Environment { wind: Vec3::ZERO };
-            step(&p, &mut s, &ActuatorCommands::default(), &calm, &Flat, &[house], 1.0 / 1200.0);
+            step(&p, &mut s, &ActuatorCommands::default(), &calm, &Flat, &town, 1.0 / 1200.0);
             s.phase == Phase::Crashed
         };
         assert!(crashes(4.0, 10.0, 0.0) && crashes(-4.0, 10.0, 28.0), "inside it");
@@ -859,7 +863,7 @@ mod tests {
         let dt = 1.0 / 1200.0;
         let mut gyro_att = s.rot;
         for _ in 0..(2.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             gyro_att = (gyro_att * Quat::from_scaled_axis(s.omega * dt)).normalize();
         }
         assert!(s.rot.angle_between(s.hand_rot) < 1e-3, "settled in the hand");
@@ -890,7 +894,7 @@ mod tests {
         let (mut ins_pos, mut ins_vel) = (s.pos, Vec3::ZERO);
         let mut peak = 0.0f32;
         for _ in 0..(30.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             // What an INS integrates: specific force rotated to world, plus gravity.
             let a = s.rot * s.specific_force - Vec3::Y * GRAVITY;
             peak = peak.max(s.specific_force.length());
@@ -924,7 +928,7 @@ mod rotor_tests {
                 cmd.out[m.channel] = if m.reaction < 0.0 { 0.5 } else { 0.2 };
             }
             for _ in 0..10 {
-                step(&p, &mut s, &cmd, &Environment { wind: Vec3::ZERO }, &Flat, &[], 0.001);
+                step(&p, &mut s, &cmd, &Environment { wind: Vec3::ZERO }, &Flat, &Obstacles::NONE, 0.001);
             }
             (s.omega.y, s.spool.clone(), p)
         };
@@ -954,7 +958,7 @@ mod rotor_tests {
                 s.spool[i] = 0.6;
             }
         }
-        step(&p, &mut s, &c, &Environment::default(), &Flat, &[], 1.0 / 600.0);
+        step(&p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, 1.0 / 600.0);
         s.thrust[2]
     }
 
@@ -995,7 +999,7 @@ mod rotor_tests {
                     s.spool[i] = lift_throttle;
                 }
             }
-            step(&p, &mut s, &c, &Environment::default(), &Flat, &[], 1.0 / 600.0);
+            step(&p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, 1.0 / 600.0);
             s.vel.z
         };
         // Moving along -Z, drag shows as a velocity change towards +Z.
@@ -1022,7 +1026,7 @@ mod tilt_tests {
     fn run(p: &AircraftParams, s: &mut FlightState, c: &ActuatorCommands, seconds: f32) {
         let dt = 1.0 / 600.0;
         for _ in 0..(seconds / dt) as usize {
-            step(p, s, c, &Environment::default(), &Flat, &[], dt);
+            step(p, s, c, &Environment::default(), &Flat, &Obstacles::NONE, dt);
         }
     }
 
@@ -1145,7 +1149,7 @@ mod hover_tests {
         let dt = 1.0 / 600.0;
         for _ in 0..(seconds / dt) as usize {
             let cmd = hover.command(&s, dt);
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             inspect(&s);
         }
         (p, s)
@@ -1199,7 +1203,7 @@ mod hover_tests {
             cmd.out[MOTOR_RIGHT] = thr;
             cmd.out[TILT_LEFT] = 1.0;
             cmd.out[TILT_RIGHT] = 1.0;
-            step(&p, &mut s, &cmd, &Environment::default(), &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &Environment::default(), &Flat, &Obstacles::NONE, dt);
             if t > total - 20.0 {
                 if y0 == 0.0 {
                     y0 = s.pos.y;
@@ -1272,11 +1276,11 @@ mod rest_tests {
         let c = ActuatorCommands::default();
         let dt = 1.0 / 1200.0;
         for _ in 0..(3.0 / dt) as usize {
-            step(p, &mut s, &c, &Environment::default(), &Flat, &[], dt);
+            step(p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, dt);
         }
         let mut samples = vec![];
         for _ in 0..(5.0 / dt) as usize {
-            step(p, &mut s, &c, &Environment::default(), &Flat, &[], dt);
+            step(p, &mut s, &c, &Environment::default(), &Flat, &Obstacles::NONE, dt);
             samples.push(s.specific_force);
         }
         let mean = samples.iter().copied().sum::<Vec3>() / samples.len() as f32;
@@ -1308,7 +1312,7 @@ mod throw_tests {
         let mut s = FlightState::new(&p, &Start { pos: Vec3::ZERO, heading: 0.0 });
         let (cmd, env, dt) = (ActuatorCommands::default(), Environment { wind: Vec3::ZERO }, 1.0 / 1200.0);
         for _ in 0..(3.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
         }
         assert!(s.phase == Phase::Flying && s.on_ground, "it waits on the ground: {:?}", s.phase);
         let ground = s.pos.y;
@@ -1317,7 +1321,7 @@ mod throw_tests {
         let (mut highest, mut launched, mut jump) = (ground, false, 0.0f32);
         let mut last = s.pos;
         for _ in 0..(4.0 / dt) as usize {
-            step(&p, &mut s, &cmd, &env, &Flat, &[], dt);
+            step(&p, &mut s, &cmd, &env, &Flat, &Obstacles::NONE, dt);
             jump = jump.max((s.pos - last).length());
             last = s.pos;
             highest = highest.max(s.pos.y);
