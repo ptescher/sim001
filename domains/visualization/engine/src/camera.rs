@@ -601,7 +601,7 @@ pub fn update_camera(
         CamMode::Fpv => {
             // Nose camera, tilted up 20°, as on a typical FPV setup.
             let nose = match kind {
-                Look::Whoop => Vec3::new(0.0, 0.012, -0.022),
+                Look::Whoop => crate::whoop::EYE,
                 Look::Seeker3 => Vec3::new(0.0, 0.006, -0.074),
                 Look::T1s => Vec3::new(0.0, 0.016, -0.27),
             };

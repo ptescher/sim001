@@ -25,6 +25,8 @@ const SWITCHES: [&str; 6] = ["SA", "SB", "SC", "SD", "SE", "SF"];
 /// The firmware's sticks, in the order of the channels: aileron, elevator, throttle, rudder.
 const STICKS: [usize; 4] = [3, 2, 1, 0];
 const THROTTLE: usize = 1;
+/// The knob S1: EdgeTX's files call it P1.
+const S1: usize = 4;
 
 /// Long enough for a busy computer. What a test waits for comes much sooner.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -204,6 +206,8 @@ fn arm_switch(id: &str) -> String {
 fn the_sticks_go_all_the_way_on_channels_1_to_4() {
     for id in aircraft() {
         let mut radio = Radio::on("sticks", id);
+        // (On the whoop, S1 all the way up leaves the throttle all of its travel.)
+        radio.stick(S1, 1024);
         for (i, stick) in STICKS.into_iter().enumerate() {
             for (value, us) in [(-1024, 1000), (0, 1500), (1024, 2000)] {
                 radio.stick(stick, value);
@@ -243,6 +247,27 @@ fn sb_is_the_mode_of_the_whoop() {
         }
         std::thread::sleep(Duration::from_millis(500));
         radio.picture(&format!("air65-{mode}"));
+    }
+}
+
+/// S1 limits the whoop's throttle, from half of it to all of it. The closed throttle stays closed, or
+/// the whoop would not arm, and the other sticks keep all of their travel.
+#[test]
+#[ignore = "needs a Mac with EdgeTX Companion"]
+fn s1_limits_the_throttle_of_the_whoop() {
+    let mut radio = Radio::on("limit", "air65");
+    for (knob, half, full) in [(-1024, 1250, 1500), (0, 1375, 1750), (1024, 1500, 2000)] {
+        radio.stick(S1, knob);
+        for (stick, us) in [(-1024, 1000), (0, half), (1024, full)] {
+            radio.stick(THROTTLE, stick);
+            radio.sends(3, us, &format!("S1 at {knob}, the throttle at {stick}"));
+        }
+        for (i, stick) in STICKS.into_iter().enumerate().filter(|(_, stick)| *stick != THROTTLE) {
+            for (value, us) in [(-1024, 1000), (1024, 2000), (0, 1500)] {
+                radio.stick(stick, value);
+                radio.sends(i + 1, us, &format!("S1 at {knob}"));
+            }
+        }
     }
 }
 

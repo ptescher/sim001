@@ -49,6 +49,7 @@ pub mod paragliding;
 pub mod people;
 pub mod piste;
 pub mod pod;
+pub mod prop;
 pub mod railway;
 pub mod recreation;
 pub mod rocks;
@@ -60,6 +61,7 @@ pub mod seawall;
 pub mod sensor;
 pub mod shade;
 pub mod skylight;
+pub mod smallparts;
 pub mod snow;
 pub mod stream;
 pub mod streetscape;
@@ -70,6 +72,7 @@ pub mod treegen;
 pub mod upscale;
 pub mod vegetation;
 pub mod village;
+pub mod whoop;
 pub mod wildlife;
 
 /// The clubhouse as it is built; [`rooms`] draws it.

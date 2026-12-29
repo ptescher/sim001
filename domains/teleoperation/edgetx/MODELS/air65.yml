@@ -78,13 +78,47 @@ mixData:
    speedPrec: 0
    flightModes: 000000000
    weight: 100
-   offset: 0
+   offset: 100
    swtch: "NONE"
    delayUp: 0
    delayDown: 0
    speedUp: 0
    speedDown: 0
    name: "Thr"
+ -
+   destCh: 2
+   srcRaw: "P1"
+   carryTrim: 0
+   mixWarn: 0
+   mltpx: MUL
+   delayPrec: 0
+   speedPrec: 0
+   flightModes: 000000000
+   weight: 25
+   offset: 75
+   swtch: "NONE"
+   delayUp: 0
+   delayDown: 0
+   speedUp: 0
+   speedDown: 0
+   name: "Limit"
+ -
+   destCh: 2
+   srcRaw: "MAX"
+   carryTrim: 0
+   mixWarn: 0
+   mltpx: ADD
+   delayPrec: 0
+   speedPrec: 0
+   flightModes: 000000000
+   weight: -100
+   offset: 0
+   swtch: "NONE"
+   delayUp: 0
+   delayDown: 0
+   speedUp: 0
+   speedDown: 0
+   name: "Down"
  -
    destCh: 3
    srcRaw: "I0"
