@@ -95,6 +95,20 @@ The whoop ([[Flying a whoop]]) has the switches of the real Air65 II. Use the mo
 | CH7 (AUX3) | SC | Turtle mode from 1700 to 2100 µs, when you arm the whoop: see [[Turning the whoop over after a crash]] |
 | CH8 (AUX4) | SD | The beeper from 1700 to 2100 µs: the HUD shows BEEPER |
 
+#### Limit the throttle with S1
+
+The whoop has much more power than it needs indoors. In our *Air65 II* model, the knob S1 limits the throttle, for the sim and for the real whoop:
+
+| S1 | Full throttle gives | The whoop hovers at approximately |
+| --- | --- | --- |
+| All the way down | 50 % | 80 % of the stick |
+| In the centre | 75 % | 53 % of the stick |
+| All the way up | 100 % | 40 % of the stick |
+
+Set S1 before you arm. It also works in flight, and then the power changes as you turn it. The closed throttle is always 0 %, so the whoop arms at each position of S1. Do not also set a throttle limit in Betaflight: the two limits multiply.
+
+#### Turtle mode on the real whoop
+
 In turtle mode the motors stop by themselves when the whoop is over. The simulated Betaflight has `crashflip_rate = 30` for this. Betaflight has 0 if you do not change it: the motors then push for as long as the stick is out, and the whoop can go on round to its back. To get the same on your real whoop, enter `set crashflip_rate = 30` and `save` in the CLI of Betaflight Configurator.
 
 The sim does what CH6 says. If the radio locks CH6 low, the whoop stays in ANGLE. The top line of the HUD shows the mode, and ARMED or DISARMED. Move each switch once before you fly, and look at that line. If it is wrong, press F3, move the switch, and put the axis that changes on the line `radio.ch5`, `radio.ch6`, `radio.ch7` or `radio.ch8` of `controls.cfg`.
