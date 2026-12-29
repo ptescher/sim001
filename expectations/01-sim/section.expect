@@ -79,8 +79,8 @@ Vocabulary:
     Shows: call-outs: the game panel says CALL-OUTS
     Shows: freestyle: the game panel says FREESTYLE
   State: the game places are shown | hidden
-    Shows: shown: blue rings with names hang in the sky over the field
-    Shows: hidden: the blue rings go away
+    Shows: shown: balloons with names hang in the sky over the field
+    Shows: hidden: the balloons go away
   State: the game clock is off | waiting for takeoff | counting down | running | stopped
     Shows: off: the game panel goes away
     Shows: waiting for takeoff: all the planes go back to the hands of their pilots, and the game panel says TAKE OFF

@@ -1,20 +1,26 @@
-//! What the games draw over the view, as part of the HUD: a ring round each place that starts a
+//! What the games draw over the view, as part of the HUD: a balloon at each place that starts a
 //! game, the line of the trick to fly, and what to do next. It is drawn on the screen, not in the
 //! world, so the world, its light and the other cameras (the ground station's) know nothing of it.
 
 use crate::camera::{CamMode, CamState, MainCamera};
-use crate::places::Place;
+use crate::places::{Place, Start};
 use crate::sim::{FlightMode, SimCore};
 use crate::theme::{P, alpha, color};
 use crate::{SharedSim, SimSet, surface};
 use bevy::prelude::*;
+use recreation_tricks::Mode;
 
-/// The straight pieces that the rings and the line are made of.
-const PIECES: usize = 720;
-/// How many pieces a ring has, a circle of its globe, and the circle on the ground.
-const RING: usize = 36;
-const GLOBE: usize = 24;
+/// The straight pieces that the strings, the confetti and the line are made of.
+const PIECES: usize = 280;
+/// How many pieces a string has, the circle under the plane, its dashed line, and a popped balloon.
+const STRING: usize = 28;
 const FOOT: usize = 16;
+const DASHES: usize = 10;
+const CONFETTI: usize = 60;
+/// How long the confetti lasts (s).
+const POP: f32 = 1.4;
+/// A balloon is this wide (px), and stretched to its size.
+const BALLOON: f32 = 200.0;
 /// The line of the trick (px).
 const WIDTH: f32 = 3.0;
 /// A plane is near a place within this many of its radii.
@@ -26,6 +32,15 @@ const SQUARE: f32 = 10.0;
 struct Overlay;
 #[derive(Component)]
 struct Piece(usize);
+/// The balloon of place `.0`.
+#[derive(Component)]
+struct Balloon(usize);
+/// Its knot, in its colour.
+#[derive(Component)]
+struct Knot(usize);
+/// Its shadow on the ground.
+#[derive(Component)]
+struct Shadow(usize);
 /// The name under place `.0`.
 #[derive(Component)]
 struct PlaceName(usize);
@@ -53,6 +68,29 @@ fn spawn(mut commands: Commands) {
             },
         ))
         .with_children(|root| {
+            let round = |size: f32| Node {
+                position_type: PositionType::Absolute,
+                left: px(0.0),
+                top: px(0.0),
+                width: px(size),
+                height: px(size),
+                border_radius: BorderRadius::all(percent(50.0)),
+                ..default()
+            };
+            for i in 0..4 {
+                let black = |a: f32| Color::srgba(0.0, 0.0, 0.0, a);
+                root.spawn((
+                    Shadow(i),
+                    round(BALLOON),
+                    UiTransform::IDENTITY,
+                    BackgroundGradient::from(RadialGradient::new(
+                        UiPosition::CENTER,
+                        RadialGradientShape::ClosestSide,
+                        vec![ColorStop::percent(black(0.45), 20.0), ColorStop::percent(black(0.0), 100.0)],
+                    )),
+                    Visibility::Hidden,
+                ));
+            }
             for i in 0..PIECES {
                 root.spawn((
                     Piece(i),
@@ -71,14 +109,43 @@ fn spawn(mut commands: Commands) {
             }
             for i in 0..4 {
                 root.spawn((
+                    Balloon(i),
+                    round(BALLOON),
+                    UiTransform::IDENTITY,
+                    BackgroundGradient::default(),
+                    Visibility::Hidden,
+                ))
+                .with_children(|balloon| {
+                    balloon.spawn((
+                        Knot(i),
+                        Node {
+                            left: px(0.5 * BALLOON - 10.0),
+                            top: px(BALLOON - 9.0),
+                            border_radius: BorderRadius::all(px(4.0)),
+                            ..round(20.0)
+                        },
+                        UiTransform::from_rotation(Rot2::degrees(45.0)),
+                        BackgroundColor(Color::NONE),
+                    ));
+                    // The shine.
+                    balloon.spawn((
+                        Node { left: px(0.2 * BALLOON), top: px(0.16 * BALLOON), height: px(26.0), ..round(50.0) },
+                        UiTransform::from_rotation(Rot2::degrees(-38.0)),
+                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.6)),
+                    ));
+                });
+            }
+            for i in 0..4 {
+                root.spawn((
                     PlaceName(i),
                     Text::default(),
-                    font(14.0),
-                    TextColor(color(P.text)),
-                    BackgroundColor(alpha(P.screen, 0.55)),
+                    font(16.0),
+                    TextColor(INK),
+                    BackgroundColor(Color::NONE),
                     Node {
                         position_type: PositionType::Absolute,
-                        padding: UiRect::axes(px(4.0), px(1.0)),
+                        padding: UiRect::axes(px(10.0), px(3.0)),
+                        border_radius: BorderRadius::all(px(12.0)),
                         ..default()
                     },
                     Visibility::Hidden,
@@ -135,6 +202,9 @@ struct Stroke {
     tint: Color,
 }
 
+/// The letters on a name.
+const INK: Color = Color::srgb(0.08, 0.07, 0.12);
+
 /// How a place looks: the one the plane flies toward stands out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Look {
@@ -151,14 +221,6 @@ impl Look {
             Some(_) => Look::Dim,
         }
     }
-
-    fn alpha(self) -> f32 {
-        match self {
-            Look::Plain => 0.85,
-            Look::Aimed => 1.0,
-            Look::Dim => 0.4,
-        }
-    }
 }
 
 /// A closed circle, in the plane of `u` and `v`.
@@ -170,58 +232,12 @@ fn circle(at: Vec3, u: Vec3, v: Vec3, pieces: usize) -> impl Iterator<Item = (Ve
     (0..pieces).map(move |i| (point(i), point(i + 1)))
 }
 
-/// The lines of a place: a ring round it, a globe in it that stands still as the eye goes round
-/// (its near side is bright), and a pole to the circle on the ground under it.
-fn marks(place: &Place, eye: Vec3, foot: &[Vec3], look: Look) -> Vec<Stroke> {
-    let (at, r) = (place.at, place.radius);
-    let width = r * if look == Look::Aimed { 0.075 } else { 0.05 };
-    let blue = |a: f32| alpha(P.info, a * look.alpha());
-    let mut out = vec![];
-    let to = (at - eye).normalize_or(Vec3::NEG_Z);
-    let (right, up) = to.any_orthonormal_pair();
-
-    let mut pole = vec![];
-    if let Some(ground) = foot.first() {
-        pole.push((at - Vec3::Y * r, at.with_y(ground.y)));
-    }
-    let ring: Vec<_> = circle(at, right * r, up * r, RING).collect();
-    // (First what is behind.)
-    if look != Look::Dim {
-        out.extend(ring.iter().chain(&pole).map(|&(a, b)| Stroke { a, b, width, tint: edge() }));
-    }
-    for (u, v) in [(Vec3::X, Vec3::Z), (Vec3::X, Vec3::Y), (Vec3::Z, Vec3::Y)] {
-        out.extend(circle(at, u * r, v * r, GLOBE).map(|(a, b)| {
-            let near = ((a + b) * 0.5 - at).dot(to) < 0.0;
-            Stroke { a, b, width: 0.6 * width, tint: blue(if near { 0.65 } else { 0.2 }) }
-        }));
-    }
-    let around = foot.windows(2).map(|w| (w[0], w[1]));
-    out.extend(around.chain(pole).map(|(a, b)| Stroke { a, b, width: 0.8 * width, tint: blue(0.8) }));
-    out.extend(ring.into_iter().map(|(a, b)| Stroke { a, b, width, tint: blue(1.0) }));
-    out
-}
-
-/// What is behind the lines, so that they show on a bright sky.
-fn edge() -> Color {
-    alpha(P.screen, 0.45)
-}
-
-/// The closed circle on the ground under a place.
-fn foot_of(place: &Place, ground: impl Fn(f32, f32) -> f32) -> Vec<Vec3> {
-    let r = 0.5 * place.radius;
-    let height = ground(place.at.x, place.at.z);
-    circle(place.at.with_y(height), Vec3::X * r, Vec3::Z * r, FOOT)
-        .map(|(a, _)| a)
-        .chain([place.at.with_y(height) + Vec3::X * r])
-        .collect()
-}
-
 /// How thick a line of `width` (m) is on the screen (px), where a metre is `px_per_m`.
 fn thickness(width: f32, px_per_m: f32) -> f32 {
     (width * px_per_m).clamp(1.5, 9.0)
 }
 
-/// Near a place, a line from the plane to the ground, to compare with the pole of the place.
+/// Near a place, a dashed line from the plane to the ground, to compare with the string of the balloon.
 /// Not from the cockpit, where it would go through the eye.
 fn plumb(plane: Vec3, eye: Vec3, places: &[Place], ground: f32) -> Vec<Stroke> {
     let Some(place) = places.iter().find(|p| p.at.distance(plane) < NEAR * p.radius) else { return vec![] };
@@ -231,14 +247,93 @@ fn plumb(plane: Vec3, eye: Vec3, places: &[Place], ground: f32) -> Vec<Stroke> {
     }
     let foot = plane.with_y(ground);
     let width = 0.04 * r;
-    let mut out = vec![
-        Stroke { a: plane, b: foot, width, tint: edge() },
-        Stroke { a: plane, b: foot, width, tint: alpha(P.text, 0.8) },
-    ];
+    let white = Color::srgba(1.0, 1.0, 1.0, 0.85);
+    let at = |dash: usize, end: f32| plane.lerp(foot, (dash as f32 + end) / (DASHES as f32 - 0.5));
+    let mut out: Vec<_> = (0..DASHES).map(|i| Stroke { a: at(i, 0.0), b: at(i, 0.5), width, tint: white }).collect();
     let around = circle(foot, Vec3::X * 0.2 * r, Vec3::Z * 0.2 * r, FOOT);
-    out.extend(around.map(|(a, b)| Stroke { a, b, width, tint: alpha(P.text, 0.8) }));
+    out.extend(around.map(|(a, b)| Stroke { a, b, width, tint: white }));
     out
 }
+
+/// The colour of a place's balloon.
+fn paint(start: Start) -> Color {
+    match start {
+        Start::Tag => Color::srgb(1.0, 0.36, 0.38),
+        Start::Tricks(Mode::Lessons) => Color::srgb(1.0, 0.8, 0.2),
+        Start::Tricks(Mode::Calls) => Color::srgb(0.3, 0.88, 0.5),
+        Start::Tricks(Mode::Freestyle) => Color::srgb(0.8, 0.52, 1.0),
+    }
+}
+
+/// How solid a balloon is. The plane shows through one that is behind it on the view.
+fn opacity(look: Look, covers_the_plane: bool) -> f32 {
+    let solid = match look {
+        Look::Plain => 0.9,
+        Look::Aimed => 1.0,
+        Look::Dim => 0.55,
+    };
+    if covers_the_plane { 0.45 * solid } else { solid }
+}
+
+/// The rubber of a balloon: light from the upper left, and dark at the far edge.
+fn rubber(paint: Color, opacity: f32) -> BackgroundGradient {
+    let shade = |to: Color, by: f32| paint.mix(&to, by).with_alpha(opacity);
+    RadialGradient::new(
+        UiPosition::TOP_LEFT.at(percent(33.0), percent(28.0)),
+        RadialGradientShape::FarthestSide,
+        vec![
+            ColorStop::percent(shade(Color::WHITE, 0.45), 0.0),
+            ColorStop::percent(paint.with_alpha(opacity), 45.0),
+            ColorStop::percent(shade(Color::BLACK, 0.4), 105.0),
+        ],
+    )
+    .into()
+}
+
+/// Where a balloon has bobbed to, from its place.
+fn bob(place: usize, r: f32, time: f32) -> Vec3 {
+    let t = time + 1.7 * place as f32;
+    Vec3::new(0.07 * (0.8 * t).sin(), 0.06 * (1.3 * t).sin(), 0.0) * r
+}
+
+/// The string of a balloon: it wiggles from `top` to the ground, and both its ends stay where they are.
+fn string(top: Vec3, foot: Vec3, r: f32, time: f32) -> Vec<(Vec3, Vec3)> {
+    let point = |i: usize| {
+        let along = i as f32 / STRING as f32;
+        let loose = (along * std::f32::consts::PI).sin();
+        let turn = 14.0 * along - 1.5 * time;
+        top.lerp(foot, along) + Vec3::new(turn.sin(), 0.0, turn.cos()) * 0.13 * r * loose
+    };
+    (0..STRING).map(|i| (point(i), point(i + 1))).collect()
+}
+
+/// What is left of a popped balloon, `age` seconds later: it flies out, slows down, and flutters down.
+fn confetti(at: Vec3, r: f32, age: f32) -> Vec<Stroke> {
+    if age >= POP {
+        return vec![];
+    }
+    (0..CONFETTI)
+        .map(|i| {
+            let n = i as f32;
+            // (Evenly over a ball: the golden angle.)
+            let y = 1.0 - 2.0 * (n + 0.5) / CONFETTI as f32;
+            let (sin, cos) = (n * 2.399_963).sin_cos();
+            let out = Vec3::new(cos, 0.0, sin) * (1.0 - y * y).sqrt() + Vec3::Y * y;
+            let far = 0.6 + (1.4 + 0.25 * (i % 5) as f32) * (1.0 - (-4.0 * age).exp());
+            let a = at + (out * far - Vec3::Y * 0.8 * age * age) * r;
+            let (s, c) = (n + 9.0 * age).sin_cos();
+            Stroke {
+                a,
+                b: a + Vec3::new(c, s, 0.0) * 0.16 * r,
+                width: 0.08 * r,
+                tint: paint(STARTS[i % 4]).with_alpha((2.0 * (1.0 - age / POP)).min(1.0)),
+            }
+        })
+        .collect()
+}
+
+const STARTS: [Start; 4] =
+    [Start::Tag, Start::Tricks(Mode::Lessons), Start::Tricks(Mode::Calls), Start::Tricks(Mode::Freestyle)];
 
 /// The name of a place, and how far the plane is from getting in.
 fn label(place: &Place, plane: Vec3) -> String {
@@ -257,6 +352,12 @@ fn depth(place: &Place, plane: Vec3, eye: Vec3) -> Option<&'static str> {
     (behind.abs() > place.radius).then_some(if behind > 0.0 { "COME BACK" } else { "FLY OUT" })
 }
 
+/// A round node of `BALLOON` px, moved to `at` on the screen and stretched to `size` (px).
+fn ball(at: Vec2, size: Vec2) -> UiTransform {
+    let corner = at - Vec2::splat(0.5 * BALLOON);
+    UiTransform { translation: Val2::px(corner.x, corner.y), scale: size / BALLOON, ..UiTransform::IDENTITY }
+}
+
 /// The square stretched and turned to the line from `a` to `b` on the screen, `width` thick (px).
 fn piece(a: Vec2, b: Vec2, width: f32) -> UiTransform {
     let d = b - a;
@@ -272,17 +373,27 @@ fn piece(a: Vec2, b: Vec2, width: f32) -> UiTransform {
 #[allow(clippy::type_complexity)]
 fn update(
     sim: Res<SharedSim>,
+    time: Res<Time>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     root: Single<&ComputedNode, With<Overlay>>,
     mut pieces: Query<
         (&Piece, &mut UiTransform, &mut BackgroundColor, &mut Visibility),
-        (Without<PlaceName>, Without<Prompt>),
+        (Without<PlaceName>, Without<Prompt>, Without<Balloon>, Without<Shadow>, Without<Knot>),
     >,
-    mut names: Query<(&PlaceName, &mut Text, &mut TextColor, &mut Node, &mut Visibility), Without<Prompt>>,
+    mut balloons: Query<
+        (&Balloon, &mut UiTransform, &mut BackgroundGradient, &mut Visibility),
+        (Without<PlaceName>, Without<Prompt>, Without<Shadow>),
+    >,
+    mut knots: Query<(&Knot, &mut BackgroundColor), Without<PlaceName>>,
+    mut shadows: Query<(&Shadow, &mut UiTransform, &mut Visibility), (Without<PlaceName>, Without<Prompt>)>,
+    mut names: Query<(&PlaceName, &mut Text, &mut BackgroundColor, &mut Node, &mut Visibility), Without<Prompt>>,
     mut said: Single<(&mut Text, &mut Visibility), With<Prompt>>,
     pilot_view: Option<Res<CamState>>,
-    // The circles on the ground: the ground is asked once, not at every frame.
-    mut feet: Local<(Vec<Place>, Vec<Vec<Vec3>>)>,
+    // The ground under the places is asked once, not at every frame.
+    mut grounds: Local<(Vec<Place>, Vec<f32>)>,
+    // The balloon that popped: where, how big, and how long ago (s).
+    mut popped: Local<Option<(Vec3, f32, f32)>>,
+    mut were_open: Local<bool>,
 ) {
     let c = sim.0.lock().unwrap();
     let size = root.size() * root.inverse_scale_factor();
@@ -306,26 +417,60 @@ fn update(
     let plane = c.domain.state.pos;
     let places = if c.places_open() { c.places.as_slice() } else { &[] };
     let aimed = crate::places::aimed(places, plane, c.domain.state.vel);
-    if feet.0 != places {
-        *feet = (places.to_vec(), places.iter().map(|p| foot_of(p, surface::height)).collect());
+    if !places.is_empty() && grounds.0 != places {
+        *grounds = (places.to_vec(), places.iter().map(|p| surface::height(p.at.x, p.at.z)).collect());
     }
+    // A game that starts as the plane flies into its balloon pops it.
+    if let Some((_, _, age)) = popped.as_mut() {
+        *age += time.delta_secs();
+    }
+    popped.take_if(|(_, _, age)| *age >= POP);
+    if *were_open && places.is_empty() && c.domain.places_on {
+        *popped = c.places.iter().find(|p| p.holds(plane)).map(|p| (p.at, p.radius, 0.0));
+    }
+    *were_open = !places.is_empty();
+
+    let now = time.elapsed_secs();
+    // Each balloon on the view: its middle and size (px), and how solid it is.
+    let mut seen: [Option<(Vec2, Vec2, f32)>; 4] = [None; 4];
+    let mut shade: [Option<(Vec2, Vec2)>; 4] = [None; 4];
     if let Some((_, eye)) = view {
-        let eye = eye.translation();
+        let (right, up, eye) = (*eye.right(), *eye.up(), eye.translation());
         let mut strokes = vec![];
-        // The one the plane flies toward goes over the others.
-        let mut order: Vec<usize> = (0..places.len()).collect();
-        order.sort_by_key(|&i| Some(i) == aimed);
-        for i in order {
-            strokes.extend(marks(&places[i], eye, &feet.1[i], Look::of(i, aimed)));
+        for (i, p) in places.iter().enumerate().take(4) {
+            let (at, r, look) = (p.at + bob(i, p.radius, now), p.radius, Look::of(i, aimed));
+            // The one ahead breathes.
+            let big = if look == Look::Aimed { 1.05 + 0.05 * (6.0 * now).sin() } else { 1.0 };
+            let foot = p.at.with_y(grounds.1[i]);
+            let tint = Color::WHITE.with_alpha(if look == Look::Dim { 0.4 } else { 0.9 });
+            let line = string(at - Vec3::Y * 1.08 * r, foot, r, now);
+            strokes.extend(line.into_iter().map(|(a, b)| Stroke { a, b, width: 0.03 * r, tint }));
+            if let (Some(on), Some(a), Some(b)) =
+                (on_screen(foot), on_screen(foot - right * r), on_screen(foot + right * r))
+            {
+                // (Flat on the ground: as thin as the eye is low.)
+                let low = ((eye.y - foot.y) / eye.distance(foot).max(0.1)).clamp(0.05, 1.0);
+                shade[i] = Some((on, Vec2::new(1.0, low) * a.distance(b)));
+            }
+            if eye.distance(at) < 1.1 * r {
+                continue; // The cockpit is in it.
+            }
+            let span = |d: Vec3| Some(on_screen(at - d * r)?.distance(on_screen(at + d * r)?));
+            if let (Some(on), Some(wide), Some(tall)) = (on_screen(at), span(right), span(up)) {
+                let covers = eye.distance(plane) < eye.distance(at)
+                    && on_screen(plane).is_some_and(|p| p.distance(on) < 0.65 * wide.max(tall));
+                seen[i] = Some((on, Vec2::new(wide, 1.08 * tall) * big, opacity(look, covers)));
+            }
         }
         if !places.is_empty() {
             strokes.extend(plumb(plane, eye, places, surface::height(plane.x, plane.z)));
         }
+        if let Some((at, r, age)) = *popped {
+            strokes.extend(confetti(at, r, age));
+        }
         for s in strokes {
             if let (Some(a), Some(b)) = (on_screen(s.a), on_screen(s.b)) {
-                // (What is behind a line shows on both sides of it, however thick the line is.)
-                let rim = if s.tint == edge() { 4.0 } else { 0.0 };
-                lines.push((a, b, thickness(s.width, scale((s.a + s.b) * 0.5)) + rim, s.tint));
+                lines.push((a, b, thickness(s.width, scale((s.a + s.b) * 0.5)), s.tint));
             }
         }
     }
@@ -337,6 +482,32 @@ fn update(
         }
     }
 
+    for (balloon, mut at, mut skin, mut vis) in &mut balloons {
+        let Some((on, size, solid)) = seen[balloon.0] else {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        at.set_if_neq(ball(on, size));
+        skin.set_if_neq(rubber(paint(places[balloon.0].start), solid));
+        vis.set_if_neq(Visibility::Inherited);
+    }
+    for (knot, mut tint) in &mut knots {
+        if let Some((_, _, solid)) = seen[knot.0] {
+            let dark = paint(places[knot.0].start).mix(&Color::BLACK, 0.3);
+            tint.set_if_neq(BackgroundColor(dark.with_alpha(solid)));
+        }
+    }
+    for (shadow, mut at, mut vis) in &mut shadows {
+        match shade[shadow.0] {
+            Some((on, size)) => {
+                at.set_if_neq(ball(on, size));
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
     for (piece_of, mut at, mut tint, mut vis) in &mut pieces {
         let Some(&(a, b, width, colour)) = lines.get(piece_of.0) else {
             vis.set_if_neq(Visibility::Hidden);
@@ -347,7 +518,7 @@ fn update(
         vis.set_if_neq(Visibility::Inherited);
     }
     for (name, mut text, mut tint, mut node, mut vis) in &mut names {
-        let at = places.get(name.0).and_then(|p| Some((p, on_screen(p.at - Vec3::Y * 1.2 * p.radius)?)));
+        let at = places.get(name.0).and_then(|p| Some((p, on_screen(p.at - Vec3::Y * 1.35 * p.radius)?)));
         let Some((p, at)) = at else {
             vis.set_if_neq(Visibility::Hidden);
             continue;
@@ -360,13 +531,9 @@ fn update(
         {
             said = format!("{said}  {way}");
         }
-        (node.left, node.top) = (px(at.x - 4.0 * said.len() as f32), px(at.y));
+        (node.left, node.top) = (px(at.x - 4.8 * said.len() as f32 - 10.0), px(at.y));
         text.set_if_neq(Text::new(said));
-        tint.set_if_neq(TextColor(match look {
-            Look::Plain => color(P.text),
-            Look::Aimed => color(P.info),
-            Look::Dim => alpha(P.text, 0.6),
-        }));
+        tint.set_if_neq(BackgroundColor(paint(p.start).with_alpha(if look == Look::Dim { 0.55 } else { 0.95 })));
         vis.set_if_neq(Visibility::Inherited);
     }
     let (text, vis) = &mut *said;
@@ -397,24 +564,43 @@ mod tests {
         Place { start: crate::places::Start::Tag, at: Vec3::new(0.0, 25.0, -100.0), radius: 7.0 }
     }
 
-    /// The side of a place that is near the eye is brighter than its far side.
+    /// Each game has a balloon of its own colour.
     #[test]
-    fn the_near_side_of_a_place_is_the_bright_one() {
-        let (place, eye) = (tag(), Vec3::new(0.0, 1.7, 0.0));
-        let strokes = marks(&place, eye, &[], Look::Plain);
-        let to_eye = (eye - place.at).normalize();
-        let brightest = |near: bool| {
-            strokes
-                .iter()
-                .filter(|s| {
-                    let out = ((s.a + s.b) * 0.5 - place.at).dot(to_eye);
-                    s.tint != edge() && if near { out > 1.0 } else { out < -1.0 }
-                })
-                .map(|s| s.tint.alpha())
-                .reduce(f32::max)
-                .expect("lines on both sides")
-        };
-        assert!(brightest(true) > 2.0 * brightest(false));
+    fn every_balloon_has_its_own_colour() {
+        for (i, a) in STARTS.iter().enumerate() {
+            assert!(STARTS[i + 1..].iter().all(|b| paint(*a) != paint(*b)), "{a:?}");
+        }
+    }
+
+    /// The balloon ahead is the solid one. One that has the plane in front of it lets the plane show.
+    #[test]
+    fn the_balloon_ahead_stands_out_and_never_hides_the_plane() {
+        assert!(opacity(Look::Aimed, false) > opacity(Look::Plain, false));
+        assert!(opacity(Look::Plain, false) > 1.3 * opacity(Look::Dim, false));
+        for look in [Look::Aimed, Look::Plain, Look::Dim] {
+            assert!(opacity(look, true) <= 0.5, "{look:?}");
+        }
+    }
+
+    /// The string wiggles from the balloon to the ground, so that the eye finds where the balloon is.
+    #[test]
+    fn a_string_joins_a_balloon_to_the_ground() {
+        let top = tag().at - Vec3::Y * 7.0;
+        let line = string(top, top.with_y(3.0), 7.0, 1.3);
+        assert!(line.first().unwrap().0.distance(top) < 0.01);
+        assert!(line.last().unwrap().1.distance(top.with_y(3.0)) < 0.01);
+        assert!(line.windows(2).all(|w| w[0].1 == w[1].0), "in one piece");
+        assert!(line.iter().any(|(a, _)| a.with_y(0.0).distance(top.with_y(0.0)) > 0.3), "not a pole");
+    }
+
+    /// A balloon pops into confetti that flies out, and is soon gone.
+    #[test]
+    fn a_popped_balloon_is_confetti_for_a_moment() {
+        let at = tag().at;
+        let spread = |age: f32| confetti(at, 7.0, age).iter().map(|s| s.a.distance(at)).fold(0.0, f32::max);
+        assert!(confetti(at, 7.0, 0.1).len() >= 30);
+        assert!(spread(0.5) > spread(0.1));
+        assert!(confetti(at, 7.0, 2.0).is_empty());
     }
 
     /// The lines of a near place are thicker than those of a far one, within what looks right.
@@ -425,26 +611,10 @@ mod tests {
         assert!(thickness(0.4, 1000.0) <= 10.0, "and near by it does not fill the view");
     }
 
-    /// A pole stands from the ground to the bottom of the place, so that the eye finds where it is.
+    /// Every line has a piece to be drawn with.
     #[test]
-    fn a_pole_joins_a_place_to_the_ground() {
-        let place = tag();
-        let foot = foot_of(&place, |_, _| 3.0);
-        let strokes = marks(&place, Vec3::ZERO, &foot, Look::Plain);
-        let (top, ground) = (place.at - Vec3::Y * place.radius, place.at.with_y(3.0));
-        assert!(strokes.iter().any(|s| s.a.distance(top) < 0.01 && s.b.distance(ground) < 0.01));
-        assert!(strokes.iter().filter(|s| s.a.y == 3.0 && s.b.y == 3.0).count() >= 12, "a circle on the ground");
-    }
-
-    /// The place that the plane flies toward stands out, and every line has a piece to be drawn with.
-    #[test]
-    fn the_place_ahead_stands_out() {
-        let foot = foot_of(&tag(), |_, _| 0.0);
-        let ring = |look| *marks(&tag(), Vec3::ZERO, &foot, look).last().unwrap();
-        let (aimed, plain, dim) = (ring(Look::Aimed), ring(Look::Plain), ring(Look::Dim));
-        assert!(aimed.width > plain.width && aimed.tint.alpha() > 2.0 * dim.tint.alpha());
-        let most =
-            4 * marks(&tag(), Vec3::ZERO, &foot, Look::Plain).len() + plumb(tag().at, Vec3::ZERO, &[tag()], 0.0).len();
+    fn there_are_pieces_for_every_line() {
+        let most = 4 * STRING + plumb(tag().at, Vec3::ZERO, &[tag()], 0.0).len() + CONFETTI;
         assert!(most <= PIECES, "{most}");
     }
 
@@ -454,7 +624,7 @@ mod tests {
         let (place, pilot) = (tag(), Vec3::new(0.0, 1.7, 0.0));
         let near = place.at + Vec3::new(5.0, 2.0, 20.0);
         let strokes = plumb(near, pilot, &[place], 0.0);
-        assert!(strokes.iter().any(|s| s.a == near && s.b == near.with_y(0.0)));
+        assert!(strokes[0].a == near && strokes[DASHES - 1].b.distance(near.with_y(0.0)) < 0.01);
         assert!(plumb(place.at + Vec3::Z * 80.0, pilot, &[place], 0.0).is_empty(), "far from it");
         assert!(plumb(near, near + Vec3::Z * 0.2, &[place], 0.0).is_empty(), "seen from the cockpit");
         assert!(plumb(near, pilot, &[], 0.0).is_empty(), "no places are shown");
@@ -546,6 +716,18 @@ mod tests {
         for (name, c, side) in [
             ("places", flying(), false),
             ("places-near", near_tag(), false),
+            ("places-pop", near_tag(), false),
+            (
+                "places-front",
+                {
+                    let mut c = near_tag();
+                    let at = c.places[0].at;
+                    c.domain.state.pos = at.lerp(pilot, 0.25) + Vec3::Y;
+                    c.domain.state.vel = (at - pilot).normalize() * 18.0;
+                    c
+                },
+                false,
+            ),
             ("lesson-start", lesson(1.0), false),
             ("lesson-loop", lesson(3.4), true),
             (
@@ -608,6 +790,13 @@ mod tests {
             let _ = std::fs::remove_file(&file);
             // (The shaders of the UI take a second to compile.)
             for i in 0..600 {
+                if i == 170 && name == "places-pop" {
+                    // In it goes.
+                    let sim = app.world().resource::<SharedSim>().0.clone();
+                    let mut c = sim.lock().unwrap();
+                    c.domain.state.pos = c.places[0].at;
+                    c.next_tricks();
+                }
                 if i == 200 {
                     app.world_mut().spawn(Screenshot::image(image.clone())).observe(save_to_disk(file.clone()));
                 }

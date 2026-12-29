@@ -27,7 +27,7 @@ Feature: Starting and stopping a game
     And the chaser is you
 
   Expectation: Fly into its place to start tag
-    A blue ring with the name TAG hangs in the sky on the left of the field. Fly into it to
+    A red balloon with the name TAG hangs in the sky on the left of the field. Fly into it to
     start a game of tag as you fly. You keep your plane, your battery and your speed. The
     game panel counts down from 5, and the [[computer pilots]] throw their planes at GO.
     Given the game is free flight

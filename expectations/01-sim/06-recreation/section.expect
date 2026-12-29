@@ -43,7 +43,7 @@ Vocabulary:
     Say: fly out past the edge of the arena
   Event: the clock runs out
   Event: the pilot flies into the place for tag
-    Say: fly into the blue ring with the name TAG
+    Say: fly into the red balloon with the name TAG
 
   Phrase: the pilot flies the race
     Say: fly five laps of the course. Keep outside the pylons

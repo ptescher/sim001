@@ -29,7 +29,7 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | F11 | Full screen |
 | G / T | Start a pylon race or a game of tag. The same key stops it. |
 | K | [[Trick lessons]], then the games CALL-OUTS and FREESTYLE, then off |
-| I | Show and hide the [[game places]], the blue rings that start the games |
+| I | Show and hide the [[game places]], the balloons that start the games |
 | B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II and the Seeker 3 on Betaflight, without a radio, B arms and disarms. |
 | F | Turtle mode of the Air65 II and the Seeker 3 on Betaflight, without a radio |
 | J | Station: change between ArduPilot and Direct control |

@@ -209,7 +209,7 @@ Term: Tag
   plane is it. In the simulator, T starts one, and so does its [[game place]]. The [[runner]] plays one with ArduPilot planes.
 
 Term: Game place
-  A blue ring in the sky that starts a game when you fly into it. It is only on the view: it
+  A balloon in the sky that starts a game when you fly into it. It is only on the view: it
   cannot hit the plane. I shows and hides the game places.
 
 Term: Trick lessons
