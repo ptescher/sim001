@@ -13,6 +13,7 @@ use bevy_render::{
     impl_atomic_pod,
     render_asset::{ExtractedAssets, RenderAssets},
     render_resource::{AtomicPod, AtomicSparseBufferVec, BufferUsages, Sampler, TextureView},
+    settings::WgpuLimits,
     texture::GpuImage,
 };
 use bevy_utils::once;
@@ -20,8 +21,17 @@ use bytemuck::{Pod, Zeroable};
 use core::num::NonZeroU32;
 use tracing::{info_span, warn};
 
-pub const MAX_TEXTURE_COUNT: NonZeroU32 = NonZeroU32::new(5_000).unwrap();
+const MAX_TEXTURE_COUNT: NonZeroU32 = NonZeroU32::new(5_000).unwrap();
 const TEXTURE_MAP_NONE: u32 = u32::MAX;
+
+/// The length of the texture and sampler binding arrays on a device with these limits.
+///
+/// Each texture has its own sampler, and some GPUs take far fewer samplers than textures: Apple M1
+/// and M2 stop at 1024. A longer array makes `create_bind_group_layout` fail.
+pub fn max_texture_count(limits: &WgpuLimits) -> NonZeroU32 {
+    NonZeroU32::new(limits.max_binding_array_sampler_elements_per_shader_stage)
+        .map_or(NonZeroU32::MIN, |samplers| samplers.min(MAX_TEXTURE_COUNT))
+}
 
 /// The four textures a [`StandardMaterial`] can reference, in [`GpuMaterial`] field order.
 type MaterialTextures = [Option<AssetId<Image>>; 4];
@@ -46,6 +56,8 @@ impl_atomic_pod!(GpuMaterial, GpuMaterialBlob);
 
 /// Stable material and texture slots, plus the retry state for assets that aren't ready yet.
 pub struct AssetState {
+    /// The length of the binding arrays in the bind group layout, from [`max_texture_count`].
+    max_texture_count: u32,
     pub textures: RetainedBindingArray<AssetId<Image>, (TextureView, Sampler)>,
     pub materials: AtomicSparseBufferVec<GpuMaterial>,
     pub material_slots: SlotAllocator<AssetId<StandardMaterial>>,
@@ -58,8 +70,9 @@ pub struct AssetState {
 }
 
 impl AssetState {
-    pub fn new() -> Self {
+    pub fn new(max_texture_count: NonZeroU32) -> Self {
         Self {
+            max_texture_count: max_texture_count.get(),
             textures: RetainedBindingArray::new(),
             materials: AtomicSparseBufferVec::new(BufferUsages::STORAGE, "solari_materials".into()),
             material_slots: SlotAllocator::new(),
@@ -153,17 +166,16 @@ impl AssetState {
             *slot = Some(image_id);
         }
 
-        if self.new_texture_count(&textures) > self.textures.vacancies(MAX_TEXTURE_COUNT.get()) {
+        if self.new_texture_count(&textures) > self.textures.vacancies(self.max_texture_count) {
             // At the limit, release the old set once so a replacement can reuse those slots
             self.release_material_textures(material_id);
             self.material_textures.remove(&material_id);
 
-            if self.new_texture_count(&textures) > self.textures.vacancies(MAX_TEXTURE_COUNT.get())
-            {
+            if self.new_texture_count(&textures) > self.textures.vacancies(self.max_texture_count) {
                 once!(warn!(
                     "Solari scene needs more than {} textures. Materials past that limit will not \
                      be rendered.",
-                    MAX_TEXTURE_COUNT.get()
+                    self.max_texture_count
                 ));
                 self.defer_material(material_id, instances);
                 return;
@@ -176,7 +188,7 @@ impl AssetState {
             let image = texture_assets.get(image_id).unwrap();
             if let Some(slot) = self
                 .textures
-                .acquire(image_id, MAX_TEXTURE_COUNT.get(), || {
+                .acquire(image_id, self.max_texture_count, || {
                     (image.texture_view.clone(), image.sampler.clone())
                 })
             {
@@ -261,5 +273,30 @@ impl AssetState {
         for image_id in textures.into_iter().flatten() {
             self.textures.release(&image_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{max_texture_count, MAX_TEXTURE_COUNT};
+    use bevy_render::settings::WgpuLimits;
+
+    fn limits(samplers: u32) -> WgpuLimits {
+        WgpuLimits {
+            max_binding_array_sampler_elements_per_shader_stage: samplers,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn texture_count_fits_the_sampler_limit_of_the_device() {
+        // Apple M1 and M2
+        assert_eq!(max_texture_count(&limits(1024)).get(), 1024);
+    }
+
+    #[test]
+    fn texture_count_is_not_raised_by_a_larger_sampler_limit() {
+        // Apple M3 and later
+        assert_eq!(max_texture_count(&limits(500_000)), MAX_TEXTURE_COUNT);
     }
 }

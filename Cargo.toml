@@ -105,9 +105,9 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-# Solari with one shader fix: bend G-buffer normals that face away from the camera (smooth
-# terrain normals at grazing ridge silhouettes) instead of shading them black.
-# See vendor/bevy_solari/src/realtime/gbuffer_utils.wesl.
+# Solari with our fixes: G-buffer normals that face away from the camera (smooth terrain normals at
+# grazing ridge silhouettes) are bent instead of shaded black, shading points are lifted off coarse
+# terrain, and the texture arrays fit the device's sampler limit. See README.md, which says where.
 [patch.crates-io]
 bevy_solari = { path = "vendor/bevy_solari" }
 
