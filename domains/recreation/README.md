@@ -7,6 +7,7 @@ stall, tip-stall and crash like you. Nothing here draws anything; the sim shows 
 `src/games.rs`, and `domains/visualization/engine/src/model.rs` for the planes).
 
 In the sim, **G** starts a pylon race and **T** a game of tag. The same key again stops the game.
+Flying into a place (`src/places.rs`) starts tag in the air. **K** starts the trick lessons and games.
 
 ## Modules
 
@@ -14,6 +15,7 @@ In the sim, **G** starts a pylon race and **T** a game of tag. The same key agai
 | --- | --- | --- |
 | `recreation_racing` | [racing/](racing) | The pylon race: the leagues' course and its referee (laps, cuts, places, times). Depends only on `glam` |
 | `recreation_tag` | [tag/](tag) | Tag: the arena and its referee (who is it, touches, no tag-backs, leaving the arena, the clock). Depends only on `glam` |
+| `recreation_tricks` | [tricks/](tricks) | Tricks: a judge that knows an aerobatic figure by how far the plane pitched and rolled, the lessons and their steps, and the games CALL-OUTS and FREESTYLE. It only watches the plane. Depends only on `glam` |
 | `recreation_pilot` | [pilot/](pilot) | The computer pilot: hands that hold a bank and a climb rate, and steering to a point, along a line or onto another plane. Its [`Skill`](pilot/src/lib.rs) sets how hard it turns and how fast it flies |
 | `recreation_towers` | [towers/](towers) | Towers, a team game for drones flown by plan: the towers and their circles, capture, points, the end of the game, the valley (forest, lanes, lake) and what each team sees through the fog and the trees. Depends only on `glam`. See [plans/towers.md](../../plans/towers.md) |
 | `recreation_towers_server` | [towers_server/](towers_server) | The game server of Towers (binary `towers_server`): an ArduPlane SITL in AGENT mode for each drone, the flight model (with the trees), the referee, and a seat for each team over TCP, for a person or a computer commander |
@@ -290,7 +292,7 @@ without the AGENT build). The commander app is still to come: see
 ## Tests
 
 ```bash
-cargo test --release -p recreation_racing -p recreation_tag -p recreation_pilot -p recreation_games -p recreation_towers -p recreation_towers_server
+cargo test --release -p recreation_racing -p recreation_tag -p recreation_tricks -p recreation_pilot -p recreation_games -p recreation_towers -p recreation_towers_server
 ```
 
 Every test of the pilot and the games flies the real flight model: a steep turn without losing

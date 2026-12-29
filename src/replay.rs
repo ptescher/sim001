@@ -22,6 +22,10 @@ pub enum Input {
     Recharge,
     /// G or T.
     Game(Kind),
+    /// K: the trick lessons, the next game of tricks, or none.
+    Tricks,
+    /// I: the places that start the games are there, or not.
+    Places(bool),
     /// M.
     Mode(FlightMode),
     /// The arm switch of a quadcopter on Betaflight, on or off.

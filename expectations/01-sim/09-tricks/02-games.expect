@@ -1,0 +1,23 @@
+Feature: Call-outs and freestyle
+  In CALL-OUTS, the view calls a trick, and you fly it before the time runs out. You have 25
+  seconds for the first call and a little less for each next one. The time of a call starts
+  when you fly level and high enough. A crash is a miss, and three misses end the game.
+
+  In FREESTYLE, you have 90 seconds to get as many points as you can. Difficult tricks and
+  more stars give more points. Each time that you repeat a trick, it gives fewer points. If
+  you start the next trick in less than 5 seconds, you make a chain, and the points go up.
+
+  Expectation: K goes on to call-outs
+    Given the tricks are lessons
+    When the pilot changes the tricks
+    Then the tricks are call-outs
+
+  Expectation: K goes on to freestyle
+    Given the tricks are call-outs
+    When the pilot changes the tricks
+    Then the tricks are freestyle
+
+  Expectation: K stops the tricks after freestyle
+    Given the tricks are freestyle
+    When the pilot changes the tricks
+    Then the tricks are off

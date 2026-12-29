@@ -1,9 +1,11 @@
 //! Simulation core shared between the render thread and the ArduPilot bridge thread.
 
-use crate::{betaflight, betaflight_sitl, surface, terrain};
+use crate::places::{Place, Start};
+use crate::{betaflight, betaflight_sitl, places, surface, terrain};
 use bevy::math::Vec3;
 use recreation_games::pilot::Fbwa;
-use recreation_games::{Field, Kind, PILOTS, Radio, Session, Surroundings};
+use recreation_games::{Clock, Field, Kind, PILOTS, Radio, Session, Surroundings};
+use recreation_tricks::{Class, Craft, Mode};
 use simulation_aircraft::{ActuatorCommands, AircraftParams, t1s_ranger};
 use simulation_physics::{self as physics, Environment, FlightState, Obstacle, Obstacles, Phase};
 use std::f32::consts::PI;
@@ -173,6 +175,8 @@ pub struct SimCore {
     /// The whoop flies on the real Betaflight (see `betaflight_sitl`).
     pub whoop_link: Option<betaflight_sitl::Link>,
     pub obstacles: Arc<Obstacles>,
+    /// The places in the sky that start a game when the plane flies into them.
+    pub places: Vec<Place>,
     /// Diagnostics: the phase last logged, and the clock of the physics trace.
     diag: (Option<Phase>, f32),
     pub ap: ArduPilotLink,
@@ -222,6 +226,12 @@ pub struct DomainState {
     pub direct: bool,
     /// The game being played (G: a pylon race, T: tag), with its computer pilots.
     pub game: Option<Session>,
+    /// The trick lessons, or a game of tricks. It only watches the plane.
+    pub tricks: Option<Class>,
+    /// The places that start a game are there (I).
+    pub places_on: bool,
+    /// The place the plane is in: flying in starts its game, being there does not.
+    in_place: Option<usize>,
     /// With ArduPilot, the computer pilots' planes, each flown by an autopilot of its own (see
     /// `step_opponent`): they stand on the field beside the pilot box until a game takes them.
     pub parked: Vec<FlightState>,
@@ -253,6 +263,17 @@ pub fn fbwa_from_parms(files: &[&str]) -> Fbwa {
 /// The T1-S's ArduPilot parameters, as ardupilot/start.sh gives them to SITL.
 fn t1s_fbwa() -> Fbwa {
     fbwa_from_parms(&[include_str!("../ardupilot/t1s.parm"), include_str!("../ardupilot/t1s-vtol.parm")])
+}
+
+/// What it is to the tricks.
+fn craft(params: &AircraftParams) -> Craft {
+    if !params.surfaces.is_empty() {
+        Craft::Plane
+    } else if params.whoop {
+        Craft::Whoop
+    } else {
+        Craft::Quad
+    }
 }
 
 fn expo(x: f32, e: f32) -> f32 {
@@ -300,6 +321,8 @@ impl SimCore {
             Input::AutoReset => self.reset_by_itself(),
             Input::Recharge => self.domain.state.recharge(),
             Input::Game(k) => self.toggle_game(*k),
+            Input::Tricks => self.next_tricks(),
+            Input::Places(on) => self.domain.places_on = *on,
             Input::Mode(m) => match &mut self.whoop_link {
                 Some(link) => link.wanted = Some(*m),
                 None => self.domain.mode = *m,
@@ -319,6 +342,7 @@ impl SimCore {
         } else {
             vec![]
         };
+        let places = places::lay_out(&Self::field(), craft(&params), &obstacles);
         let domain = DomainState {
             state,
             sticks: Sticks::default(),
@@ -345,6 +369,9 @@ impl SimCore {
             resets: 0,
             direct: false,
             game: None,
+            tricks: None,
+            places_on: false,
+            in_place: None,
             parked,
             hook_clock: 0.0,
         };
@@ -378,6 +405,7 @@ impl SimCore {
                 watch: ApWatch::default(),
             },
             down_since: None,
+            places,
             others: if ap_enabled { vec![OtherLink::default(); PILOTS.len()] } else { vec![] },
             hook: None,
             fbwa: t1s_fbwa(),
@@ -395,12 +423,7 @@ impl SimCore {
     /// it is the one being played.
     pub fn toggle_game(&mut self, kind: Kind) {
         let same = self.domain.game.as_ref().is_some_and(|g| g.kind == kind);
-        if let Some(game) = self.domain.game.take() {
-            // The computer pilots' planes stay where they are, with their autopilots.
-            if self.ap.enabled {
-                self.domain.parked = game.into_planes();
-            }
-        }
+        self.put_the_game_away();
         if same {
             return;
         }
@@ -424,6 +447,80 @@ impl SimCore {
             Kind::Race => Session::race(Self::field()).after_takeoff(),
             Kind::Tag => Session::tag(Self::field()).after_takeoff(),
         });
+    }
+
+    fn put_the_game_away(&mut self) {
+        self.domain.tricks = None;
+        if let Some(game) = self.domain.game.take()
+            && self.ap.enabled
+        {
+            // The computer pilots' planes stay where they are, with their autopilots.
+            self.domain.parked = game.into_planes();
+        }
+    }
+
+    /// K: the trick lessons, then each game of tricks, then none.
+    pub fn next_tricks(&mut self) {
+        let next = match &self.domain.tricks {
+            None => Some(Mode::ALL[0]),
+            Some(c) => Mode::ALL.iter().position(|m| *m == c.mode).and_then(|i| Mode::ALL.get(i + 1)).copied(),
+        };
+        self.put_the_game_away();
+        if let Some(mode) = next {
+            self.start_tricks(mode);
+        }
+    }
+
+    fn start_tricks(&mut self, mode: Mode) {
+        self.put_the_game_away();
+        let seed = (self.domain.state.time * 1000.0) as u32;
+        self.domain.tricks = Some(Class::new(mode, craft(&self.params), seed));
+    }
+
+    /// Tag for a plane that is flying: it flies on, on the battery it has.
+    fn start_tag_in_the_air(&mut self) {
+        self.put_the_game_away();
+        let mut session = Session::tag(Self::field());
+        if self.ap.enabled {
+            let planes = std::mem::take(&mut self.domain.parked);
+            session = session.with_autopilots(self.params.clone(), self.fbwa, planes);
+        }
+        self.domain.game = Some(session.in_the_air());
+    }
+
+    /// The trees and buildings of the world, once they are loaded: the places keep clear of them.
+    pub fn set_obstacles(&mut self, obstacles: Arc<Obstacles>) {
+        self.places = places::lay_out(&Self::field(), craft(&self.params), obstacles.all());
+        self.obstacles = obstacles;
+    }
+
+    /// The places are there now: not while a game or a lesson is on.
+    pub fn places_open(&self) -> bool {
+        let playing = self.domain.game.as_ref().is_some_and(|g| !matches!(g.clock, Clock::Stopped { .. }));
+        let learning = self.domain.tricks.as_ref().is_some_and(|c| !c.over);
+        self.domain.places_on && !playing && !learning
+    }
+
+    /// After each step of the physics: the judge of the tricks looks at the plane, and a plane that
+    /// has flown into a place starts its game. Neither touches the plane.
+    fn watch_the_plane(&mut self, dt: f32) {
+        let s = &self.domain.state;
+        let flying = matches!(s.phase, Phase::Launching | Phase::Flying) && s.carry.is_none() && !s.on_ground;
+        if let Some(class) = &mut self.domain.tricks {
+            let agl = s.pos.y - surface::height(s.pos.x, s.pos.z);
+            class.watch(&recreation_tricks::Plane { pos: s.pos, rot: s.rot, agl, flying }, dt);
+        }
+        let now = self.places.iter().position(|p| flying && p.holds(s.pos));
+        let before = std::mem::replace(&mut self.domain.in_place, now);
+        if let Some(i) = now
+            && now != before
+            && self.places_open()
+        {
+            match self.places[i].start {
+                Start::Tag => self.start_tag_in_the_air(),
+                Start::Tricks(mode) => self.start_tricks(mode),
+            }
+        }
     }
 
     /// A throw is allowed now: not during a game's countdown.
@@ -744,6 +841,7 @@ impl SimCore {
             };
             game.step(&self.domain.state, &world, dt);
         }
+        self.watch_the_plane(dt);
     }
 
     /// The name of the radio's mode switch position `i`, for the HUD.
@@ -900,7 +998,6 @@ pub fn wrap_deg(rad: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use recreation_games::{Clock, Kind};
 
     fn vtol() -> SimCore {
         SimCore::new((simulation_aircraft::find("t1s-vtol").unwrap().params)(), vec![], true, 9002)
