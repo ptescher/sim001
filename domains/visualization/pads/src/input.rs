@@ -77,6 +77,8 @@ pub enum Action {
     Tricks,
     /// Show or hide the places in the sky that start the games.
     Places,
+    /// The sim's own readings over the picture in the goggles.
+    Readings,
     /// Take the flight back 10 s (see `crate::replay`).
     Rewind,
 }
@@ -566,6 +568,7 @@ pub fn read_input(
         (KeyCode::KeyT, Action::Tag),
         (KeyCode::KeyK, Action::Tricks),
         (KeyCode::KeyI, Action::Places),
+        (KeyCode::F8, Action::Readings),
         (KeyCode::Backspace, Action::Rewind),
     ];
     let in_wizard = input.wizard.is_some();

@@ -1,0 +1,131 @@
+diff --git a/src/main/sensors/current.c b/src/main/sensors/current.c
+index 8d0f7e2..a811a1d 100644
+--- a/src/main/sensors/current.c
++++ b/src/main/sensors/current.c
+@@ -22,6 +22,8 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#include <math.h>
++
+ #include "platform.h"
+ 
+ #include "build/build_config.h"
+@@ -156,9 +158,15 @@ void currentMeterADCRefresh(int32_t lastUpdateAt)
+     UNUSED(lastUpdateAt);
+     UNUSED(currentMeterADCToCentiamps);
+ 
++#ifdef SIMULATOR_BUILD
++    currentMeterADCState.amperageLatest = lrint(sitlBatteryAmps * 100);
++    currentMeterADCState.amperage = currentMeterADCState.amperageLatest;
++    currentMeterADCState.mahDrawnState.mAhDrawn = lrint(sitlBatteryMah);
++#else
+     currentMeterADCState.amperageLatest = 0;
+     currentMeterADCState.amperage = 0;
+ #endif
++#endif
+ }
+ 
+ void currentMeterADCRead(currentMeter_t *meter)
+diff --git a/src/main/sensors/voltage.c b/src/main/sensors/voltage.c
+index 3df6244..6b7d190 100644
+--- a/src/main/sensors/voltage.c
++++ b/src/main/sensors/voltage.c
+@@ -23,6 +23,8 @@
+ #include <string.h>
+ #include <stdlib.h>
+ 
++#include <math.h>
++
+ #include "platform.h"
+ 
+ #include "build/build_config.h"
+@@ -192,10 +194,15 @@ void voltageMeterADCRefresh(void)
+         UNUSED(voltageAdcToVoltage);
+         UNUSED(voltageMeterAdcChannelMap);
+ 
+-        state->voltageDisplayFiltered = 0;
+-        state->voltageUnfiltered = 0;
++#ifdef SIMULATOR_BUILD
++        const uint16_t volts = lrint(sitlBatteryVolts * 100);
++#else
++        const uint16_t volts = 0;
++#endif
++        state->voltageDisplayFiltered = volts;
++        state->voltageUnfiltered = volts;
+ #if defined(USE_BATTERY_VOLTAGE_SAG_COMPENSATION)
+-        state->voltageSagFiltered = 0;
++        state->voltageSagFiltered = volts;
+ #endif
+ #endif
+     }
+diff --git a/src/platform/SIMULATOR/sitl.c b/src/platform/SIMULATOR/sitl.c
+index c2b3268..0f9a73f 100644
+--- a/src/platform/SIMULATOR/sitl.c
++++ b/src/platform/SIMULATOR/sitl.c
+@@ -97,6 +97,7 @@ STATIC_ASSERT((ENABLE_GAZEBO_BRIDGE) == 0 || (ENABLE_GAZEBO_BRIDGE) == 1,
+ uint32_t SystemCoreClock;
+ 
+ static fdm_packet fdmPkt;
++double sitlBatteryVolts, sitlBatteryAmps, sitlBatteryMah;
+ static rc_packet rcPkt;
+ static servo_packet pwmPkt;
+ static servo_packet_raw pwmRawPkt;
+@@ -530,6 +531,11 @@ static void* udpThread(void* data)
+     while (workerRunning) {
+         n = udpRecv(&stateLink, &fdmPkt, sizeof(fdm_packet), 100);
+         if (n == sizeof(fdm_packet)) {
++            sitlBatteryVolts = fdmPkt.battery_volts;
++            sitlBatteryAmps = fdmPkt.battery_amps;
++            sitlBatteryMah = fdmPkt.battery_mah;
++        }
++        if (n >= (int)offsetof(fdm_packet, battery_volts)) {
+             if (!fdm_received) {
+                 printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
+                 fdm_received = true;
+diff --git a/src/platform/SIMULATOR/target/SITL/target.h b/src/platform/SIMULATOR/target/SITL/target.h
+index f05eb5a..191fad6 100644
+--- a/src/platform/SIMULATOR/target/SITL/target.h
++++ b/src/platform/SIMULATOR/target/SITL/target.h
+@@ -137,7 +137,6 @@
+ #undef USE_TELEMETRY_LTM
+ #undef USE_ADC
+ #undef USE_VCP
+-#undef USE_OSD
+ #undef USE_RX_PPM
+ #undef USE_RX_PWM
+ #undef USE_SERIALRX
+@@ -154,7 +153,6 @@
+ #undef USE_TELEMETRY_HOTT
+ #undef USE_TELEMETRY_SMARTPORT
+ #undef USE_RESOURCE_MGMT
+-#undef USE_CMS
+ #undef USE_TELEMETRY_CRSF
+ #undef USE_TELEMETRY_GHST
+ #undef USE_TELEMETRY_IBUS
+@@ -240,8 +238,14 @@ typedef struct {
+     double velocity_xyz[3];             // m/s, earth frame. ENU (Ve, Vn, Vup) for virtual GPS mode (USE_VIRTUAL_GPS)!
+     double position_xyz[3];             // meters, NED from origin. Longitude, Latitude, Altitude (ENU) for virtual GPS mode (USE_VIRTUAL_GPS)!
+     double pressure;
++    // The battery. A simulator that does not send it ends its packet here.
++    double battery_volts;
++    double battery_amps;
++    double battery_mah;                 // drawn
+ } fdm_packet;
+ 
++extern double sitlBatteryVolts, sitlBatteryAmps, sitlBatteryMah;
++
+ typedef struct {
+     double timestamp;                               // in seconds
+     uint16_t channels[SIMULATOR_MAX_RC_CHANNELS];   // RC channels
+diff --git a/src/platform/SIMULATOR/target/SITL/target.mk b/src/platform/SIMULATOR/target/SITL/target.mk
+index d46536b..008e95f 100644
+--- a/src/platform/SIMULATOR/target/SITL/target.mk
++++ b/src/platform/SIMULATOR/target/SITL/target.mk
+@@ -12,3 +12,6 @@ TARGET_SRC = \
+ 
+ SIZE_OPTIMISED_SRC += \
+             drivers/serial_tcp.c
++
++# The OSD, drawn over MSP DisplayPort (as digital goggles have it)
++TARGET_FLAGS      += -DUSE_OSD -DUSE_OSD_SD

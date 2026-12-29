@@ -26,10 +26,11 @@ This page lists every way to fly SIM001: the keyboard, a Nintendo Switch Pro Con
 | F2 | Radio calibration |
 | F3 | Raw controller axes |
 | F4 | Radio and gamepad profile |
+| F8 | The readings of the sim in the FPV view, on and off (only with the real Betaflight) |
 | F11 | Full screen |
 | G / T | Start a pylon race or a game of tag. The same key stops it. |
 | K | [[Trick lessons]], then the games CALL-OUTS and FREESTYLE, then off |
-| I | Show and hide the [[game places]], the blue rings that start the games |
+| I | Show and hide the [[game places]], the balloons that start the games |
 | B / N | With a flight controller: the arm switch, and the next mode. On the Air65 II and the Seeker 3 on Betaflight, without a radio, B arms and disarms. |
 | F | Turtle mode of the Air65 II and the Seeker 3 on Betaflight, without a radio |
 | J | Station: change between ArduPilot and Direct control |
@@ -146,6 +147,12 @@ The top line of the HUD ends with *Betaflight*. If the whoop does not arm, the m
 **Use the settings of your own whoop.** Connect the real whoop to Betaflight Configurator, open the *CLI* tab, enter `diff all`, and save the text as `betaflight-air65.txt`. Put the file in the folder of the repository, or for the app in `~/Library/Application Support/SIM001`. The sim takes the PIDs, the filters, the rates and the switches from it when it starts. It leaves out what belongs to the real board, such as pins, ports and the motor protocol.
 
 **Change the settings in the sim.** While the whoop flies in the sim, Betaflight Configurator can connect to it: choose *Manual Selection* and enter `tcp://127.0.0.1:5761`. If another simulator uses this port, the sim prints the port that it uses. The settings that you save stay until `betaflight-air65.txt` changes.
+
+**What the goggles show.** In the FPV view you see what the pilot of the real quadcopter sees: the OSD that Betaflight draws. It shows the name, the flight mode, the throttle, the voltage, the current, the used capacity and the flight timer. The voltage and the current are those of the simulated battery. The readings of the sim and the two stick boxes go away. Press F8 to show them again.
+
+- If you use the settings of your own whoop, the OSD has the layout of your whoop.
+- To use the letters of your real OSD, put a font file of Betaflight Configurator, with the name `betaflight.mcm`, in the same folder as `betaflight-air65.txt`.
+- If you built Betaflight before the sim had the OSD, run `betaflight/build_native.sh` again. Until then, the FPV view shows the readings of the sim.
 
 ### The Seeker 3 and Betaflight
 

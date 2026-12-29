@@ -67,6 +67,12 @@ pub struct CamState {
     fov: f32,
 }
 
+impl Default for CamState {
+    fn default() -> Self {
+        CamState { mode: CamMode::LineOfSight, auto_zoom: true, knob_view: None, chase_pos: Vec3::ZERO, fov: 50.0 }
+    }
+}
+
 #[derive(Component)]
 pub struct MainCamera;
 
@@ -326,13 +332,7 @@ pub struct PinnedView(pub Option<View>);
 pub fn camera_plugin(app: &mut App) {
     app.init_resource::<PinnedView>()
         .init_resource::<ParkedFrom>()
-        .insert_resource(CamState {
-            mode: CamMode::LineOfSight,
-            auto_zoom: true,
-            knob_view: None,
-            chase_pos: Vec3::ZERO,
-            fov: 50.0,
-        })
+        .init_resource::<CamState>()
         .add_systems(Update, (update_render_scale, fit_lens));
 }
 

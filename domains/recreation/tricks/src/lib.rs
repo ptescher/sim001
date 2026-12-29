@@ -4,9 +4,11 @@
 //! do and what it saw. It has no way to touch the plane or the world. The host (the sim) shows
 //! what it says over the view.
 
+mod demo;
 mod judge;
 mod lessons;
 
+pub use demo::{Demo, Hold, POSES, Pose};
 pub use judge::{By, Call, Figure, Flown, HOLD, Judge};
 pub use lessons::{Step, Until};
 
@@ -371,6 +373,14 @@ impl Class {
                 .map(|p| from + (ahead * (p.z + 0.5) + Vec3::Y * p.y + right * p.x) * r)
                 .collect(),
         )
+    }
+
+    /// The picture that goes with the prompt: the whole trick until the plane is ready for it, then
+    /// the step to fly now.
+    pub fn demo(&self) -> Option<Demo> {
+        let trick = self.wanted().filter(|_| self.was_flying)?;
+        let step = (self.mode == Mode::Lessons && self.step > 0).then_some(self.step);
+        Some(Demo { trick, craft: self.craft, step })
     }
 
     /// What the middle of the view says: what the judge just saw, else what to do now.

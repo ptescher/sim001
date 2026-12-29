@@ -39,21 +39,22 @@ impl Place {
 }
 
 /// Each place, and how far to the right of straight ahead it is from the pilot box (degrees). The
-/// way straight ahead stays free: planes are thrown there.
+/// way straight ahead stays free: planes are thrown there. They stand well apart, so that the pilot
+/// can pick one and turn between them.
 const PLACES: [(Start, f32); 4] = [
-    (Start::Tag, -28.0),
-    (Start::Tricks(Mode::Lessons), 28.0),
-    (Start::Tricks(Mode::Calls), 46.0),
-    (Start::Tricks(Mode::Freestyle), 64.0),
+    (Start::Tag, -30.0),
+    (Start::Tricks(Mode::Lessons), 30.0),
+    (Start::Tricks(Mode::Calls), 70.0),
+    (Start::Tricks(Mode::Freestyle), -70.0),
 ];
 
 /// The places round the field, over whatever stands there.
 pub fn lay_out(field: &Field, craft: Craft, obstacles: &[Obstacle]) -> Vec<Place> {
     let (distance, height, radius) = match craft {
-        Craft::Plane => (100.0, 25.0, 7.0),
-        Craft::Quad => (35.0, 10.0, 3.0),
+        Craft::Plane => (100.0, 25.0, 9.0),
+        Craft::Quad => (35.0, 10.0, 3.5),
         // A whoop stays near, and low.
-        Craft::Whoop => (9.0, 2.0, 0.8),
+        Craft::Whoop => (9.0, 2.0, 1.0),
     };
     PLACES
         .iter()
@@ -70,6 +71,17 @@ pub fn lay_out(field: &Field, craft: Craft, obstacles: &[Obstacle]) -> Vec<Place
             Place { start, at, radius }
         })
         .collect()
+}
+
+/// The place that the plane flies toward: the one closest to the way it goes, if any is near it.
+pub fn aimed(places: &[Place], pos: Vec3, vel: Vec3) -> Option<usize> {
+    // (Slower than this it hovers, or it is in the hand.)
+    if vel.length() < 0.5 {
+        return None;
+    }
+    let off = |p: &Place| (p.at - pos).angle_between(vel);
+    let (i, p) = places.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?;
+    (off(p) < 30f32.to_radians()).then_some(i)
 }
 
 #[cfg(test)]
@@ -195,6 +207,40 @@ mod tests {
             };
             assert_eq!(fly(false), fly(true), "{aircraft}");
         }
+    }
+
+    /// Between any two places there is room to turn: more than twice their width is free.
+    #[test]
+    fn the_places_stand_apart() {
+        for craft in [Craft::Plane, Craft::Quad, Craft::Whoop] {
+            let places = lay_out(&SimCore::field(), craft, &[]);
+            for (i, a) in places.iter().enumerate() {
+                for b in &places[i + 1..] {
+                    let free = a.at.with_y(0.0).distance(b.at.with_y(0.0)) - a.radius - b.radius;
+                    assert!(
+                        free > 2.0 * (a.radius + b.radius),
+                        "{craft:?}: {free} m from {:?} to {:?}",
+                        a.start,
+                        b.start
+                    );
+                }
+            }
+        }
+    }
+
+    /// The place ahead is the one the plane flies toward, not the nearest one.
+    #[test]
+    fn the_place_ahead_is_the_one_that_is_picked() {
+        let field = SimCore::field();
+        let places = lay_out(&field, Craft::Plane, &[]);
+        let from = field.pilot + Vec3::Y * 20.0;
+        for (i, p) in places.iter().enumerate() {
+            assert_eq!(aimed(&places, from, (p.at - from).normalize() * 18.0), Some(i));
+            assert_eq!(aimed(&places, from, (from - p.at).normalize() * 18.0), None, "away from it");
+        }
+        assert_eq!(aimed(&places, from, Vec3::ZERO), None, "in the hand");
+        let beside = places[1].at + (places[2].at - places[1].at) * 0.3;
+        assert_eq!(aimed(&places, beside, (places[2].at - beside).normalize() * 18.0), Some(2));
     }
 
     /// The places stand clear of a tree, and all start in reach of the field.

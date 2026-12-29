@@ -25,9 +25,15 @@ pub struct NoticeText;
 #[derive(Component)]
 pub struct StickDot(pub u8);
 
+/// A part of the sim's own readings, which the goggles do not have (see `osd`).
+#[derive(Component)]
+pub struct Reading;
+
 #[derive(Resource, Default)]
 pub struct HudState {
     pub show_help: bool,
+    /// The readings are there in the goggles too (F8).
+    pub readings: bool,
     /// The middle of the HUD shows the steps to take off (see [`crate::takeoff_panel`]).
     pub steps_shown: bool,
     pub steps: takeoff::List,
@@ -53,6 +59,7 @@ CONTROLS (keyboard)
   K                trick lessons / call-outs / freestyle / off
   I                show / hide the places in the sky that start the games
   [ ]  wind speed   , .  wind direction   /  turbulence
+  F8 readings in the goggles (FPV on Betaflight)
   F5 / F6 render resolution down / up (F7: automatic)
   P pause   F2 radio calibration   F3 raw controller axes   F4 radio/gamepad profile
 ARDUPILOT MODE
@@ -71,6 +78,7 @@ pub fn spawn_hud(commands: &mut Commands) {
     let edge = BorderColor::all(alpha(P.bezel_edge, 0.9));
 
     commands.spawn((
+        Reading,
         Node {
             position_type: PositionType::Absolute,
             top: px(10.0),
@@ -141,6 +149,7 @@ pub fn spawn_hud(commands: &mut Commands) {
     // Stick gauges (transmitter view, mode 2: left = yaw/throttle, right = roll/pitch).
     for (i, right) in [(0u8, 120.0), (1u8, 10.0)] {
         commands.spawn((
+            Reading,
             Node {
                 position_type: PositionType::Absolute,
                 top: px(10.0),
@@ -236,6 +245,7 @@ pub fn update_hud(
         Single<(&mut Text, &mut Visibility), With<RawText>>,
     )>,
     mut help: Single<&mut Visibility, (With<HelpText>, Without<RawText>)>,
+    mut readings: Query<&mut Visibility, (With<Reading>, Without<HelpText>, Without<RawText>)>,
     mut dots: Query<(&StickDot, &mut Node)>,
 ) {
     // With a gamepad or a radio active, HOME/H toggles the controller diagram instead.
@@ -248,6 +258,14 @@ pub fn update_hud(
     **help = if hud.show_help { Visibility::Visible } else { Visibility::Hidden };
 
     let mut c = sim.0.lock().unwrap();
+    // In the goggles is what Betaflight draws, and none of the sim's own.
+    if input.has(Action::Readings) {
+        hud.readings = !hud.readings;
+    }
+    let goggles = crate::osd::in_goggles(cam.mode, &c, hud.readings);
+    for mut vis in &mut readings {
+        vis.set_if_neq(if goggles { Visibility::Hidden } else { Visibility::Inherited });
+    }
     let countdown = c.reset_countdown();
     hud.watch.update(&c);
     let s = &c.domain.state;
@@ -365,6 +383,8 @@ WIND {:.1} m/s from {:03.0} deg  turb {:.0}%{}",
                     center = "STALL".into();
                 } else if stalled == 1 && s.airspeed > 1.0 {
                     center = "TIP STALL".into();
+                } else if goggles {
+                    // (Betaflight has its own warnings.)
                 } else if cell < crate::sound::LOW_CELL && s.current > 1.0 {
                     center = "LOW BATTERY".into();
                 } else if agl > 120.0 {

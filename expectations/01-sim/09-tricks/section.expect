@@ -22,6 +22,6 @@ Vocabulary:
   Event: the pilot toggles the game places
     Say: press I
   Event: the pilot flies into the place for the lessons
-    Say: fly into the blue ring with the name TRICK LESSONS
+    Say: fly into the yellow balloon with the name TRICK LESSONS
   Event: the pilot flies a roll
     Say: fly level at 25 m or higher. Pull the nose up a little. Hold the roll stick all the way to one side until the wings are level again. Then centre the stick

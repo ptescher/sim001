@@ -1,11 +1,18 @@
 Feature: Game places
-  Four blue rings hang in the sky over the field: TAG on the left, and TRICK LESSONS,
-  CALL-OUTS and FREESTYLE on the right. Fly into a ring to start its game as you fly. The
-  rings go away while you play, and come back when the game is over.
+  Four balloons hang in the sky over the field: FREESTYLE (purple) and TAG (red) on the left,
+  and TRICK LESSONS (yellow) and CALL-OUTS (green) on the right. Fly into a balloon to pop it
+  and start its game as you fly. The balloons go away while you play, and come back when the
+  game is over.
 
-  The rings are only on the view of the pilot. Your plane flies through them, and the cameras
-  of the [[ground station]] do not show them. When the ground station flies your plane, the
-  rings are hidden from the start.
+  The balloon that you fly toward is bright, and the others are dim. Its name shows how far
+  your plane is from it. A string goes from each balloon to its shadow on the ground. When
+  your plane is near a balloon, a dashed line goes from the plane to the ground too. In the
+  line-of-sight view, the name then shows FLY OUT when the plane is in front of the balloon,
+  and COME BACK when it is behind the balloon.
+
+  The balloons are only on the view of the pilot. Your plane flies through them, and the
+  cameras of the [[ground station]] do not show them. When the ground station flies your
+  plane, the balloons are hidden from the start.
 
   Expectation: I hides the game places
     Hidden, they start no games.
