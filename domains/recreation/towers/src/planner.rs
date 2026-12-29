@@ -32,6 +32,9 @@ pub struct Planner {
     /// What a change must gain (points), and how far ahead it looks (s).
     margin: f32,
     horizon: f32,
+    /// Its model has tag risk (with this many points for a lost drone), and sees the fronts' forecast.
+    tags: Option<f32>,
+    fronts: bool,
 }
 
 impl Planner {
@@ -45,7 +48,19 @@ impl Planner {
             heed: true,
             margin: PLAN_MARGIN,
             horizon: PLAN_HORIZON,
+            tags: None,
+            fronts: true,
         }
+    }
+
+    /// The same, its model with tag risk: a lost drone costs `loss` points.
+    pub fn with_tags(self, loss: f32) -> Planner {
+        Planner { tags: Some(loss), ..self }
+    }
+
+    /// The same, planning as if no front were forecast (to measure what the fronts are worth).
+    pub fn blind_to_fronts(self) -> Planner {
+        Planner { fronts: false, ..self }
     }
 
     /// The same, with this margin (points) and horizon (s).
@@ -62,7 +77,13 @@ impl Planner {
         let mut orders = self.commander.decide(view);
         let n = view.drones.len();
         // What it plans with: the view, without the taskings if it is blind to them.
-        let seen = if self.heed { view.clone() } else { TeamView { taskings: vec![], ..view.clone() } };
+        let mut seen = view.clone();
+        if !self.heed {
+            seen.taskings.clear();
+        }
+        if !self.fronts {
+            seen.fronts.clear();
+        }
         let belief = self.belief.get_or_insert_with(|| Belief::new(self.rules, view.team));
         belief.update(&seen);
         let base: Vec<Option<Order>> = (0..n).map(|k| orders.iter().find(|(j, _)| *j == k).map(|&(_, o)| o)).collect();
@@ -86,7 +107,12 @@ impl Planner {
             let mut current: Vec<Option<Order>> = (0..n).map(|k| self.plan[k].map(|p| p.0).or(base[k])).collect();
             let mut hold = vec![false; n];
             let away = vec![vec![false; view.towers.len()]; n];
-            let model = Model { horizon: self.horizon, ..Model::default() };
+            let model = Model {
+                horizon: self.horizon,
+                tags: self.tags.is_some(),
+                loss: self.tags.unwrap_or(0.0),
+                ..Model::default()
+            };
             for _ in 0..CHANGES {
                 let gains = change_gains(&self.rules, &seen, &current, &free, &hold, &away, belief, model);
                 let best = gains.into_iter().filter(|(_, g)| g.is_finite()).max_by(|a, b| a.1.total_cmp(&b.1));
