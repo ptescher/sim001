@@ -296,6 +296,8 @@ pub struct Session {
     time: f32,
     /// Your plane has been in the air since GO.
     you_flew: bool,
+    /// You were flying when it started (see `Session::in_the_air`).
+    air_start: bool,
     /// A computer chaser goes for you (player 0) whenever it can tag you, whatever else is near.
     /// Off in a game; the acceptance tests turn it on to be tagged without waiting for the
     /// chaser to choose you.
@@ -352,6 +354,7 @@ impl Session {
             params,
             time: 0.0,
             you_flew: false,
+            air_start: false,
             autopilots: None,
             chase_you: false,
             you_now: (field.pilot, Vec3::ZERO, false),
@@ -435,9 +438,17 @@ impl Session {
         self
     }
 
-    /// Whether a plane may be thrown now: not during the countdown.
+    /// A game that you start as you fly: the countdown runs at once, and you fly on through it.
+    pub fn in_the_air(mut self) -> Session {
+        self.air_start = true;
+        self.clock = Clock::CountingDown { left: COUNTDOWN };
+        self
+    }
+
+    /// Whether a plane may be thrown (or its autopilot armed) now: not during the countdown, unless
+    /// you were flying when it began.
     pub fn may_launch(&self) -> bool {
-        !matches!(self.clock, Clock::CountingDown { .. })
+        self.air_start || !matches!(self.clock, Clock::CountingDown { .. })
     }
 
     /// Seconds since GO (negative before it).
@@ -449,7 +460,8 @@ impl Session {
     pub fn step(&mut self, you: &FlightState, world: &Surroundings, dt: f32) {
         let airborne = |s: &FlightState| matches!(s.phase, Phase::Launching | Phase::Flying) && s.carry.is_none();
         if self.clock == Clock::Waiting {
-            if !airborne(you) {
+            // (A quadcopter stands on the ground before it takes off, and is not in the air.)
+            if !airborne(you) || you.on_ground {
                 return;
             }
             self.clock = Clock::CountingDown { left: COUNTDOWN };

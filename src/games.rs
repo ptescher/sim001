@@ -271,6 +271,12 @@ fn update(
             **panel = Visibility::Visible;
             **panel_text_q = Text::new(panel_text(g));
         }
-        None => **panel = Visibility::Hidden,
+        None => match &c.tricks {
+            Some(t) => {
+                **panel = Visibility::Visible;
+                **panel_text_q = Text::new(t.panel());
+            }
+            None => **panel = Visibility::Hidden,
+        },
     }
 }

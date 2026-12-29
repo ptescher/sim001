@@ -14,7 +14,7 @@ You fly the T1-S Ranger by hand first. Then you fly the T1-S VTOL, which has a f
 6. [[Flying a VTOL]]: take off, fly forward, hover and land. This tutorial uses the ground station: in the launcher, click GROUND STATION, then WITH ARDUPILOT, then LAUNCH.
 7. With a TX15: [[Setting up the TX15]], then [[Taking off with the TX15]].
 
-Then have some fun with [[Your first pylon race]] and [[A game of tag]].
+Then have some fun with [[Your first pylon race]] and [[A game of tag]], and learn to do tricks with [[Your first roll]].
 
 ## Learn ground control
 

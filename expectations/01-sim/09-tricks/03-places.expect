@@ -1,0 +1,19 @@
+Feature: Game places
+  Four blue rings hang in the sky over the field: TAG on the left, and TRICK LESSONS,
+  CALL-OUTS and FREESTYLE on the right. Fly into a ring to start its game as you fly. The
+  rings go away while you play, and come back when the game is over.
+
+  The rings are only on the view of the pilot. Your plane flies through them, and the cameras
+  of the [[ground station]] do not show them. When the ground station flies your plane, the
+  rings are hidden from the start.
+
+  Expectation: I hides the game places
+    Hidden, they start no games.
+    Given the game places are shown
+    When the pilot toggles the game places
+    Then the game places are hidden
+
+  Expectation: I shows the game places again
+    Given the game places are hidden
+    When the pilot toggles the game places
+    Then the game places are shown
