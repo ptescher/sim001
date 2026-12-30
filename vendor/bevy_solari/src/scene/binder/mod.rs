@@ -6,7 +6,7 @@ mod lights;
 mod tlas;
 mod tlas_build;
 
-use self::assets::{AssetState, MAX_TEXTURE_COUNT};
+use self::assets::{max_texture_count, AssetState};
 pub use self::bind_group::prepare_raytracing_scene_bind_group;
 use self::bind_group::{BindGroupCacheState, GpuEnvironmentMapLight};
 use self::instances::{
@@ -65,6 +65,7 @@ impl RaytracingSceneBindings {
 impl FromWorld for RaytracingSceneBindings {
     fn from_world(world: &mut World) -> Self {
         let render_device = world.resource::<RenderDevice>();
+        let max_texture_count = max_texture_count(&render_device.limits());
 
         let bind_group_layout = BindGroupLayoutDescriptor::new(
             "raytracing_scene_bind_group_layout",
@@ -74,8 +75,8 @@ impl FromWorld for RaytracingSceneBindings {
                     storage_buffer_read_only_sized(false, None).count(MAX_MESH_SLAB_COUNT),
                     storage_buffer_read_only_sized(false, None).count(MAX_MESH_SLAB_COUNT),
                     texture_2d(TextureSampleType::Float { filterable: true })
-                        .count(MAX_TEXTURE_COUNT),
-                    sampler(SamplerBindingType::Filtering).count(MAX_TEXTURE_COUNT),
+                        .count(max_texture_count),
+                    sampler(SamplerBindingType::Filtering).count(max_texture_count),
                     storage_buffer_read_only_sized(false, None),
                     acceleration_structure(),
                     acceleration_structure(),
@@ -112,7 +113,7 @@ impl FromWorld for RaytracingSceneBindings {
         Self {
             bind_group: None,
             bind_group_layout,
-            assets: AssetState::new(),
+            assets: AssetState::new(max_texture_count),
             instances: InstanceState::new(),
             lights: LightState::new(),
             tlas: TlasState::new(render_device),
